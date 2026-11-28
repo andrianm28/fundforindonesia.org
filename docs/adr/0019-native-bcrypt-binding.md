@@ -25,4 +25,4 @@ bcryptjs hashes on the single Node thread. At the production cost (12, ADR 0017)
 
 ## Catatan 2026-11-28: `@node-rs/bcrypt` 2
 
-Versi 2 mengganti argumen posisi `hash(password, cost)` dengan `hash(password, { cost })` dan mengembalikan `false` (bukan melempar) untuk hash tersimpan yang rusak. Format hash dan hasil verifikasi untuk hash yang sudah ada tidak berubah (dicek: hash bcryptjs cost 12 tetap terverifikasi). `src/lib/password-hash.ts` disesuaikan; cost tetap `PASSWORD_HASH_COST` = 12.
+Versi 2 mengganti argumen posisi `hash(password, cost)` dengan `hash(password, { cost })` dan mengembalikan `false` (bukan melempar) untuk hash tersimpan yang rusak. Format hash dan hasil verifikasi untuk hash yang sudah ada tidak berubah (dicek: hash cost 12 berprefiks $2a$, $2b$, dan $2y$ tetap terverifikasi, dan kata sandi salah tetap ditolak). Hash baru dibuat dengan prefiks $2b$. `src/lib/password-hash.ts` disesuaikan; cost tetap `PASSWORD_HASH_COST` = 12.
