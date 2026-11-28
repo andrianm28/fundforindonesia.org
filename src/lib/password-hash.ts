@@ -13,7 +13,8 @@ import { hash, verify } from "@node-rs/bcrypt";
 
 /** Hash `password` at `cost`. The caller passes `PASSWORD_HASH_COST`. */
 export async function hashPassword(password: string, cost: number): Promise<string> {
-  return hash(password, cost);
+  // @node-rs/bcrypt 2 takes options, not a positional cost.
+  return hash(password, { cost });
 }
 
 const INVALID_HASH_ERROR = /invalid\s+(bcrypt\s+)?(hash|salt|prefix|cost|format)/i;
@@ -21,7 +22,9 @@ const INVALID_HASH_ERROR = /invalid\s+(bcrypt\s+)?(hash|salt|prefix|cost|format)
 /**
  * Whether `password` matches `storedHash`. The comparison is the binding's own
  * (constant-time over the digest). A stored value the binding rejects as not a bcrypt hash
- * (a corrupt row, a plaintext leftover) is a non-match, not an exception,
+ * (a corrupt row, a plaintext leftover) is a non-match, not an exception
+ * (@node-rs/bcrypt 2 already returns false for those; the catch below keeps
+ * that contract if a future version throws again),
  * so a login against it fails the same way a wrong password does. Neither the
  * password nor the hash is ever logged here.
  */

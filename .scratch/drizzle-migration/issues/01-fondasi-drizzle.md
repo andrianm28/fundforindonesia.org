@@ -2,14 +2,14 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-human (PR terbuka)
+**Status:** done (#349, 79c0a6b)
 
-- [ ] `drizzle-orm@0.45.4` (dependency) dan `drizzle-kit@0.31.11` (devDependency), dipin persis tanpa `^`.
-- [ ] `drizzle.config.ts`; skema di `src/db/schema.ts` dihasilkan `drizzle-kit pull` dari DB hasil `prisma migrate deploy`, dirapikan per domain. Tidak ada `push`/`generate` migrasi.
-- [ ] `src/db/index.ts`: `db` dari `drizzle-orm/node-postgres` dengan satu `Pool` bersama, di-cache di `globalThis` seperti `src/lib/prisma.ts`; mock build dengan perilaku sama bila `DATABASE_URL` kosong/dummy.
-- [ ] Cek paritas di CI: tes DB-asli yang memeriksa tiap tabel, kolom (tipe, nullability), enum (nilai dan urutan), check, foreign key, dan index lewat katalog Postgres terhadap skema Drizzle. Gagal bila menyimpang.
-- [ ] Tes: satu query Drizzle dan satu query Prisma membaca baris yang sama di DB tes; `LedgerEntry_amount_positive` tampil di skema Drizzle.
-- [ ] Belum ada call site yang dipindah.
+- [x] `drizzle-orm@0.45.4` (dependency) dan `drizzle-kit@0.31.11` (devDependency), dipin persis tanpa `^`.
+- [x] `drizzle.config.ts`; skema di `src/db/schema.ts` dihasilkan `drizzle-kit pull` dari DB hasil `prisma migrate deploy`, dirapikan per domain. Tidak ada `push`/`generate` migrasi.
+- [x] `src/db/index.ts`: `db` dari `drizzle-orm/node-postgres` dengan satu `Pool` bersama, di-cache di `globalThis` seperti `src/lib/prisma.ts`; mock build dengan perilaku sama bila `DATABASE_URL` kosong/dummy.
+- [x] Cek paritas di CI: tes DB-asli yang memeriksa tiap tabel, kolom (tipe, nullability), enum (nilai dan urutan), check, foreign key, dan index lewat katalog Postgres terhadap skema Drizzle. Gagal bila menyimpang.
+- [x] Tes: satu query Drizzle dan satu query Prisma membaca baris yang sama di DB tes; `LedgerEntry_amount_positive` tampil di skema Drizzle.
+- [x] Belum ada call site yang dipindah.
 
 ## Comments
 
