@@ -217,7 +217,9 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline migration against a populated datab
 
   it('refuses to delete an Inquiry that holds a proposal (onDelete: Restrict)', async () => {
     await expect(db.query(`DELETE FROM "PartnershipInquiry" WHERE id = 'inq-done'`)).rejects.toThrow(
-      /violates foreign key constraint/,
+      // PostgreSQL 19 words a RESTRICT refusal "violates RESTRICT setting of
+      // foreign key constraint"; 16 said "violates foreign key constraint".
+      /violates (RESTRICT setting of )?foreign key constraint/,
     );
   });
 

@@ -69,7 +69,11 @@ async function readCatalog(client: Client): Promise<Catalog> {
   const constraints = await client.query<{ name: string; def: string }>(
     `SELECT c.relname || '.' || con.conname AS name, pg_get_constraintdef(con.oid) AS def
        FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND c.relname NOT IN ${IGNORED_TABLES}`,
+      WHERE n.nspname = 'public' AND c.relname NOT IN ${IGNORED_TABLES}
+        -- PostgreSQL 18+ also records NOT NULL here, named after the table at
+        -- creation (a renamed table keeps the old name). Nullability is already
+        -- compared with the columns above, so those rows are left out.
+        AND con.contype <> 'n'`,
   );
   const indexes = await client.query<{ name: string; def: string }>(
     `SELECT indexname AS name, indexdef AS def FROM pg_indexes

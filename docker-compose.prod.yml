@@ -27,7 +27,7 @@ name: fundforindonesia-prod
 
 services:
   db:
-    image: postgres:16.16-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: fundindo
@@ -36,7 +36,9 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:?}
       POSTGRES_DB: fund_indonesia
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker
+      # and refuse to start with a mount at the old .../data path.
+      - postgres_data:/var/lib/postgresql
     ports:
       - "127.0.0.1:18093:5432"
     healthcheck:
@@ -216,9 +218,12 @@ services:
 # look-alikes. Not fund-for-indonesia_*: those belong to the separate
 # /opt/fund-for-indonesia stack.
 volumes:
+  # PostgreSQL 19 data (cutover 2026-11, prompt in the project's deploy/
+  # folder). The old PostgreSQL 16 volume, kibi-clone_postgres_data, stays on
+  # the host untouched as the rollback copy; never delete it from here.
   postgres_data:
     external: true
-    name: kibi-clone_postgres_data
+    name: ffi_postgres19_data
   uploads:
     external: true
     name: kibi-clone_uploads

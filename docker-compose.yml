@@ -1,13 +1,15 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: fundindo
       POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme123}
       POSTGRES_DB: fund_indonesia
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ layout: one mount at /var/lib/postgresql. A new volume
+      # name, so an old PostgreSQL 16 volume is left alone rather than refused.
+      - postgres19_data:/var/lib/postgresql
     ports:
       - "127.0.0.1:18093:5432"
     healthcheck:
@@ -151,5 +153,5 @@ services:
       - setup
 
 volumes:
-  postgres_data:
+  postgres19_data:
   uploads:

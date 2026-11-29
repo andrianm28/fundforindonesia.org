@@ -23,7 +23,7 @@ describe("docker-compose.staging.yml", () => {
   it("never names production's volumes, project or database", () => {
     expect(code).not.toMatch(/kibi-clone|fundforindonesia-prod|ffi_private_documents|fund_indonesia\?/);
     const external = [...code.matchAll(/^ {4}name: (\S+)$/gm)].map((m) => m[1]);
-    expect(external.sort()).toEqual(["ffi_stg_postgres_data", "ffi_stg_private_documents", "ffi_stg_uploads"]);
+    expect(external.sort()).toEqual(["ffi_stg_postgres19_data", "ffi_stg_private_documents", "ffi_stg_uploads"]);
     expect(code.match(/external: true/g)).toHaveLength(3);
   });
 
