@@ -3,6 +3,7 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import { isGoogleConfigured } from "@/lib/auth-providers";
 import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { Assignment } from "@/generated/prisma/client";
 import { buildAuthAdapter } from "@/lib/auth-adapter";
 import { isRemoteProviderPicture, providerPicture } from "@/lib/provider-picture";
@@ -11,13 +12,12 @@ import { checkRateLimit } from "@/lib/rate-limit-guard";
 import { sessionPasswordClaim } from "@/lib/password-reset";
 import { verifyLoginCode } from "@/lib/login-code";
 
-// Both halves of the adapter need the schema it cannot see: the write goes
-// through the hooked client, so an OAuth sign-in's address is sealed on the
-// way in, and the read is rewired onto the lookup HMAC, because the plaintext
-// column this one used to ask for is gone (ADR 0012, src/lib/auth-adapter.ts).
-// Held here as well as on `authOptions` because the `jwt` callback writes the
-// provider's picture through it, so `image` <-> `avatar` is mapped in one place.
-const adapter = buildAuthAdapter(prisma);
+// The adapter runs over Drizzle (drizzle-migration 02): reads find a user by
+// the lookup HMAC, and writes go through src/db/contact-writes.ts, which seals
+// the address (ADR 0012, src/lib/auth-adapter.ts). Held here as well as on
+// `authOptions` because the `jwt` callback writes the provider's picture
+// through it, so `image` <-> `avatar` is mapped in one place.
+const adapter = buildAuthAdapter(db);
 
 /** Login attempts per window. */
 const LOGIN_WINDOW_SECONDS = 15 * 60;
