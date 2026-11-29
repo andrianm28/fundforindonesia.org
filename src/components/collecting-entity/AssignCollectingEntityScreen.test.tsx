@@ -71,6 +71,9 @@ describe('AssignCollectingEntityScreen', () => {
     // The exclusion is for visitors, not for the people who have to work on a
     // Campaign: an Admin keeps every Campaign in front of them
     // (prd-compliance 26).
+    // Renders itself rather than reading a call left by an earlier test:
+    // vitest 5 clears mock calls between tests.
+    await renderWith([]);
     const { where } = vi.mocked(prisma.campaign.findMany).mock.calls[0][0] as { where: Record<string, unknown> };
     const demo = campaignRow({ lifecycleStatus: 'ACTIVE', isDemo: true, collectingEntityId: null });
 
