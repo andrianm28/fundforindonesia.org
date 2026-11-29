@@ -31,14 +31,15 @@ name: fundforindonesia-stg
 
 services:
   db:
-    image: postgres:16.16-alpine
+    image: postgres:19.0-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: fundindo
       POSTGRES_PASSWORD: ${DB_PASSWORD:?}
       POSTGRES_DB: fund_indonesia_stg
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18+ layout: one mount at /var/lib/postgresql (see prod).
+      - postgres_data:/var/lib/postgresql
     ports:
       - "127.0.0.1:18094:5432"
     healthcheck:
@@ -153,7 +154,7 @@ services:
 volumes:
   postgres_data:
     external: true
-    name: ffi_stg_postgres_data
+    name: ffi_stg_postgres19_data
   uploads:
     external: true
     name: ffi_stg_uploads

@@ -40,7 +40,7 @@ Docker Postgres there: push and let CI run them. In a fresh worktree, run
 
 ### The one exception: a throwaway Postgres to develop a migration test
 
-Standing a `postgres:16-alpine` container up once, to **write** a test that
+Standing a `postgres:19-alpine` container up once, to **write** a test that
 applies a migration to a database that already holds rows, is allowed here.
 Tear the container down when the test passes, and say so in the PR body.
 

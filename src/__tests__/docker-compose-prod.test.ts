@@ -75,7 +75,7 @@ describe("docker-compose.prod.yml", () => {
     const volumes = block("volumes:");
     expect(block("  postgres_data:", volumes).map((l) => l.trim())).toEqual([
       "external: true",
-      "name: kibi-clone_postgres_data",
+      "name: ffi_postgres19_data",
     ]);
     expect(block("  uploads:", volumes).map((l) => l.trim())).toEqual([
       "external: true",
@@ -87,7 +87,7 @@ describe("docker-compose.prod.yml", () => {
       "name: ffi_private_documents",
     ]);
     expect(block("    volumes:", service("db")).map((l) => l.trim())).toEqual([
-      "- postgres_data:/var/lib/postgresql/data",
+      "- postgres_data:/var/lib/postgresql",
     ]);
     expect(
       block("    volumes:", service("app"))
@@ -138,7 +138,7 @@ describe("docker-compose.prod.yml", () => {
   });
 
   it("pins the postgres image to an exact minor, not a floating major tag", () => {
-    expect(service("db")).toContain("    image: postgres:16.16-alpine");
+    expect(service("db")).toContain("    image: postgres:19.0-alpine");
   });
 });
 

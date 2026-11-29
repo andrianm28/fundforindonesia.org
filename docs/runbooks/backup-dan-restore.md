@@ -90,11 +90,11 @@ Jadwalkan di kalender owner: **tiap kuartal** (Januari, April, Juli, Oktober). D
 
 Gunakan dump **offsite** terbaru (bukan salinan di host), karena itulah yang akan dipakai saat bencana: ambil, dekripsi, verifikasi checksum.
 
-Restore ke database sementara, **bukan produksi**. Postgres sementara dengan versi mayor yang sama (16), contoh:
+Restore ke database sementara, **bukan produksi**. Postgres sementara dengan versi mayor yang sama (19), contoh:
 
 ```bash
 docker run -d --name ffi-drill -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" \
-  -p 127.0.0.1:55432:5432 postgres:16.16-alpine
+  -p 127.0.0.1:55432:5432 postgres:19.0-alpine
 # tunggu sampai siap, lalu buat database kosong
 docker exec ffi-drill createdb -U postgres drill
 pg_restore --no-owner --no-privileges --exit-on-error \

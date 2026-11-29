@@ -10,7 +10,7 @@ terpisah total** dari produksi. Uang di staging selalu sandbox.
 | Compose | `docker-compose.prod.yml` | `docker-compose.staging.yml` |
 | Project compose | `fundforindonesia-prod` | `fundforindonesia-stg` |
 | Port loopback app / db | 8093 / 18093 | 8094 / 18094 |
-| Volume | `kibi-clone_*`, `ffi_private_documents` | `ffi_stg_postgres_data`, `ffi_stg_uploads`, `ffi_stg_private_documents` |
+| Volume | `ffi_postgres19_data`, `kibi-clone_uploads`, `ffi_private_documents` | `ffi_stg_postgres19_data`, `ffi_stg_uploads`, `ffi_stg_private_documents` |
 | Image app | `:<sha>` | `:<sha>-staging` (URL staging di-inline saat build) |
 | Image migrate | `:<sha>-migrate` | sama, `:<sha>-migrate` |
 | Deploy | `deploy.yml`, persetujuan owner | otomatis: timer menarik `:staging` tiap 5 menit |
@@ -95,7 +95,7 @@ demi langkah ada di folder proyek owner, bukan di sini.
 - Hentikan staging seluruhnya: `systemctl disable --now ffi-staging-deploy.timer`
   lalu `docker compose -p fundforindonesia-stg down` (tanpa `-v`; volume
   eksternal tidak ikut terhapus).
-- Reset data staging: hentikan stack, `docker volume rm ffi_stg_postgres_data`,
+- Reset data staging: hentikan stack, `docker volume rm ffi_stg_postgres19_data`,
   buat ulang, deploy ulang. **Pastikan nama volume berawalan `ffi_stg_`.**
 
 ## Staging sebagai syarat deploy produksi
