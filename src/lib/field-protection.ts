@@ -1,14 +1,5 @@
 import type { PrismaClient } from '@/generated/prisma/client';
-import {
-  requireFieldKeys,
-  sealBankAccountNumber,
-  sealDonationGuestEmail,
-  sealDonationGuestPhone,
-  sealInquiryContactEmail,
-  sealInquiryContactPhone,
-  sealUserEmail,
-  sealUserPhone,
-} from './contact-fields';
+import { loadKeys, protectContactWrite as protect } from './contact-write-seal';
 
 /**
  * Makes every User, BankAccount, Donation and PartnershipInquiry write carry
@@ -93,19 +84,6 @@ export function contactFieldWrites(keys: ReturnType<typeof loadKeys> = loadKeys(
   };
 }
 
-/**
- * The keys a write seals with, or null when the environment has none. Not
- * `requireFieldKeys`: a write that carries no contact detail must still work on
- * a deployment mid-migration, and the seal is where a missing key is refused.
- */
-function loadKeys() {
-  try {
-    return requireFieldKeys();
-  } catch {
-    return null;
-  }
-}
-
 function hooksFor(protect: (data: Data) => Data): ModelHooks {
   const withData: Hook = ({ args, query }) => query({ ...args, data: protectEach(protect, args.data) });
   const upsert: Hook = ({ args, query }) =>
@@ -124,58 +102,3 @@ function protectEach(protect: (data: Data) => Data, data: unknown): unknown {
   return data;
 }
 
-/**
- * Which contact fields each model has, and the seal for each. The names are the
- * columns those fields were written to while the plaintext existed, which is
- * also the additional authenticated data they are encrypted under: a ciphertext
- * already in the database decrypts only under the name it was sealed with, so
- * these are fixed (see src/lib/contact-fields.ts, which readers use and which
- * holds the same table).
- */
-const FIELDS = {
-  user: {
-    email: sealUserEmail,
-    phone: sealUserPhone,
-  },
-  bankAccount: {
-    accountNumber: sealBankAccountNumber,
-  },
-  donation: {
-    guestEmail: sealDonationGuestEmail,
-    guestPhone: sealDonationGuestPhone,
-  },
-  partnershipInquiry: {
-    contactEmail: sealInquiryContactEmail,
-    contactPhone: sealInquiryContactPhone,
-  },
-} as const;
-
-type Model = keyof typeof FIELDS;
-
-/** Every seal in the table, as one callable shape: a plaintext in, columns out. */
-type Sealer = (value: string | null) => Data;
-
-function protect(keys: ReturnType<typeof loadKeys>, model: Model, data: Data): Data {
-  const out: Data = { ...data };
-  const fields = FIELDS[model] as Record<string, Sealer>;
-
-  for (const [column, seal] of Object.entries(fields)) {
-    if (!(column in data)) continue;
-    const value = scalarWrite(data[column]);
-    if (!keys) {
-      throw new Error(
-        `Cannot store ${model}.${column}: field encryption is not configured, and the plaintext column is gone (ADR 0012). Set FIELD_ENCRYPTION_KEY, FIELD_ENCRYPTION_KEY_ID, FIELD_HMAC_KEY and FIELD_HMAC_KEY_ID.`,
-      );
-    }
-    delete out[column];
-    Object.assign(out, seal(typeof value === 'string' ? value : null));
-  }
-
-  return out;
-}
-
-/** The value a write sets, whether given bare or as Prisma's `{ set: value }`. */
-function scalarWrite(value: unknown): unknown {
-  if (value && typeof value === 'object' && 'set' in value) return (value as { set: unknown }).set;
-  return value;
-}

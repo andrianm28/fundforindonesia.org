@@ -1,160 +1,29 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { describe, it, expect } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, describe, it, expect } from 'vitest';
 import type { AdapterUser } from 'next-auth/adapters';
 import { buildAuthAdapter } from './auth-adapter';
-import { contactFieldWrites } from './field-protection';
 import { readUserEmail, sealUserEmail } from './contact-fields';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { account, user as userTable } from '@/db/schema';
+import type { Database } from '@/db';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 
 /**
- * The Auth.js adapter after the contact plaintext columns are gone
- * (prd-compliance 16, the contract step).
+ * The Auth.js adapter over Drizzle (drizzle-migration 02), after the contact
+ * plaintext columns are gone (ADR 0012, prd-compliance 16).
  *
- * The adapter is a third party and cannot be told about the schema, and its
- * email lookup was the half the client hook could not reach: it asked for
- * `User.email`, a column the database no longer has, so next-auth threw inside
- * `callback-handler.js` on a Google sign-in by an account that existed already,
- * and a user it did create came back with no address on it. The write side went
- * through the hook and was already right, which is exactly why a unit test that
- * mocked the adapter showed nothing wrong: the mock had both halves.
- *
- * So nothing here mocks the adapter. The real `PrismaAdapter` runs over a double
- * that answers the queries the adapter really makes, and the real
- * `next-auth/core/lib/callback-handler.js` -- the function the Google callback
- * route calls -- runs over the result, which is the sign-in flow as far as it
- * goes without a browser. The double reads its column list out of
- * prisma/schema.prisma and refuses a query naming a column the table does not
- * have, the way Prisma refuses one, so a lookup by the dropped `email` fails
- * here for the reason it fails in production.
+ * Nothing here mocks the adapter or the database. The adapter runs against a
+ * real Postgres migrated by prisma/migrations, so a query naming a column the
+ * table does not have (the dropped `User.email`) fails here for the reason it
+ * would fail in production; and the real `next-auth/core/lib/callback-handler.js`
+ * -- the function the Google callback route calls -- runs over it, which is the
+ * sign-in flow as far as it goes without a browser. The Prisma-era version of
+ * this file ran the same scenarios over an in-memory double; they are kept.
  */
 
 type Data = Record<string, unknown>;
-
-/**
- * One model as the schema declares it: the names a `where` or a `data` may use
- * -- the columns, plus the `@@unique([a, b])` names Prisma generates for
- * composites, which is how the adapter looks a linked account up
- * (`provider_providerAccountId`) -- and a matcher that expands a composite name
- * back into its columns.
- *
- * A column the drop removed is genuinely absent from this, so a query naming it
- * is refused the way Prisma refuses one rather than quietly matching nothing.
- */
-function modelOf(name: string) {
-  const schema = readFileSync('prisma/schema.prisma', 'utf8');
-  const start = schema.indexOf(`model ${name} {`);
-  expect(start, `model ${name} is missing from prisma/schema.prisma`).toBeGreaterThan(-1);
-  const body = schema.slice(start, schema.indexOf('\n}', start));
-  const columns = [...body.matchAll(/^ {2}(\w+)\s+\w/gm)].map((match) => match[1]!);
-  const composites = new Map(
-    [...body.matchAll(/@@unique\(\[([^\]]+)\]/g)].map((match) => {
-      const parts = match[1]!.split(',').map((column) => column.trim());
-      return [parts.join('_'), parts] as [string, string[]];
-    }),
-  );
-
-  return {
-    /** Prisma's own complaint, so a failure here reads like the production one. */
-    reject(operation: string, fields: Data) {
-      for (const field of Object.keys(fields)) {
-        if (field === 'OR') {
-          for (const branch of fields.OR as Data[]) this.reject(operation, branch);
-        } else if (!columns.includes(field) && !composites.has(field)) {
-          throw new Error(`Invalid \`prisma.${name}.${operation}()\`: Unknown argument \`${field}\``);
-        }
-      }
-    },
-    matches(row: Data, where: Data): boolean {
-      return Object.entries(where).every(([field, value]) => {
-        if (field === 'OR') return (value as Data[]).some((branch) => this.matches(row, branch));
-        const parts = composites.get(field);
-        if (!parts) return row[field] === value;
-        // A composite is filtered either by a value it was passed whole
-        // (`{ provider_providerAccountId: 'x' }`) or by its own columns
-        // (`{ provider_providerAccountId: { provider, providerAccountId } }`,
-        // which is the shape the adapter uses).
-        if (value && typeof value === 'object') {
-          return Object.entries(value as Data).every(([column, part]) => row[column] === part);
-        }
-        return parts.every((column) => row[column] === value);
-      });
-    },
-  };
-}
-
-/**
- * The two models the adapter touches, over rows in memory, with the real client
- * hook on the writes -- `contactFieldWrites` is what `withContactFieldProtection`
- * installs -- so a row created here is sealed the way a row created in
- * production is. The tables come back with the client so a test can look at
- * what was actually written.
- */
-function prismaDouble(seed: { users?: Data[]; accounts?: Data[] } = {}) {
-  const users: Data[] = [...(seed.users ?? [])];
-  const accounts: Data[] = [...(seed.accounts ?? [])];
-  const user = modelOf('User');
-  const account = modelOf('Account');
-  const writes = contactFieldWrites() as unknown as Record<
-    string,
-    Record<string, (params: { args: Data; query: (args: Data) => unknown }) => unknown>
-  >;
-
-  const insert = (table: Data[], prefix: string, data: Data) => {
-    const row = { id: `${prefix}-${table.length + 1}`, ...data };
-    table.push(row);
-    return row;
-  };
-
-  const client = {
-    user: {
-      findFirst: async ({ where }: { where: Data }) => {
-        user.reject('findFirst', where);
-        return users.find((row) => user.matches(row, where)) ?? null;
-      },
-      findUnique: async ({ where }: { where: Data }) => {
-        user.reject('findUnique', where);
-        return users.find((row) => user.matches(row, where)) ?? null;
-      },
-      // The hook rewrites `data` before Prisma would see it, so the refusal
-      // happens inside `query` rather than on the way in: that is where the
-      // database would reject a column it does not have.
-      create: (args: Data) =>
-        writes.user.create({
-          args,
-          query: (a) => {
-            user.reject('create', a.data as Data);
-            return insert(users, 'u', a.data as Data);
-          },
-        }),
-      update: (args: Data) =>
-        writes.user.update({
-          args,
-          query: (a) => {
-            user.reject('update', a.data as Data);
-            const row = users.find((candidate) => user.matches(candidate, a.where as Data))!;
-            Object.assign(row, a.data as Data);
-            return row;
-          },
-        }),
-    },
-    account: {
-      findUnique: async ({ where, include }: { where: Data; include?: { user?: boolean } }) => {
-        account.reject('findUnique', where);
-        const found = accounts.find((row) => account.matches(row, where));
-        return include?.user && found ? { ...found, user: users.find((row) => row.id === found.userId) } : (found ?? null);
-      },
-      create: (args: Data) => {
-        account.reject('create', args.data as Data);
-        return insert(accounts, 'a', args.data as Data);
-      },
-    },
-  };
-
-  return { client: client as unknown as PrismaClient, users, accounts };
-}
 
 /**
  * next-auth's own sign-in step, reached the way the Google callback route
@@ -199,12 +68,12 @@ const DEFAULT_TOKEN = (user: AdapterUser) => ({
 });
 
 /** One Google sign-in, through the adapter and next-auth's own sign-in step. */
-async function signInWithGoogle({ client }: { client: PrismaClient }) {
+async function signInWithGoogle(db: Database) {
   return callbackHandler({
     profile: GOOGLE_PROFILE,
     account: GOOGLE_ACCOUNT,
     options: {
-      adapter: buildAuthAdapter(client),
+      adapter: buildAuthAdapter(db),
       events: {},
       session: { strategy: 'jwt', maxAge: 30 * 24 * 60 * 60 },
       jwt: {
@@ -218,20 +87,57 @@ async function signInWithGoogle({ client }: { client: PrismaClient }) {
 }
 
 /** A Donor account as the backfill leaves it: sealed, with its HMAC filled. */
-function sealedUser(id: string, email: string): Data {
-  return { id, name: 'Andi Wijaya', password: 'hash', donationBalance: 0, ...sealUserEmail(email) };
+function sealedUser(id: string, email: string, avatar: string | null = null) {
+  return { id, name: 'Andi Wijaya', password: 'hash', donationBalance: 0, avatar, ...sealUserEmail(email) };
 }
+
+describe.skipIf(!TEST_DATABASE_URL)('the Auth.js adapter -- against real Postgres', () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[auth adapter real db] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+  }
+
+  let real: RealDrizzleDb;
+  let db: Database;
+
+  beforeAll(async () => {
+    useFieldKeys();
+    real = await createRealDrizzleDb('auth_adapter');
+    db = real.db;
+  }, 120_000);
+
+  afterAll(async () => {
+    await real?.drop();
+  }, 60_000);
+
+  afterEach(async () => {
+    await db.delete(account);
+    await db.delete(userTable);
+  });
+
+  /** Rows in the seed, written straight to the tables (test setup, not app code). */
+  async function seed({ users = [], accounts = [] }: { users?: ReturnType<typeof sealedUser>[]; accounts?: Data[] }) {
+    // Direct inserts are setup only: the guard in src/db/contact-writes.test.ts
+    // covers src/, not test files. These rows are sealed already.
+    if (users.length) await db.insert(userTable).values(users);
+    for (const row of accounts) {
+      await db.insert(account).values({
+        userId: row.userId as string,
+        type: row.type as string,
+        provider: row.provider as string,
+        providerAccountId: row.providerAccountId as string,
+      });
+    }
+  }
+
+  const allUsers = () => db.select().from(userTable);
 
 describe('a Google sign-in by a Donor whose account already exists', () => {
   it('signs them in, with their address on the token', async () => {
     // A Donor who signed in with Google before this release: the User row is
     // sealed, and the Account row is what links the Google identity to it.
-    const { client } = prismaDouble({
-      users: [sealedUser('u1', 'andi@email.com')],
-      accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }],
-    });
+    await seed({ users: [sealedUser('u1', 'andi@email.com')], accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }] });
 
-    const { user, isNewUser } = await signInWithGoogle({ client });
+    const { user, isNewUser } = await signInWithGoogle(db);
 
     expect(isNewUser).toBe(false);
     expect(user.id).toBe('u1');
@@ -243,9 +149,9 @@ describe('a Google sign-in by a Donor whose account already exists', () => {
   // adapter's own lookup throws on it -- and the same throw in production is an
   // error on the callback route, before a session exists.
   it('finds the account by its sealed address when the Google identity is not linked yet', async () => {
-    const { client } = prismaDouble({ users: [sealedUser('u1', 'andi@email.com')] });
+    await seed({ users: [sealedUser('u1', 'andi@email.com')] });
 
-    const found = await buildAuthAdapter(client).getUserByEmail!('Andi@Email.com');
+    const found = await buildAuthAdapter(db).getUserByEmail!('Andi@Email.com');
 
     expect(found?.id).toBe('u1');
     expect(found?.email).toBe('andi@email.com');
@@ -256,18 +162,17 @@ describe('a Google sign-in by a Donor whose account already exists', () => {
     // that already has an account cannot become a Google sign-in by accident.
     // Before this release the same refusal happened, because the lookup worked
     // then; what must not happen is a second row.
-    const { client, users } = prismaDouble({ users: [sealedUser('u1', 'andi@email.com')] });
+    await seed({ users: [sealedUser('u1', 'andi@email.com')] });
 
-    await expect(signInWithGoogle({ client })).rejects.toThrow(/already exists with the same e-mail address/);
-    expect(users).toHaveLength(1);
+    await expect(signInWithGoogle(db)).rejects.toThrow(/already exists with the same e-mail address/);
+    expect(await allUsers()).toHaveLength(1);
   });
 });
 
 describe('a Google sign-in by an address with no account', () => {
   it('creates the account sealed, and signs the new Donor in with their address', async () => {
-    const { client, users } = prismaDouble();
-
-    const { user, isNewUser } = await signInWithGoogle({ client });
+    const { user, isNewUser } = await signInWithGoogle(db);
+    const users = await allUsers();
 
     expect(isNewUser).toBe(true);
     expect(DEFAULT_TOKEN(user).email).toBe('andi@email.com');
@@ -276,21 +181,16 @@ describe('a Google sign-in by an address with no account', () => {
     // `image` nor `emailVerified`: it has `avatar`, and the self-claimed
     // verification is retired. The write has to be mapped rather than passed
     // through, or it names a column the database does not have.
-    expect(Object.keys(users[0]!).sort()).toEqual([
-      'avatar',
-      'emailCiphertext',
-      'emailHmac',
-      'emailHmacKeyId',
-      'emailKeyId',
-      'id',
-      'name',
-    ]);
+    expect(users).toHaveLength(1);
+    expect(users[0]!.id).toMatch(/^c[0-9a-z]{24}$/);
+    expect(users[0]!.name).toBe('Andi Wijaya');
+    expect(users[0]!.emailHmac).toBeTruthy();
+    expect(users[0]!.emailCiphertext).not.toContain('andi');
     expect(users[0]!.avatar).toBe('https://example.test/andi.png');
     expect(readUserEmail(users[0] as never)).toBe('andi@email.com');
   });
 
   it('signs the same Donor in again through the linked Google account', async () => {
-    const db = prismaDouble();
     const created = await signInWithGoogle(db);
 
     const again = await signInWithGoogle(db);
@@ -305,93 +205,118 @@ describe('a Google sign-in by an address with no account', () => {
 // token's `picture` (and so the session's `image`) from `user.image`. The
 // adapter is the one place that translates, and it returns one field, not two.
 describe('the picture on the user the adapter hands next-auth', () => {
-  const withAvatar = (avatar: string | null): Data => ({ ...sealedUser('u1', 'andi@email.com'), avatar });
+  const withAvatar = (avatar: string | null) => sealedUser('u1', 'andi@email.com', avatar);
+  const storedUser = async () => (await allUsers())[0]!;
 
   it('arrives as `image` for an account that signs in through its linked Google identity', async () => {
-    const { client } = prismaDouble({
-      users: [withAvatar('https://example.test/stored.png')],
-      accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }],
-    });
+    await seed({ users: [withAvatar('https://example.test/stored.png')], accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }] });
 
-    const { user } = await signInWithGoogle({ client });
+    const { user } = await signInWithGoogle(db);
 
     expect(DEFAULT_TOKEN(user).picture).toBe('https://example.test/stored.png');
     expect('avatar' in user).toBe(false);
   });
 
   it('arrives as `image` for a Donor created by the sign-in', async () => {
-    const { client } = prismaDouble();
-
-    const { user } = await signInWithGoogle({ client });
+    const { user } = await signInWithGoogle(db);
 
     expect(DEFAULT_TOKEN(user).picture).toBe('https://example.test/andi.png');
   });
 
   it('is null, not a broken value, for an account with no picture', async () => {
-    const { client } = prismaDouble({
-      users: [withAvatar(null)],
-      accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }],
-    });
+    await seed({ users: [withAvatar(null)], accounts: [{ userId: 'u1', ...GOOGLE_ACCOUNT }] });
 
-    const { user } = await signInWithGoogle({ client });
+    const { user } = await signInWithGoogle(db);
 
     expect(DEFAULT_TOKEN(user).picture).toBeNull();
   });
 
   it('is mapped on every lookup, and written back as `avatar` by updateUser', async () => {
-    const { client, users } = prismaDouble({ users: [withAvatar('https://example.test/stored.png')] });
-    const adapter = buildAuthAdapter(client);
+    await seed({ users: [withAvatar('https://example.test/stored.png')] });
+    const adapter = buildAuthAdapter(db);
 
     expect((await adapter.getUser!('u1'))?.image).toBe('https://example.test/stored.png');
     expect((await adapter.getUserByEmail!('andi@email.com'))?.image).toBe('https://example.test/stored.png');
 
     const updated = await adapter.updateUser!({ id: 'u1', image: 'https://example.test/new.png' });
 
-    expect(users[0]!.avatar).toBe('https://example.test/new.png');
+    expect((await storedUser()).avatar).toBe('https://example.test/new.png');
     expect(updated.image).toBe('https://example.test/new.png');
     expect('avatar' in updated).toBe(false);
   });
 
   it('leaves the stored avatar alone when updateUser is not given an image', async () => {
-    const { client, users } = prismaDouble({ users: [withAvatar('https://example.test/stored.png')] });
-    const adapter = buildAuthAdapter(client);
+    await seed({ users: [withAvatar('https://example.test/stored.png')] });
+    const adapter = buildAuthAdapter(db);
 
     const updated = await adapter.updateUser!({ id: 'u1', name: 'Andi B' });
 
-    expect(users[0]!.avatar).toBe('https://example.test/stored.png');
-    expect(users[0]!.name).toBe('Andi B');
+    expect((await storedUser()).avatar).toBe('https://example.test/stored.png');
+    expect((await storedUser()).name).toBe('Andi B');
     expect(updated.image).toBe('https://example.test/stored.png');
+  });
+
+  it('never hands next-auth the password hash or a sealed column', async () => {
+    await seed({ users: [withAvatar(null)] });
+
+    const found = await buildAuthAdapter(db).getUser!('u1');
+
+    expect(Object.keys(found!).sort()).toEqual(['email', 'emailVerified', 'id', 'image', 'name']);
   });
 });
 
 describe('createUser through the adapter', () => {
   it("maps NextAuth's `image` onto the row's `avatar`, and returns it as `image`", async () => {
-    const { client, users } = prismaDouble();
-
-    const created = await buildAuthAdapter(client).createUser!({
+    const created = await buildAuthAdapter(db).createUser!({
       name: 'Andi',
       email: 'andi@email.com',
       emailVerified: null,
       image: 'https://lh3.googleusercontent.com/a/new',
     });
 
-    expect(users[0]!.avatar).toBe('https://lh3.googleusercontent.com/a/new');
-    expect('image' in users[0]!).toBe(false);
+    const [row] = await db.select().from(userTable).where(eq(userTable.id, created.id));
+    expect(row!.avatar).toBe('https://lh3.googleusercontent.com/a/new');
     expect(created.image).toBe('https://lh3.googleusercontent.com/a/new');
     expect('avatar' in created).toBe(false);
   });
 
   it('stores a null avatar when the sign-in carries no image', async () => {
-    const { client, users } = prismaDouble();
-
-    const created = await buildAuthAdapter(client).createUser!({
+    const created = await buildAuthAdapter(db).createUser!({
       name: 'Andi',
       email: 'andi@email.com',
       emailVerified: null,
       image: null,
     });
 
-    expect(users[0]!.avatar).toBeNull();
+    const [row] = await db.select().from(userTable).where(eq(userTable.id, created.id));
+    expect(row!.avatar).toBeNull();
     expect(created.image).toBeNull();
   });
+
+  it('refuses a second account on the same address, whatever its case', async () => {
+    const adapter = buildAuthAdapter(db);
+    await adapter.createUser!({ name: 'Andi', email: 'andi@email.com', emailVerified: null, image: null });
+
+    await expect(
+      adapter.createUser!({ name: 'Andi', email: 'ANDI@email.com', emailVerified: null, image: null }),
+    ).rejects.toThrow();
+  });
+});
+
+describe('linking and unlinking a Google account', () => {
+  it('links the account so the next sign-in finds the user by it, and unlinks it', async () => {
+    await seed({ users: [sealedUser('u1', 'andi@email.com')] });
+    const adapter = buildAuthAdapter(db);
+
+    await adapter.linkAccount!({ userId: 'u1', ...GOOGLE_ACCOUNT, type: 'oauth' });
+    expect((await adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-1234' }))?.id).toBe('u1');
+
+    const [stored] = await db.select().from(account);
+    expect(stored!.accessToken).toBe('ya29.token');
+    expect(stored!.tokenType).toBe('Bearer');
+
+    await adapter.unlinkAccount!({ provider: 'google', providerAccountId: 'google-1234' });
+    expect(await adapter.getUserByAccount!({ provider: 'google', providerAccountId: 'google-1234' })).toBeNull();
+  });
+});
 });

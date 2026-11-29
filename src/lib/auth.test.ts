@@ -7,20 +7,33 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: {
       findUnique: vi.fn(),
-      findFirst: vi.fn(),
-      update: vi.fn(),
     },
   },
 }));
 
+// The adapter runs over Drizzle (drizzle-migration 02). Its reads end in
+// `.limit()`, and its writes go through the contact-writes repository; both are
+// doubled here, and src/lib/auth-adapter.test.ts drives the real ones against
+// a real Postgres.
+const selectRows = vi.hoisted(() => vi.fn());
+vi.mock("@/db", () => {
+  const chain = { from: () => chain, where: () => chain, innerJoin: () => chain, limit: selectRows };
+  return { db: { select: () => chain } };
+});
+vi.mock("@/db/contact-writes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/db/contact-writes")>()),
+  updateWithContact: vi.fn(),
+  insertWithContact: vi.fn(),
+}));
+
 import { prisma } from "@/lib/prisma";
+import { updateWithContact } from "@/db/contact-writes";
 import { authOptions } from "@/lib/auth";
 import { sessionPasswordClaim } from "@/lib/password-reset";
-import { lookupUserEmail, sealUserEmail } from "@/lib/contact-fields";
+import { sealUserEmail } from "@/lib/contact-fields";
 
 const mockFindUnique = prisma.user.findUnique as unknown as Mock;
-const mockFindFirst = prisma.user.findFirst as unknown as Mock;
-const mockUpdate = prisma.user.update as unknown as Mock;
+const mockUpdate = updateWithContact as unknown as Mock;
 
 // The adapter the app installs. This is the wiring only -- src/lib/auth-adapter.test.ts
 // drives the real adapter and next-auth's own sign-in step, which is where the
@@ -31,13 +44,13 @@ describe("authOptions.adapter", () => {
   });
 
   it("finds a Donor by their sealed address, and asks for no column that is gone", async () => {
-    // A row as Prisma returns it: sealed, with no `email` -- the shape on which
-    // the adapter's own lookup threw on a Google sign-in.
-    mockFindFirst.mockResolvedValue({ id: "user-9", name: "Andi", ...sealUserEmail("Andi@Email.com") });
+    // A row as the database returns it: sealed, with no `email` -- the shape
+    // on which the third-party adapter's own lookup threw on a Google sign-in.
+    selectRows.mockResolvedValue([{ id: "user-9", name: "Andi", avatar: null, ...sealUserEmail("Andi@Email.com") }]);
 
     const found = await authOptions.adapter!.getUserByEmail!("Andi@Email.com");
 
-    expect(mockFindFirst).toHaveBeenCalledWith({ where: lookupUserEmail("Andi@Email.com") });
+    expect(selectRows).toHaveBeenCalledOnce();
     expect(mockFindUnique).not.toHaveBeenCalled();
     // The address comes back decrypted, because it is what next-auth puts on
     // the token and what the AppShell and the account page render.
@@ -45,7 +58,7 @@ describe("authOptions.adapter", () => {
   });
 
   it("returns nothing for an address with no account, rather than throwing", async () => {
-    mockFindFirst.mockResolvedValue(null);
+    selectRows.mockResolvedValue([]);
 
     expect(await authOptions.adapter!.getUserByEmail!("nobody@email.com")).toBeNull();
   });
@@ -296,7 +309,7 @@ describe("authOptions.callbacks.jwt on an OAuth sign-in", () => {
     mockFindUnique.mockResolvedValue({ assignments: [] });
     // The write goes through the adapter, which hands the row back with its
     // address decrypted, so the double returns a sealed row the way Prisma does.
-    mockUpdate.mockResolvedValue({ id: "user-1", name: "Andi", ...sealUserEmail("andi@email.com") });
+    mockUpdate.mockResolvedValue([{ id: "user-1", name: "Andi", avatar: null, ...sealUserEmail("andi@email.com") }]);
   });
 
   it("writes the picture through the adapter's updateUser, not straight to the table", async () => {
@@ -311,9 +324,8 @@ describe("authOptions.callbacks.jwt on an OAuth sign-in", () => {
   it("stores a different provider picture and puts it on the token", async () => {
     const token = await signIn("https://lh3.googleusercontent.com/old.png", "https://lh3.googleusercontent.com/new.png");
 
-    expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: "user-1" },
-      data: { avatar: "https://lh3.googleusercontent.com/new.png" },
+    expect(mockUpdate).toHaveBeenCalledWith(expect.anything(), "user", expect.anything(), {
+      avatar: "https://lh3.googleusercontent.com/new.png",
     });
     expect(token.picture).toBe("https://lh3.googleusercontent.com/new.png");
   });

@@ -118,7 +118,11 @@ describe('application code', () => {
     // the type-checker guard below is what actually proves no reader names a
     // dropped column.
     expect(source('src/lib/contact-fields.ts')).toMatch(/export function sealUserEmail/);
-    expect(source('src/lib/field-protection.ts')).toMatch(/sealUserEmail/);
+    // The seal both write boundaries share: the Prisma hook and the Drizzle
+    // repository (drizzle-migration 02).
+    expect(source('src/lib/contact-write-seal.ts')).toMatch(/sealUserEmail/);
+    expect(source('src/lib/field-protection.ts')).toMatch(/protectContactWrite/);
+    expect(source('src/db/contact-writes.ts')).toMatch(/protectContactWrite/);
   });
 
   // The real guard, and the one that starts biting the moment a column comes
