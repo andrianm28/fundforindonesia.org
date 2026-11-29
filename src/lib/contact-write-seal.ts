@@ -73,7 +73,14 @@ export function protectContactWrite(keys: ReturnType<typeof loadKeys>, model: Co
   const fields = FIELDS[model] as Record<string, Sealer>;
 
   for (const [column, seal] of Object.entries(fields)) {
+    // Absent and `undefined` both mean "not written": an explicit undefined
+    // must not become a sealed null (it would clear a phone, or break the
+    // NOT NULL email).
     if (!(column in data)) continue;
+    if (data[column] === undefined) {
+      delete out[column];
+      continue;
+    }
     const value = scalarWrite(data[column]);
     if (!keys) {
       throw new Error(

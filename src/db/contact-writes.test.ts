@@ -90,6 +90,17 @@ describe('the seal on a write', () => {
     }
   });
 
+  it('treats an explicit undefined as not written, not as a sealed null', async () => {
+    const { exec, written } = recordingExecutor();
+
+    await insertWithContact(exec, 'user', { name: 'Andi', email: 'andi@email.com', phone: undefined });
+
+    const row = written[0]!;
+    expect('phone' in row).toBe(false);
+    expect('phoneCiphertext' in row).toBe(false);
+    expect(row.emailCiphertext).toBeTruthy();
+  });
+
   it('refuses an update with no where clause', async () => {
     const { exec } = recordingExecutor();
     await expect(updateWithContact(exec, 'user', undefined, { name: 'x' })).rejects.toThrow(/needs a where/);
@@ -172,9 +183,46 @@ describe.skipIf(!TEST_DATABASE_URL)('the repository -- against real Postgres', (
  * ciphertext, or with none, and nothing would notice.
  */
 describe('Drizzle writes to the contact tables', () => {
-  const TABLES = ['user', 'bankAccount', 'donation', 'partnershipInquiry'];
-  const WRITE = new RegExp(String.raw`\.(insert|update)\(\s*(?:schema\.)?(${TABLES.join('|')})\s*\)`, 'g');
+  const TABLES = new Set(['user', 'bankAccount', 'donation', 'partnershipInquiry']);
   const ALLOWED = new Set(['src/db/contact-writes.ts']);
+
+  /**
+   * The local names a file gives the four tables: a named import from the
+   * schema module (aliased or not), or a `const x = user` re-binding of one.
+   */
+  function tableNames(source: string): Set<string> {
+    const names = new Set<string>();
+    for (const match of source.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"](?:@\/db\/schema|\.\.?\/(?:[\w./]*\/)?schema)['"]/g)) {
+      for (const spec of match[1]!.split(',')) {
+        const [imported, local] = spec.trim().split(/\s+as\s+/);
+        if (imported && TABLES.has(imported)) names.add((local ?? imported).trim());
+      }
+    }
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const match of source.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(\w+)\s*[;\n]/g)) {
+        if (names.has(match[2]!) && !names.has(match[1]!)) {
+          names.add(match[1]!);
+          grew = true;
+        }
+      }
+    }
+    return names;
+  }
+
+  /** Every `.insert(x)` / `.update(x)` whose argument is one of the four tables. */
+  function contactWrites(source: string): string[] {
+    const names = tableNames(source);
+    const writes = source.matchAll(
+      /\.(?:insert|update)\(\s*(?:(\w+)|\w+\.(\w+)|\w+\[\s*['"](\w+)['"]\s*\])\s*(?:as\s+[^),]+)?,?\s*\)/g,
+    );
+    return [...writes]
+      .filter(([, bare, member, indexed]) =>
+        bare ? names.has(bare) : TABLES.has((member ?? indexed)!),
+      )
+      .map((match) => match[0]);
+  }
 
   function sourceFiles(dir: string): string[] {
     return readdirSync(dir).flatMap((entry) => {
@@ -185,19 +233,36 @@ describe('Drizzle writes to the contact tables', () => {
   }
 
   it('go only through the repository', () => {
-    const offenders = sourceFiles('src')
+    const offenders = ['src', 'scripts', 'prisma']
+      .filter((dir) => {
+        try {
+          return statSync(dir).isDirectory();
+        } catch {
+          return false;
+        }
+      })
+      .flatMap(sourceFiles)
       .filter((file) => !ALLOWED.has(file))
-      .flatMap((file) => [...readFileSync(file, 'utf8').matchAll(WRITE)].map((match) => `${file}: ${match[0]}`));
+      .flatMap((file) => contactWrites(readFileSync(file, 'utf8')).map((write) => `${file}: ${write}`));
 
     expect(offenders).toEqual([]);
   });
 
-  it('would catch one', () => {
-    // The pattern is checked against the shapes a call site would take, so the
-    // guard cannot pass only because it matches nothing (spec rule 5).
-    for (const sample of ['tx.insert(user)', 'db.update(schema.bankAccount)', 'db.insert( donation )']) {
-      expect(sample.match(WRITE), sample).not.toBeNull();
-    }
-    expect('db.insert(userAssignment)'.match(WRITE)).toBeNull();
+  // The guard is checked against the shapes a call site would take, so it
+  // cannot pass only because it matches nothing (spec rule 5).
+  it.each([
+    ['a plain import', `import { user } from '@/db/schema';\ntx.insert(user)`],
+    ['an aliased import', `import { bankAccount as ba } from '@/db/schema';\ndb.update(ba)`],
+    ['a re-binding', `import { donation } from '../db/schema';\nconst t = donation;\ndb.insert(t)`],
+    ['a schema namespace', `db.update(schema.partnershipInquiry)`],
+    ['an index into the schema', `db.insert(schema['user'])`],
+    ['a cast and a trailing comma', `import { user } from '@/db/schema';\ndb.insert( user as never, )`],
+  ])('catches %s', (_label, source) => {
+    expect(contactWrites(source)).toHaveLength(1);
+  });
+
+  it('leaves other tables, and a local named like a table but not imported from the schema, alone', () => {
+    expect(contactWrites(`import { userAssignment } from '@/db/schema';\ndb.insert(userAssignment)`)).toEqual([]);
+    expect(contactWrites(`const user = buildRow();\ncache.update(user)`)).toEqual([]);
   });
 });
