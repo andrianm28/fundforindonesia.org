@@ -8,9 +8,12 @@ import { join, relative, resolve, sep } from "node:path";
  * (.scratch/ci-cd-github-actions, ticket 05).
  *
  * - The host never builds: every service runs a pre-built image.
- * - The production data volumes are the existing kibi-clone ones, declared
- *   external under their exact names, so `docker compose down -v` cannot delete
- *   them and running from a different directory cannot create empty ones.
+ * - The production data volumes are declared external under their exact
+ *   names (the database on ffi_postgres19_data since the PostgreSQL 19
+ *   cutover, uploads still on kibi-clone_uploads), so `docker compose down -v`
+ *   cannot delete them and running from a different directory cannot create
+ *   empty ones. The old PostgreSQL 16 volume, kibi-clone_postgres_data, is the
+ *   rollback copy and is no longer named here.
  * - Nothing listens beyond loopback; nginx is the only public entry.
  *
  * Like docker-compose.test.ts, a small indentation reader rather than a YAML
