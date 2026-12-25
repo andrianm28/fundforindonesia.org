@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/prisma';
 import { AdminPlatformFeeForm } from '@/components/admin/AdminPlatformFeeForm';
 import type { Kind } from '@/generated/prisma/client';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,6 +38,7 @@ function formatWhen(at: Date): string {
 }
 
 export default async function AdminPlatformFeePage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const [rules, thresholds] = await Promise.all([
     prisma.platformFeeRule.findMany({
       orderBy: { setAt: 'desc' },

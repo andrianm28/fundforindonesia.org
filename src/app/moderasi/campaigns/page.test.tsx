@@ -21,6 +21,8 @@ const holder = vi.hoisted(() => ({
 
 // The page shows each Campaign's creator and target, which the in-memory
 // rows do not carry; they are filled in so the page can render.
+// The page checks the assignment itself (operator-pages-check-assignment.test.ts).
+vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['VERIFIER'] } }) }));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     verificationRequest: {

@@ -2,6 +2,8 @@ import { prisma } from '@/lib/prisma';
 import { AdminHomeCuration, type CurationItem } from '@/components/admin/AdminHomeCuration';
 import { listCuration, type CuratedCampaign } from '@/lib/home-curation';
 import { publicPrayerWhere } from '@/lib/prayer-moderation';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +20,7 @@ function markedNote(by: string | null, at: Date, extra = ''): string {
  * /api/admin/kurasi.
  */
 export default async function AdminKurasiPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const [overview, campaigns, prayers, categoryRows] = await Promise.all([
     listCuration(prisma),
     prisma.campaign.findMany({

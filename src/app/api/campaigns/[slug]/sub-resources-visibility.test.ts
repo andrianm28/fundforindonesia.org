@@ -65,7 +65,7 @@ beforeEach(() => {
   ] as any);
   vi.mocked(prisma.donation.count).mockResolvedValue(1);
   vi.mocked(prisma.payout.findMany).mockResolvedValue([
-    { id: 'p1', amount: 10_000, description: 'Semen', proofImage: null, createdAt: new Date() },
+    { id: 'p1', amount: 10_000, description: 'Semen', createdAt: new Date() },
   ] as any);
 });
 

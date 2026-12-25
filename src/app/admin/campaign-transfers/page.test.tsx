@@ -39,7 +39,7 @@ const pending = {
 
 describe('AdminCampaignTransfersPage', () => {
   it('lists a PENDING transfer with source, target, amount and reason, and the decision form', async () => {
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
     vi.mocked(prisma.campaignTransfer.findMany).mockResolvedValueOnce([pending] as never).mockResolvedValueOnce([] as never);
 
     render(await AdminCampaignTransfersPage());
@@ -54,7 +54,7 @@ describe('AdminCampaignTransfersPage', () => {
   });
 
   it('queries PENDING for the queue, oldest first', async () => {
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
     vi.mocked(prisma.campaignTransfer.findMany).mockResolvedValue([] as never);
 
     render(await AdminCampaignTransfersPage());
@@ -65,7 +65,7 @@ describe('AdminCampaignTransfersPage', () => {
   });
 
   it('shows empty states for the queue and the history', async () => {
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
     vi.mocked(prisma.campaignTransfer.findMany).mockResolvedValue([] as never);
 
     render(await AdminCampaignTransfersPage());
@@ -75,7 +75,7 @@ describe('AdminCampaignTransfersPage', () => {
   });
 
   it('lists decided transfers read-only with status, decider and reason', async () => {
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
     vi.mocked(prisma.campaignTransfer.findMany)
       .mockResolvedValueOnce([] as never)
       .mockResolvedValueOnce([

@@ -1,13 +1,13 @@
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
 import { effectiveStatus, SUSPENDABLE, URGENT_SETTABLE_FROM } from '@/lib/campaign-lifecycle';
-import { CampaignStatusChangeAction, CancellationRequestStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatusChangeAction, CancellationRequestStatus } from '@/generated/prisma/client';
 import { CampaignStatusBadge } from '@/components/campaign/CampaignStatusBadge';
 import { AdminCampaignLifecycleActions } from '@/components/admin/AdminCampaignLifecycleActions';
 import { AdminCampaignRefundProposals } from '@/components/admin/AdminCampaignRefundProposals';
 import { CampaignStatusHistory } from '@/components/campaign/CampaignStatusHistory';
 import { loadCampaignStatusHistory } from '@/lib/campaign-status-history';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: open Flags, Suspensions and Cancellation requests change.
 export const dynamic = 'force-dynamic';
@@ -51,8 +51,8 @@ function formatWhen(at: Date): string {
 export default async function AdminCampaignLifecyclePage({ params }: RouteContext) {
   const { slug } = await params;
 
-  const session = await getServerSession();
-  const actorId = session!.user!.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const campaign = await prisma.campaign.findUnique({
     where: { slug },

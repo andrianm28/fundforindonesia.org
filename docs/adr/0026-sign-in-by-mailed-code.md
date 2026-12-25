@@ -22,14 +22,18 @@ as a second, weaker way in and the reuse risk that comes with it.
   `NEXTAUTH_SECRET` under its own domain, account id in the MAC). A 6-digit code
   has a million values, so a plain hash in a dump would not protect it.
 - A code lives 10 minutes, is spent by a conditional update (one winner among
-  concurrent sign-ins), and each guess claims one of its 5 attempts in a
+  concurrent sign-ins), and each guess claims one of its 15 attempts in a
   conditional update before it is compared, so concurrent guesses cannot
-  exceed the limit. It and is retired when a newer
-  code is issued. It carries the address HMAC at issue and stops working if the
-  address changes (ADR 0020).
-- Issuing has a 60-second cooldown per account; the request endpoint counts per
-  client and per address HMAC before any lookup, fails closed (it sends mail),
-  and answers every valid address the same way. The provider counts attempts per
+  exceed the limit. A newer code does not retire it; signing in retires every
+  other code of the account. A guess is counted against every live code. It
+  carries the address HMAC at issue and stops working if the address changes
+  (ADR 0020).
+- Issuing has a cooldown per account: 60 seconds, and 5 minutes once 5 codes
+  went out in the past hour. Both are shorter than a code's life, so a request
+  refused by the cooldown means a working code is already in the inbox. The
+  request endpoint counts per client, and per client + address HMAC, before any
+  lookup, fails closed (it sends mail), and answers every valid address the
+  same way. The provider counts attempts per
   client + address and per client, fail-open, because
   the per-code limit in the database still holds.
 - A successful sign-in sets `emailVerifiedAt` when empty: typing back the code
@@ -45,11 +49,18 @@ as a second, weaker way in and the reuse risk that comes with it.
 
 ## Accepted risks
 
-- **Targeted lockout.** Anyone can ask for a code for any address. Each
-  request retires the previous code and spends the address's hourly budget (5),
-  and wrong guesses kill a code. A stranger can therefore keep one person from
-  signing in by code for a while. Google sign-in remains; the per-address and per-client limits bound how
-  much mail this sends. Revisit if it is seen in practice.
+- **Targeted lockout, narrowed 25 Dec 2026.** Anyone can ask for a code for any
+  address. As first built, one client could lock an operator out: 5 requests
+  spent the address's hourly budget, each request retired the code before it,
+  and 5 wrong guesses killed a code. Now requests are counted per client, codes
+  overlap, and one client's 10 guesses per window stay under a code's 15. What
+  remains: several clients together, or one client guessing across the edge of
+  two windows, can still use up a code's attempts. That is logged as
+  `login_code_guesses_exhausted`.
+- **More guesses in return.** At most 16 codes an hour reach one address, 15
+  guesses each: 240 in a million per hour, for an attacker with many clients,
+  whose target gets a mail for every code. It was 25 in a million. One client
+  alone still gets 10 guesses per 15 minutes.
 - **Sessions of passwordless accounts** cannot be ended by changing a password,
   because there is none: the `pwf` claim is the same for every such session.
   Ending sessions on demand needs a session version column; not in this change.

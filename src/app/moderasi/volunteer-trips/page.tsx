@@ -1,10 +1,8 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatRupiah } from "@/lib/utils/currency";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Reads the database with no request data of its own: force-dynamic so the
 // queue is never served stale from a cache.
@@ -15,10 +13,7 @@ export const dynamic = "force-dynamic";
  * first, the same order as GET /api/moderasi/volunteer-trips.
  */
 export default async function ModerasiVolunteerTripsPage() {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.VERIFIER)) {
-    notFound();
-  }
+  await requireAssignmentPage(Assignment.VERIFIER);
 
   const trips = await prisma.volunteerTrip.findMany({
     where: { status: "SUBMITTED" },

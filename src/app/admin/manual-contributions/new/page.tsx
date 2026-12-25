@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { AdminManualContributionCreateForm } from '@/components/admin/AdminManualContributionCreateForm';
+import { Assignment } from "@/generated/prisma/client";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';
 
@@ -47,6 +49,7 @@ async function resolveTarget(slug: string): Promise<ResolvedTarget> {
 }
 
 export default async function AdminNewManualContributionPage({ searchParams }: RouteContext) {
+  await requireAssignmentPage(Assignment.ADMIN);
   const { q } = await searchParams;
   const resolved = q ? await resolveTarget(q) : undefined;
 

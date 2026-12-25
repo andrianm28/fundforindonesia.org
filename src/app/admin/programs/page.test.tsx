@@ -1,6 +1,8 @@
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
+// The page checks the assignment itself (operator-pages-check-assignment.test.ts).
+vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
 vi.mock('@/lib/prisma', () => ({ prisma: { program: { findMany: vi.fn(), findUnique: vi.fn() } } }));
 const nav = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn(), notFound: vi.fn(() => { throw new Error('NEXT_NOT_FOUND'); }) }));
 vi.mock('next/navigation', () => ({
@@ -79,7 +81,7 @@ describe('AdminNewProgramPage form', () => {
   it('posts the fields and returns to the list', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
     vi.stubGlobal('fetch', fetchMock);
-    render(<AdminNewProgramPage />);
+    render(await AdminNewProgramPage());
     fill();
     fireEvent.click(screen.getByRole('button', { name: 'Buat Program' }));
 
@@ -94,7 +96,7 @@ describe('AdminNewProgramPage form', () => {
 
   it('shows the server refusal in its own words', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, json: async () => ({ error: 'Sektor Program wajib diisi.' }) }));
-    render(<AdminNewProgramPage />);
+    render(await AdminNewProgramPage());
     fireEvent.click(screen.getByRole('button', { name: 'Buat Program' }));
 
     expect((await screen.findByRole('alert')).textContent).toBe('Sektor Program wajib diisi.');

@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/prisma';
 import { resolveSiteSettings, type SiteSettingKey } from '@/lib/site-settings';
 import { AdminSiteSettingForm } from '@/components/admin/AdminSiteSettingForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +23,7 @@ const SECTIONS: { key: SiteSettingKey; title: string; description: string }[] = 
 ];
 
 export default async function AdminSiteSettingsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const settings = await resolveSiteSettings(prisma);
   const rows = await prisma.siteSetting.findMany({ include: { updatedBy: { select: { name: true } } } });
   const lastChange = new Map(rows.map((r) => [r.key, r]));

@@ -1,8 +1,9 @@
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminManualContributionDecisionForm } from '@/components/admin/AdminManualContributionDecisionForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,8 +37,8 @@ const STATUS_LABEL: Record<string, string> = {
 export default async function AdminManualContributionDetailPage({ params }: RouteContext) {
   const { id } = await params;
 
-  const session = await getServerSession();
-  const actorId = session!.user!.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const contribution = await prisma.manualContribution.findUnique({
     where: { id },

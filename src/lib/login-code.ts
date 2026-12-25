@@ -16,10 +16,16 @@ import { lookupUserEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact
  *   reset token's is, and the account id is in the MAC, so one account's code
  *   says nothing about another's.
  * - **One-use, short-lived, few guesses.** A code lives
- *   {@link LOGIN_CODE_TTL_MS}, dies after {@link LOGIN_CODE_MAX_ATTEMPTS} wrong
+ *   {@link LOGIN_CODE_TTL_MS}, dies after {@link LOGIN_CODE_MAX_ATTEMPTS}
  *   guesses, and is spent by a conditional update, so of two concurrent
- *   sign-ins with one code exactly one wins. Issuing a new code retires every
- *   older unused one, so only the latest mail works.
+ *   sign-ins with one code exactly one wins. Signing in retires every other
+ *   code of the account.
+ * - **A stranger cannot lock the account out easily.** Anybody can ask for a
+ *   code for any address, so a new code leaves the older ones alive until they
+ *   expire, and the cooldown, even its slow step, is shorter than a code's
+ *   life: whoever a request inside the cooldown refuses already has a working
+ *   code in the inbox. A guess is counted against every live code, so several
+ *   live codes do not give more guesses. What remains is in ADR 0026.
  * - **Bound to the address it was mailed to.** The code carries the account's
  *   email HMAC at issue; if the address changed since, it signs nobody in.
  * - **It proves the address.** A code typed back is the same proof the
@@ -36,7 +42,11 @@ import { lookupUserEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact
 
 export const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
 export const LOGIN_CODE_COOLDOWN_MS = 60_000;
-export const LOGIN_CODE_MAX_ATTEMPTS = 5;
+/** The cooldown once an account was mailed this many codes in the past hour. Keep it below the TTL. */
+export const LOGIN_CODE_SLOW_AFTER = 5;
+export const LOGIN_CODE_SLOW_COOLDOWN_MS = 5 * 60_000;
+/** Per code, over all clients. Above what one client may guess in a window (src/lib/auth.ts), so one client alone cannot kill a code. */
+export const LOGIN_CODE_MAX_ATTEMPTS = 15;
 export const LOGIN_CODE_LENGTH = 6;
 
 export { hashLoginCode };
@@ -63,31 +73,35 @@ export async function issueLoginCode(email: string, now: Date = new Date(), secr
   });
   if (!account) return { status: 'no-account' };
 
-  const latest = await prisma.loginCode.findFirst({
-    where: { userId: account.id },
-    orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
-  });
-  if (latest && now.getTime() - latest.createdAt.getTime() < LOGIN_CODE_COOLDOWN_MS) {
-    return { status: 'too-soon' };
-  }
-
   const to = readUserEmail(account);
   if (!to) return { status: 'send-failed' };
 
   const code = String(randomInt(0, 10 ** LOGIN_CODE_LENGTH)).padStart(LOGIN_CODE_LENGTH, '0');
   const row = await prisma.$transaction(async (tx) => {
-    await tx.loginCode.updateMany({ where: { userId: account.id, usedAt: null }, data: { usedAt: now } });
+    // One request at a time per account, or a burst would all read the same
+    // last code and each mail another.
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${account.id} FOR UPDATE`;
+    const recent = await tx.loginCode.findMany({
+      where: { userId: account.id, createdAt: { gt: new Date(now.getTime() - 60 * 60_000) } },
+      orderBy: { createdAt: 'desc' },
+      take: LOGIN_CODE_SLOW_AFTER,
+      select: { createdAt: true },
+    });
+    const cooldown = recent.length < LOGIN_CODE_SLOW_AFTER ? LOGIN_CODE_COOLDOWN_MS : LOGIN_CODE_SLOW_COOLDOWN_MS;
+    if (recent.length > 0 && now.getTime() - recent[0].createdAt.getTime() < cooldown) return null;
+
     return tx.loginCode.create({
       data: {
         userId: account.id,
         codeHash: hashLoginCode(account.id, code, secret),
         emailHmac: account.emailHmac,
+        createdAt: now,
         expiresAt: new Date(now.getTime() + LOGIN_CODE_TTL_MS),
       },
       select: { id: true },
     });
   });
+  if (!row) return { status: 'too-soon' };
 
   const delivered = await sendReportingFailure(
     loginCodeEmail({ to, name: account.name, code, ttlMinutes: LOGIN_CODE_TTL_MS / 60_000 }),
@@ -120,39 +134,48 @@ export async function verifyLoginCode(
   });
   if (!account) return null;
 
-  const row = await prisma.loginCode.findFirst({
-    where: { userId: account.id, usedAt: null },
-    orderBy: { createdAt: 'desc' },
+  // Each guess claims one attempt on every live code before it is compared, in
+  // one conditional update, so concurrent guesses cannot all read the same
+  // count and slip past the limit, and a guess is only ever compared with a
+  // code it was counted against. The account's row is locked first: two
+  // guesses updating the same codes in a different order would deadlock.
+  const claimed = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${account.id} FOR UPDATE`;
+    return tx.loginCode.updateManyAndReturn({
+      where: {
+        userId: account.id,
+        emailHmac: account.emailHmac,
+        usedAt: null,
+        expiresAt: { gt: now },
+        attempts: { lt: LOGIN_CODE_MAX_ATTEMPTS },
+      },
+      data: { attempts: { increment: 1 } },
+      select: { id: true, codeHash: true, emailHmac: true, attempts: true },
+    });
   });
-  if (
-    !row ||
-    row.expiresAt.getTime() <= now.getTime() ||
-    row.attempts >= LOGIN_CODE_MAX_ATTEMPTS ||
-    row.emailHmac !== account.emailHmac
-  ) {
+
+  const given = Buffer.from(hashLoginCode(account.id, code, secret), 'hex');
+  const row = claimed.find(({ codeHash }) => {
+    const expected = Buffer.from(codeHash, 'hex');
+    return expected.length === given.length && timingSafeEqual(expected, given);
+  });
+  if (!row) {
+    // Several clients guessing at one account: worth a line an operator can find.
+    if (claimed.some(({ attempts }) => attempts >= LOGIN_CODE_MAX_ATTEMPTS)) {
+      console.warn(JSON.stringify({ event: 'login_code_guesses_exhausted', userId: account.id }));
+    }
     return null;
   }
 
-  // Each guess claims one attempt before it is compared, in one conditional
-  // update, so concurrent guesses cannot all read the same count and slip
-  // past the limit: the database hands out at most MAX attempts per code.
-  const claimed = await prisma.loginCode.updateMany({
-    where: { id: row.id, usedAt: null, expiresAt: { gt: now }, attempts: { lt: LOGIN_CODE_MAX_ATTEMPTS } },
-    data: { attempts: { increment: 1 } },
-  });
-  if (claimed.count !== 1) return null;
-
-  const expected = Buffer.from(row.codeHash, 'hex');
-  const given = Buffer.from(hashLoginCode(account.id, code, secret), 'hex');
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-
   try {
     await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${account.id} FOR UPDATE`;
       const spent = await tx.loginCode.updateMany({
         where: { id: row.id, usedAt: null, expiresAt: { gt: now } },
         data: { usedAt: now },
       });
       if (spent.count !== 1) throw new Refused();
+      await tx.loginCode.updateMany({ where: { userId: account.id, usedAt: null }, data: { usedAt: now } });
       // First proof of the address. A password set on an account that had
       // never proven its address was set by whoever typed the address, which
       // may not be its owner (pre-registration takeover), so it is cleared

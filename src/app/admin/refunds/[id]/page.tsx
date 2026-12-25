@@ -1,7 +1,6 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
 import { formatRupiah } from '@/lib/utils/currency';
 import { formatIndonesianDate } from '@/lib/utils/date';
 import { loadRefundSubject } from '@/lib/refund-subject-lookup';
@@ -12,6 +11,8 @@ import { isDonorInitiatedRefund } from '@/lib/money/donor-refunds';
 import { AdminRefundApproveForm } from '@/components/admin/AdminRefundApproveForm';
 import { AdminRefundCompleteForm } from '@/components/admin/AdminRefundCompleteForm';
 import { AdminRefundResolveForm } from '@/components/admin/AdminRefundResolveForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,8 +54,8 @@ type RouteContext = { params: Promise<{ id: string }> };
 export default async function AdminRefundDetailPage({ params }: RouteContext) {
   const { id } = await params;
 
-  const session = await getServerSession();
-  const actorId = session!.user!.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const refund = await prisma.refund.findUnique({
     where: { id },

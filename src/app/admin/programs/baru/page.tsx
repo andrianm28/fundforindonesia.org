@@ -1,8 +1,11 @@
 import Link from 'next/link';
 import { AdminProgramForm } from '@/components/admin/AdminProgramForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
-/** Program baru: the create form (ticket 78). The Admin gate is the /admin layout's. */
-export default function AdminNewProgramPage() {
+/** Program baru: the create form (ticket 78). */
+export default async function AdminNewProgramPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   return (
     <div>
       <div className="mb-8">

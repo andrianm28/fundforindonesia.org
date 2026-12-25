@@ -25,6 +25,9 @@ export async function GET(
     // answer questions about, so it is filtered out here rather than left to
     // the client to hide.
     //
+    // Never proofImage: despite its name it holds the bank reference and the
+    // Admin's own note on the transfer (src/lib/payout-proof.ts).
+    //
     // usageReport carries only the report's public fields (ticket 22; PRD
     // FFI-07a: "tampil publik ... sejak dikirim"). Never submittedById or
     // disputedById: those name a person, and this route answers to anyone,
@@ -38,7 +41,6 @@ export async function GET(
         id: true,
         amount: true,
         description: true,
-        proofImage: true,
         createdAt: true,
         sandbox: true,
         usageReport: {
