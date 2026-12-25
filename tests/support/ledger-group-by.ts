@@ -34,12 +34,16 @@ export type LedgerGroupByResult = Array<Row & { _sum: { amount: number } }>;
 export type LedgerGroupBy = (args: LedgerGroupByArgs) => Promise<LedgerGroupByResult>;
 
 /**
- * Every column the `where` names, compared for equality. All the ledger's own
- * readers ask for exactly this: `{ account, campaignId }` or
- * `{ account, volunteerTripId }`.
+ * Every column the `where` names, compared for equality or against an `in`
+ * list. The ledger's own readers ask for nothing else: `{ account, campaignId }`,
+ * `{ account, volunteerTripId }`, or `{ account: { in: [...] } }` for the
+ * Provider Balance.
  */
 const matchesByEquality = (row: Row, where: Row): boolean =>
-  Object.entries(where).every(([key, value]) => valueOf(row, key) === value);
+  Object.entries(where).every(([key, value]) => {
+    const list = (value as { in?: unknown[] } | null | undefined)?.in;
+    return Array.isArray(list) ? list.includes(valueOf(row, key)) : valueOf(row, key) === value;
+  });
 
 /**
  * A fake row written before `sandbox` existed carries no such column; the

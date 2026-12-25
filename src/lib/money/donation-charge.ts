@@ -11,6 +11,7 @@ import { currentPaymentSandboxStamp } from './counted-payment';
 import { recordChargeWriteFailure, sanitizeError } from './payment-reconciliation';
 import { paymentResultPath, signPaymentResultToken } from './payment-result-token';
 import { publicUrl } from '@/lib/public-url';
+import { MAX_CAMPAIGN_COLLECTED } from '@/lib/donations';
 
 /**
  * One attempt at charging a Donation: resolves and freezes the Platform Fee
@@ -34,7 +35,7 @@ import { publicUrl } from '@/lib/public-url';
  * Donation over.
  */
 export interface ChargeDonationParams {
-  db: Pick<PrismaClient, 'payment' | 'platformFeeRule' | 'platformFeeThreshold' | 'escrowHoldSetting' | 'chargeWriteFailure'>;
+  db: Pick<PrismaClient, 'campaign' | 'payment' | 'platformFeeRule' | 'platformFeeThreshold' | 'escrowHoldSetting' | 'chargeWriteFailure'>;
   provider: PaymentProvider;
   campaign: { id: string; kind: Kind; category: string };
   donationId: string;
@@ -58,6 +59,7 @@ export class MerchantMismatchError extends Error {
 export type ChargeDonationResult =
   | { ok: true; charge: ChargeResult; paymentId: string; platformFee: number }
   | { ok: false; reason: 'method_unavailable' }
+  | { ok: false; reason: 'campaign_full' }
   | { ok: false; reason: 'provider_error' }
   | { ok: false; reason: 'method_mismatch' }
   | { ok: false; reason: 'payment_write_failed' };
@@ -100,6 +102,13 @@ export async function chargeDonation(params: ChargeDonationParams): Promise<Char
   // could still find and pay into, with nothing on this side expecting it.
   if (!providerSupportedMethods(provider).includes(paymentMethod)) {
     return { ok: false, reason: 'method_unavailable' };
+  }
+
+  // Read here rather than taken from the caller, so every charge -- first attempt,
+  // retry, recurring bill -- is judged on the figure in force now.
+  const counter = await db.campaign.findUnique({ where: { id: campaign.id }, select: { collectedAmount: true } });
+  if ((counter?.collectedAmount ?? 0) + amount > MAX_CAMPAIGN_COLLECTED) {
+    return { ok: false, reason: 'campaign_full' };
   }
 
   // Where the provider sends the Donor back (ticket 98): this Donation's own

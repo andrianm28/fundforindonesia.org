@@ -6,6 +6,7 @@ import { verifyPaymentResultToken } from './payment-result-token';
 
 function makeDb(overrides: Partial<Record<string, unknown>> = {}) {
   return {
+    campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount: 0 }) },
     payment: {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'payment-1', ...data })),
     },
@@ -114,6 +115,30 @@ describe('chargeDonation', () => {
     vi.stubEnv('BETA_SANDBOX', 'TRUE');
     expect(await charge()).toBe(false);
     vi.unstubAllEnvs();
+  });
+
+  it('refuses a Donation the Campaign counter could not hold once paid, before any charge exists', async () => {
+    const attempt = async (collectedAmount: number, amount: number) => {
+      const db = makeDb({ campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount }) } });
+      const provider = makeProvider();
+      const result = await chargeDonation({
+        db: db as never,
+        provider,
+        campaign: CAMPAIGN,
+        donationId: 'donation-1',
+        amount,
+        orderId: 'donation-1',
+        paymentMethod: 'qris_redirect',
+      });
+      return { result, provider, db };
+    };
+
+    const over = await attempt(1_900_000_000, 100_000_001);
+    expect(over.result).toEqual({ ok: false, reason: 'campaign_full' });
+    expect(over.provider.createCharge).not.toHaveBeenCalled();
+    expect(over.db.payment.create).not.toHaveBeenCalled();
+
+    expect((await attempt(1_900_000_000, 100_000_000)).result.ok).toBe(true);
   });
 
   it('refuses without writing anything when the wanted method is not what the provider serves', async () => {

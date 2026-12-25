@@ -832,11 +832,26 @@ describe('providerBalances', () => {
     expect((await providerBalances(tx as never))[0].balance).toBe(500_000);
   });
 
+  it('takes the Provider Fee out of the pot, because the provider never held it for us', async () => {
+    const tx = makeTx();
+    await postTransaction(
+      tx as never,
+      paymentSettledLegs({ subject: { type: 'campaign', campaignId: 'c1' }, grossAmount: 100_000, providerFee: 1_000 }),
+      { provider: 'sumopod' },
+    );
+
+    // What the provider's own dashboard shows for this one Donation.
+    expect(await providerBalances(tx as never)).toEqual([
+      { provider: 'sumopod', debited: 100_000, credited: 1_000, balance: 99_000 },
+    ]);
+  });
+
   it('ignores accounts that are not the Provider Balance', async () => {
     // A campaign's own ESCROW_HOLD is money that reached the provider and is
     // still earmarked; it is not the platform's pot at the provider, and
     // counting it here would report a pot larger than the money actually
-    // unencumbered. Only GATEWAY_CLEARING is the Provider Balance.
+    // unencumbered. Only GATEWAY_CLEARING, less the fee the provider kept, is the Provider
+    // Balance.
     const tx = makeTx();
     await postTransaction(
       tx as never,
@@ -844,7 +859,7 @@ describe('providerBalances', () => {
       { provider: 'sumopod' },
     );
     expect(await providerBalances(tx as never)).toEqual([
-      { provider: 'sumopod', debited: 500_000, credited: 0, balance: 500_000 },
+      { provider: 'sumopod', debited: 500_000, credited: 15_000, balance: 485_000 },
     ]);
   });
 

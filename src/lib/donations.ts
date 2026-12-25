@@ -91,3 +91,19 @@ export const DONATIONS_DISABLED_MESSAGE =
 export const MIN_DONATION_AMOUNT = 1_000;
 /** The largest single Donation, in rupiah (Rp1 miliar): the donate page, amount validation and the Admin's presets all share it. */
 export const MAX_DONATION_AMOUNT = 1_000_000_000;
+
+/**
+ * The most a Campaign may have collected for a new charge to be opened, in
+ * rupiah (Rp2 miliar). `Campaign.collectedAmount` is a 32-bit column that ends at
+ * 2,147,483,647, and past it the public figure can no longer follow the money.
+ *
+ * Open charges are deliberately not counted: anyone can open one without paying,
+ * so counting them would let a stranger close a Campaign to every Donor. Several
+ * opened together can therefore still pass the end; the settlement then books the
+ * money and leaves the counter behind (handle-webhook.ts). A wider column is what
+ * removes this limit.
+ */
+export const MAX_CAMPAIGN_COLLECTED = 2_000_000_000;
+
+export const CAMPAIGN_FULL_MESSAGE =
+  'Donasi sebesar ini belum dapat diterima karena dana campaign ini mendekati batas sistem. Coba nominal yang lebih kecil atau pilih campaign lain.';
