@@ -4,7 +4,7 @@ import { vi } from "vitest";
 
 // The About, Press, Careers and Contact pages read their text from the
 // settings table; with nothing stored they show the defaults.
-vi.mock("@/lib/prisma", () => ({ prisma: { siteSetting: { findMany: async () => [] } } }));
+vi.mock("@/db", () => ({ db: { query: { siteSetting: { findMany: async () => [] } } } }));
 
 
 // Feature: platform-polish, Property 1: Static Pages Accessibility

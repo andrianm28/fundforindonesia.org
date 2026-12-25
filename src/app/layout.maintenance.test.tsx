@@ -18,13 +18,17 @@ vi.mock('@/components/layout/AppShell', () => ({
 vi.mock('@/components/layout/ConditionalFooter', () => ({ ConditionalFooter: () => null }));
 
 const holder = vi.hoisted(() => ({ row: null as { key: string; value: unknown } | null, fail: false }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    siteSetting: {
-      findMany: async () => [],
-      findUnique: async () => {
-        if (holder.fail) throw new Error('db down');
-        return holder.row;
+vi.mock('@/db', () => ({
+  db: {
+    // What tells a Drizzle client from a Prisma one (src/db/reader.ts).
+    select: () => undefined,
+    query: {
+      siteSetting: {
+        findMany: async () => [],
+        findFirst: async () => {
+          if (holder.fail) throw new Error('db down');
+          return holder.row ?? undefined;
+        },
       },
     },
   },

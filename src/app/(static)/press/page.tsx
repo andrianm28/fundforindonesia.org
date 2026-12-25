@@ -1,5 +1,5 @@
 import { Metadata } from 'next';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { resolveSiteSettingsOrDefaults } from '@/lib/site-settings';
 
 export const metadata: Metadata = {
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 export default async function PressPage() {
-  const { pages } = await resolveSiteSettingsOrDefaults(prisma);
+  const { pages } = await resolveSiteSettingsOrDefaults(db);
   return (
     <article>
       <h1 className="text-2xl font-bold text-text mb-6">Media</h1>

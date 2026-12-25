@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import type { DrizzleReader } from "@/db/reader";
 import { SITE_IDENTITY } from "@/lib/site-identity";
 
 /**
@@ -152,15 +153,16 @@ export class InvalidSiteSettingError extends Error {
   }
 }
 
-type SettingDb = Pick<PrismaClient, "siteSetting">;
+/** The Admin write; moves to Drizzle with ticket 05. */
+type SettingWriteDb = Pick<PrismaClient, "siteSetting">;
 
 export function isSiteSettingKey(key: unknown): key is SiteSettingKey {
   return typeof key === "string" && (SITE_SETTING_KEYS as string[]).includes(key);
 }
 
 /** Every section as visitors see it: the stored row if it parses, else the default. */
-export async function resolveSiteSettings(db: SettingDb): Promise<SiteSettings> {
-  const rows = await db.siteSetting.findMany();
+export async function resolveSiteSettings(db: DrizzleReader): Promise<SiteSettings> {
+  const rows = await db.query.siteSetting.findMany();
   const resolved: SiteSettings = structuredClone(DEFAULT_SITE_SETTINGS);
   for (const row of rows) {
     if (!isSiteSettingKey(row.key)) continue;
@@ -175,7 +177,7 @@ export async function resolveSiteSettings(db: SettingDb): Promise<SiteSettings> 
  * take the footer, the contact page or the homepage down with it, so a failure
  * shows the defaults.
  */
-export async function resolveSiteSettingsOrDefaults(db: SettingDb): Promise<SiteSettings> {
+export async function resolveSiteSettingsOrDefaults(db: DrizzleReader): Promise<SiteSettings> {
   try {
     return await resolveSiteSettings(db);
   } catch {
@@ -185,7 +187,7 @@ export async function resolveSiteSettingsOrDefaults(db: SettingDb): Promise<Site
 
 /** An Admin replaces one section. Validated here, so the route and any later caller agree. */
 export async function setSiteSetting(
-  db: SettingDb,
+  db: SettingWriteDb,
   params: { key: unknown; value: unknown; actorId: string },
 ): Promise<{ key: SiteSettingKey; value: unknown }> {
   const { key } = params;

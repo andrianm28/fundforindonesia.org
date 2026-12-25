@@ -1,18 +1,11 @@
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    // findFirst is how the public catalogue asks whether a real Campaign is
-    // Active; this screen must never need to.
-    campaign: { findMany: vi.fn(), findFirst: vi.fn() },
-    partnerOrganisation: { findMany: vi.fn() },
-  },
-}));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock('@/db', () => ({ get db() { return holder.db; } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
-import { prisma } from '@/lib/prisma';
-import { campaignMatches, campaignRow } from '../../../tests/support/in-memory-campaign-db';
+import { TEST_DATABASE_URL, setUpPublicWorld, type CampaignSeed } from '../../../tests/support/public-world';
 import { AssignCollectingEntityScreen } from './AssignCollectingEntityScreen';
 
 /**
@@ -24,13 +17,13 @@ const ORGANISATIONS = [
   { id: 'sponsor', name: 'Yayasan Penaung', fundraiserId: 'other', acceptsIndividualCampaigns: true },
 ];
 
+const world = setUpPublicWorld('entity_screen', holder);
 const fetchMock = vi.fn();
 
 beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(Response.json({}));
   vi.stubGlobal('fetch', fetchMock);
-  vi.mocked(prisma.partnerOrganisation.findMany).mockResolvedValue(ORGANISATIONS as never);
 });
 
 afterEach(() => {
@@ -39,25 +32,41 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function renderWith(campaigns: unknown[]) {
-  vi.mocked(prisma.campaign.findMany).mockResolvedValue(campaigns as never);
+async function renderWith(campaigns: CampaignSeed[]) {
+  await world.seed({
+    organisations: ORGANISATIONS,
+    users: [{ id: 'budi', name: 'Budi' }],
+    campaigns,
+  });
   render(await AssignCollectingEntityScreen());
 }
 
-describe('AssignCollectingEntityScreen', () => {
-  it('asks only for effectively Active Campaigns that name no Collecting Entity', async () => {
-    await renderWith([]);
+/** The Campaigns the screen offers, by slug, in the order shown. */
+const offered = () =>
+  screen.queryAllByLabelText('Collecting Entity').map((select) => select.id.replace(/^entity-/, ''));
 
-    const { where } = vi.mocked(prisma.campaign.findMany).mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toMatchObject({ collectingEntityId: null });
-    expect(where.AND).toBeDefined();
+describe.skipIf(!TEST_DATABASE_URL)('AssignCollectingEntityScreen', () => {
+  it('offers only effectively Active Campaigns that name no Collecting Entity, oldest first', async () => {
+    await renderWith([
+      { slug: 'newer', createdAt: new Date('2026-02-01T00:00:00Z') },
+      { slug: 'older', createdAt: new Date('2026-01-01T00:00:00Z') },
+      { slug: 'has-one', collectingEntityId: 'sponsor' },
+      { slug: 'suspended', lifecycleStatus: 'SUSPENDED' },
+      { slug: 'draft', lifecycleStatus: 'DRAFT' },
+      { slug: 'past-deadline', deadline: new Date('2020-01-01T00:00:00Z') },
+    ]);
+    expect(offered()).toEqual(['older', 'newer']);
+  });
+
+  it('says so when every Active Campaign names one', async () => {
+    await renderWith([{ slug: 'has-one', collectingEntityId: 'sponsor' }]);
     expect(screen.getByText('Semua Campaign Aktif sudah memiliki Collecting Entity.')).toBeDefined();
   });
 
   it("offers an organisation's own account only its organisation, and an individual those accepting individual Campaigns", async () => {
     await renderWith([
-      { slug: 'yiem-campaign', title: 'Sumur Desa', creatorId: 'yiem-account', creator: { name: 'YIEM' } },
-      { slug: 'solo-campaign', title: 'Operasi Adik', creatorId: 'budi', creator: { name: 'Budi' } },
+      { slug: 'yiem-campaign', title: 'Sumur Desa', creatorId: 'yiem-account' },
+      { slug: 'solo-campaign', title: 'Operasi Adik', creatorId: 'budi' },
     ]);
 
     const own = screen.getByLabelText('Collecting Entity', { selector: '#entity-yiem-campaign' }) as HTMLSelectElement;
@@ -71,30 +80,18 @@ describe('AssignCollectingEntityScreen', () => {
     // The exclusion is for visitors, not for the people who have to work on a
     // Campaign: an Admin keeps every Campaign in front of them
     // (prd-compliance 26).
-    // Renders itself rather than reading a call left by an earlier test:
-    // vitest 5 clears mock calls between tests.
-    await renderWith([]);
-    const { where } = vi.mocked(prisma.campaign.findMany).mock.calls[0][0] as { where: Record<string, unknown> };
-    const demo = campaignRow({ lifecycleStatus: 'ACTIVE', isDemo: true, collectingEntityId: null });
-
-    expect(campaignMatches(demo, where)).toBe(true);
-    expect(campaignMatches(campaignRow({ lifecycleStatus: 'SUSPENDED', collectingEntityId: null }), where)).toBe(false);
+    await renderWith([{ slug: 'demo', isDemo: true }]);
+    expect(offered()).toEqual(['demo']);
   });
 
   it('still offers a Demo Campaign when a real Campaign is Active and SHOW_DEMO_CAMPAIGNS=auto has hidden it from visitors (rilis-1 91)', async () => {
     vi.stubEnv('SHOW_DEMO_CAMPAIGNS', 'auto');
-    vi.mocked(prisma.campaign.findFirst).mockResolvedValue({ id: 'real-active' } as never);
-    await renderWith([]);
-
-    const { where } = vi.mocked(prisma.campaign.findMany).mock.calls.at(-1)![0] as { where: Record<string, unknown> };
-    const demo = campaignRow({ lifecycleStatus: 'ACTIVE', isDemo: true, collectingEntityId: null });
-
-    expect(campaignMatches(demo, where)).toBe(true);
-    expect(prisma.campaign.findFirst).not.toHaveBeenCalled();
+    await renderWith([{ slug: 'demo', isDemo: true }, { slug: 'real-active', collectingEntityId: 'sponsor' }]);
+    expect(offered()).toEqual(['demo']);
   });
 
   it('assigns the chosen organisation with a reason', async () => {
-    await renderWith([{ slug: 'solo-campaign', title: 'Operasi Adik', creatorId: 'budi', creator: { name: 'Budi' } }]);
+    await renderWith([{ slug: 'solo-campaign', title: 'Operasi Adik', creatorId: 'budi' }]);
 
     fireEvent.change(screen.getByLabelText('Collecting Entity'), { target: { value: 'sponsor' } });
     fireEvent.change(screen.getByLabelText('Alasan'), { target: { value: 'Campaign lama.' } });

@@ -2,6 +2,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { resolveOperations } from "@/lib/operations";
 import { countedPaymentWhere } from "@/lib/money/counted-payment";
 import { formatRupiah } from "@/lib/utils/currency";
+import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue } from "@/lib/zakat-asnaf";
 
 /**
  * Zakat distribution records (PKS pemenuhan 19, ADR 0028).
@@ -23,28 +24,7 @@ import { formatRupiah } from "@/lib/utils/currency";
  * so two Admins cannot spend the same remainder.
  */
 
-export const ZAKAT_ASNAF = [
-  "FAKIR",
-  "MISKIN",
-  "AMIL",
-  "MUALAF",
-  "RIQAB",
-  "GHARIM",
-  "FISABILILLAH",
-  "IBNU_SABIL",
-] as const;
-export type ZakatAsnafValue = (typeof ZAKAT_ASNAF)[number];
-
-export const ZAKAT_ASNAF_LABEL: Record<ZakatAsnafValue, string> = {
-  FAKIR: "Fakir",
-  MISKIN: "Miskin",
-  AMIL: "Amil",
-  MUALAF: "Mualaf",
-  RIQAB: "Riqab",
-  GHARIM: "Gharim",
-  FISABILILLAH: "Fi sabilillah",
-  IBNU_SABIL: "Ibnu sabil",
-};
+export { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue };
 
 export const MAX_RECIPIENT_SUMMARY = 300;
 export const MAX_DISTRIBUTION_NOTE = 500;

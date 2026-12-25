@@ -1,4 +1,7 @@
-import type { Kind, Prisma } from "@/generated/prisma/client";
+import { and, desc, eq } from "drizzle-orm";
+import type { DrizzleReader } from "@/db/reader";
+import { campaign, fundraisingPermit, partnerOrganisation } from "@/db/schema";
+import type { Kind } from "@/generated/prisma/client";
 import { listableCampaignWhere } from "./subject-guard";
 
 /**
@@ -12,8 +15,6 @@ import { listableCampaignWhere } from "./subject-guard";
  * Permits are shown exactly as stored. A lapsed or not-yet-valid permit is
  * labelled, never hidden or dressed up.
  */
-
-type Db = Pick<Prisma.TransactionClient, "partnerOrganisation" | "campaign" | "siteSetting">;
 
 export type PermitState = "valid" | "expired" | "not_yet_valid";
 
@@ -51,28 +52,36 @@ function permitState(validFrom: Date, validTo: Date, now: Date): PermitState {
 const STATE_ORDER: Record<PermitState, number> = { valid: 0, not_yet_valid: 1, expired: 2 };
 
 export async function getOrganisationProfile(
-  db: Db,
+  db: DrizzleReader,
   id: string,
   now: Date
 ): Promise<OrganisationProfile | null> {
-  const organisation = await db.partnerOrganisation.findUnique({
-    where: { id },
-    select: {
-      id: true,
-      name: true,
-      permits: {
-        select: { id: true, number: true, issuer: true, kinds: true, validFrom: true, validTo: true },
-      },
-    },
-  });
+  const [organisation] = await db
+    .select({ id: partnerOrganisation.id, name: partnerOrganisation.name })
+    .from(partnerOrganisation)
+    .where(eq(partnerOrganisation.id, id))
+    .limit(1);
   if (!organisation) return null;
 
-  const permits: PublicPermit[] = organisation.permits
+  const recorded = await db
+    .select({
+      id: fundraisingPermit.id,
+      number: fundraisingPermit.number,
+      issuer: fundraisingPermit.issuer,
+      kinds: fundraisingPermit.kinds,
+      validFrom: fundraisingPermit.validFrom,
+      validTo: fundraisingPermit.validTo,
+    })
+    .from(fundraisingPermit)
+    .where(eq(fundraisingPermit.partnerOrganisationId, organisation.id));
+
+  const permits: PublicPermit[] = recorded
     .map((p) => ({
       id: p.id,
       number: p.number,
       issuer: p.issuer,
-      kinds: p.kinds,
+      // A list column may be NULL in Postgres; Prisma read that as empty too.
+      kinds: p.kinds ?? [],
       validFrom: p.validFrom,
       validTo: p.validTo,
       status: permitState(p.validFrom, p.validTo, now),
@@ -82,17 +91,17 @@ export async function getOrganisationProfile(
   const permitStatus: OrganisationPermitStatus =
     permits.length === 0 ? "none" : permits.some((p) => p.status === "valid") ? "valid" : "none_valid";
 
-  const campaigns = await db.campaign.findMany({
-    where: { AND: [{ collectingEntityId: organisation.id }, await listableCampaignWhere(db, now)] },
-    select: { slug: true, title: true },
-    orderBy: { createdAt: "desc" },
-  });
+  const campaigns = await db
+    .select({ slug: campaign.slug, title: campaign.title })
+    .from(campaign)
+    .where(and(eq(campaign.collectingEntityId, organisation.id), await listableCampaignWhere(db, now)))
+    .orderBy(desc(campaign.createdAt));
 
   return {
     id: organisation.id,
     name: organisation.name,
     permitStatus,
     permits,
-    campaigns: campaigns.map((c) => ({ slug: c.slug, title: c.title })),
+    campaigns,
   };
 }

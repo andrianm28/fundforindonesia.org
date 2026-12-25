@@ -1,41 +1,44 @@
-import { describe, it, expect, vi } from 'vitest';
-
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
-
+import { describe, it, expect } from 'vitest';
+import type { Database } from '@/db';
+import { campaign } from '@/db/schema';
+import { TEST_DATABASE_URL, setUpPublicWorld } from '../../tests/support/public-world';
 import { listableCampaignWhere } from './subject-guard';
-import { DEFAULT_OPERATIONS } from './operations';
 
-/** A db whose operations row holds the given zakat switch, and no Demo Campaign. */
-function dbWith(zakatEnabled: boolean | 'unreadable') {
-  return {
-    campaign: { count: vi.fn().mockResolvedValue(1) },
-    siteSetting: {
-      findUnique: vi.fn(async () => {
-        if (zakatEnabled === 'unreadable') throw new Error('db down');
-        return {
-          value: { ...DEFAULT_OPERATIONS, zakat: { ...DEFAULT_OPERATIONS.zakat, enabled: zakatEnabled } },
-          updatedAt: new Date(1),
-        };
-      }),
-    },
-  } as never;
+const holder = { db: null as unknown as Database };
+const world = setUpPublicWorld('guard_zakat', holder);
+
+async function listed(): Promise<string[]> {
+  const where = await listableCampaignWhere(holder.db, new Date());
+  const rows = await holder.db.select({ id: campaign.id }).from(campaign).where(where);
+  return rows.map((r) => r.id).sort();
 }
 
-const NOT_ZAKAT = { kind: { not: 'ZAKAT' } };
+const campaigns = [{ slug: 'zakat', kind: 'ZAKAT' as const }, { slug: 'donasi' }];
 
-describe('listableCampaignWhere and the zakat module (ADR 0028)', () => {
-  it('leaves a zakat Campaign out of public listings while the module is off', async () => {
-    const where = await listableCampaignWhere(dbWith(false), new Date());
-    expect(JSON.stringify(where)).toContain(JSON.stringify(NOT_ZAKAT));
+describe.skipIf(!TEST_DATABASE_URL)('listableCampaignWhere and the zakat module (ADR 0028)', () => {
+  it('leaves a zakat Campaign out of public listings while the module is off, and when it was never set', async () => {
+    await world.seed({ campaigns, zakatOn: false });
+    expect(await listed()).toEqual(['donasi']);
+    await world.seed({ campaigns });
+    expect(await listed()).toEqual(['donasi']);
   });
 
-  it('fails closed: an unreadable setting also leaves it out', async () => {
-    const where = await listableCampaignWhere(dbWith('unreadable'), new Date());
-    expect(JSON.stringify(where)).toContain(JSON.stringify(NOT_ZAKAT));
+  it('fails closed: a damaged or unreadable setting also leaves it out', async () => {
+    await world.seed({ campaigns, settings: [{ key: 'operations', value: { zakat: 'on' } }] });
+    expect(await listed()).toEqual(['donasi']);
+
+    await world.seed({ campaigns, zakatOn: true });
+    const unreadable = {
+      select: holder.db.select.bind(holder.db),
+      query: { siteSetting: { findFirst: async () => Promise.reject(new Error('db down')) } },
+    } as unknown as Database;
+    const where = await listableCampaignWhere(unreadable, new Date());
+    const rows = await holder.db.select({ id: campaign.id }).from(campaign).where(where);
+    expect(rows).toEqual([{ id: 'donasi' }]);
   });
 
   it('lists it once the module is on', async () => {
-    const where = await listableCampaignWhere(dbWith(true), new Date());
-    expect(JSON.stringify(where)).not.toContain(JSON.stringify(NOT_ZAKAT));
+    await world.seed({ campaigns, zakatOn: true });
+    expect(await listed()).toEqual(['donasi', 'zakat']);
   });
 });

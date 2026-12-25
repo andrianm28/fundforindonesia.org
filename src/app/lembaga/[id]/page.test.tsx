@@ -7,7 +7,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * renders whatever is stored honestly, and nothing private.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 const lookup = vi.hoisted(() => ({ getOrganisationProfile: vi.fn() }));
 vi.mock('@/lib/organisation-profile', () => lookup);
 vi.mock('next/navigation', () => ({

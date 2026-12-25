@@ -375,11 +375,6 @@ function matchesField(actual: unknown, filter: unknown): boolean {
   });
 }
 
-/** Evaluates a Campaign `where` against one row, as the list readers' tests need. */
-export function campaignMatches(row: CampaignRow, where: Where): boolean {
-  return matches(row, where);
-}
-
 function clone(data: Data): Data {
   return {
     campaigns: data.campaigns.map((c) => ({ ...c })),

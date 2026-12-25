@@ -1,73 +1,33 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isValidElement, type ReactNode } from 'react';
-import {
-  campaignRow,
-  makeCampaignDb,
-  type CampaignRow,
-} from '../../tests/support/in-memory-campaign-db';
+import { TEST_DATABASE_URL, setUpPublicWorld, type CampaignSeed, type WorldSeed } from '../../tests/support/public-world';
 
 /**
  * The home page's lists (the Urgent rail, "Yang Baru", "Pilihan Kami") show
  * only effectively Active Campaigns (CONTEXT.md, Campaign Status). The page
- * runs against the in-memory Campaign db and the test reads which Campaigns
+ * runs against a real Postgres and the test reads which Campaigns
  * it hands to each section.
  */
 
-const holder = vi.hoisted(() => ({
-  db: null as unknown as ReturnType<typeof import('../../tests/support/in-memory-campaign-db').makeCampaignDb>,
-  // Typed with its argument so a test can read the `where` the page passed,
-  // the way the prayers route test reads its own mock.
-  prayerFindMany: vi.fn(async (_args: { where: Record<string, unknown> }) => []),
-  // Admin curation (PKS pemenuhan 15): the marks, as the tables hold them.
-  features: [] as Array<{ kind: string; campaignId: string; position: number }>,
-  highlightFindMany: vi.fn<(args: { where: Record<string, unknown> }) => Promise<unknown[]>>(async () => []),
-  categories: [] as Array<{ slug: string; name: string; order: number }>,
-}));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy(
-    {},
-    {
-      get(_target, key: string) {
-        if (key === 'prayer') return { findMany: holder.prayerFindMany };
-        if (key === 'prayerHighlight') return { findMany: holder.highlightFindMany };
-        if (key === 'category') return { findMany: async () => holder.categories };
-        if (key === 'campaignFeature') {
-          return {
-            findMany: async ({ where }: { where: { kind: string } }) =>
-              holder.features
-                .filter((f) => f.kind === where.kind)
-                .sort((a, b) => a.position - b.position)
-                .map((f) => ({ campaignId: f.campaignId })),
-          };
-        }
-        return (holder.db.prisma as Record<string, unknown>)[key];
-      },
-    }
-  ),
-}));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock('@/db', () => ({ get db() { return holder.db; } }));
 
 import HomePage from './page';
 import { UrgentCampaigns } from '@/components/home/UrgentCampaigns';
 import { CampaignGrid } from '@/components/campaign/CampaignGrid';
 import { CategoryFeatured } from '@/components/home/CategoryFeatured';
+import { PrayerWall } from '@/components/home/PrayerWall';
 import { PrayerHighlights } from '@/components/home/PrayerHighlights';
+
+const world = setUpPublicWorld('home', holder);
+const describeDb = describe.skipIf(!TEST_DATABASE_URL);
 
 const NOW = new Date('2026-09-25T12:00:00Z');
 const YESTERDAY = new Date('2026-09-24T12:00:00Z');
 const TOMORROW = new Date('2026-09-26T12:00:00Z');
 
-/** A Prayer nobody moderated away, whose Donation settled with real money. */
-const PUBLIC_PRAYER = {
-  hidden: false,
-  deletedAt: null,
-  donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-};
-/** The Campaigns a platform-wide feed may name, before the Demo rule (zakat is off by default). */
-const FEED_CAMPAIGN = { lifecycleStatus: { in: ['ACTIVE', 'EXPIRED', 'COMPLETED'] }, kind: { not: 'ZAKAT' } };
-
-function campaign(slug: string, overrides: Partial<CampaignRow> = {}): CampaignRow {
-  return campaignRow({ id: slug, slug, title: slug, lifecycleStatus: 'ACTIVE', ...overrides });
+function campaign(slug: string, overrides: Partial<CampaignSeed> = {}): CampaignSeed {
+  return { slug, ...overrides };
 }
 
 /** The `campaigns` prop of every element of the given component type in the tree. */
@@ -79,13 +39,23 @@ function campaignsPassedTo(node: ReactNode, type: unknown): string[][] {
   return [...here, ...campaignsPassedTo(props.children, type)];
 }
 
-beforeEach(() => {
-  holder.features = [];
-  holder.categories = [];
-  holder.highlightFindMany.mockClear();
+function elementsOf<P>(node: ReactNode, type: unknown): P[] {
+  if (Array.isArray(node)) return node.flatMap((child) => elementsOf<P>(child, type));
+  if (!isValidElement(node)) return [];
+  const props = node.props as { children?: ReactNode };
+  return [...(node.type === type ? [node.props as P] : []), ...elementsOf<P>(props.children, type)];
+}
+
+/** The Campaigns the Prayer Wall names, sorted. */
+function campaignsOnPrayerWall(page: ReactNode): string[] {
+  const [wall] = elementsOf<{ initialPrayers: Array<{ campaign: { slug: string } }> }>(page, PrayerWall);
+  return wall.initialPrayers.map((prayer) => prayer.campaign.slug).sort();
+}
+
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
-  holder.db = makeCampaignDb({
+  await world.seed({
     campaigns: [
       campaign('urgent-active', { isUrgent: true, deadline: TOMORROW }),
       // Stored ACTIVE and urgent, but its deadline passed yesterday.
@@ -104,7 +74,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('home page Campaign lists', () => {
+describeDb('home page Campaign lists', () => {
   it('the Urgent rail drops a Campaign once it is effectively Expired, and never shows Suspended or Cancelled ones', async () => {
     const page = await HomePage();
     expect(campaignsPassedTo(page, UrgentCampaigns)).toEqual([['urgent-active']]);
@@ -119,23 +89,28 @@ describe('home page Campaign lists', () => {
   });
 
   it('writes nothing while rendering', async () => {
-    const before = holder.db.campaigns.map((c) => ({ ...c }));
-    await HomePage();
-    expect(holder.db.campaigns).toEqual(before);
-    expect(holder.db.statusChanges).toEqual([]);
+    const queries = await world.queriesOf(() => HomePage());
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.filter((text) => !/^select/i.test(text))).toEqual([]);
   });
 });
 
-describe('the home page and a Demo Campaign', () => {
+describeDb('the home page and a Demo Campaign', () => {
   // Whatever section a visitor lands on first, fiction is not in it
   // (CONTEXT.md, Demo Campaign; prd-compliance 26).
-  beforeEach(() => {
-    holder.db = makeCampaignDb({
+  beforeEach(async () => {
+    await world.seed({
       campaigns: [
         campaign('active', { isUrgent: true }),
         campaign('demo-newest', { isDemo: true }),
         campaign('demo-urgent', { isDemo: true, isUrgent: true, deadline: TOMORROW }),
         campaign('demo-biggest', { isDemo: true, targetAmount: 900_000_000 }),
+      ],
+      prayers: [
+        { id: 'on-real', campaignId: 'active' },
+        { id: 'on-demo', campaignId: 'demo-newest' },
+        { id: 'hidden', campaignId: 'active', hidden: true },
+        { id: 'deleted', campaignId: 'active', deletedAt: YESTERDAY },
       ],
     });
   });
@@ -147,21 +122,42 @@ describe('the home page and a Demo Campaign', () => {
   });
 
   it('names no Demo Campaign in the Prayer Wall, which links to the Campaign it names', async () => {
-    await HomePage();
+    // One Prayer: the hidden and the deleted one are left out as well.
+    expect(campaignsOnPrayerWall(await HomePage())).toEqual(['active']);
+  });
 
-    const { where } = holder.prayerFindMany.mock.calls[0][0];
-    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
+  it('shows on the Prayer Wall only a settled, real Donation\'s Prayer, on a Campaign the public may be sent to', async () => {
+    await world.seed({
+      campaigns: [
+        campaign('active'),
+        campaign('expired', { lifecycleStatus: 'EXPIRED' }),
+        campaign('completed', { lifecycleStatus: 'COMPLETED' }),
+        campaign('suspended', { lifecycleStatus: 'SUSPENDED' }),
+        campaign('cancelled', { lifecycleStatus: 'CANCELLED' }),
+        campaign('zakat', { kind: 'ZAKAT' }),
+        campaign('unpaid'),
+        campaign('sandbox'),
+      ],
+      prayers: ['active', 'expired', 'completed', 'suspended', 'cancelled', 'zakat', 'unpaid', 'sandbox'].map((slug) => ({
+        id: `on-${slug}`,
+        campaignId: slug,
+        paymentStatus: slug === 'unpaid' ? 'pending' : 'confirmed',
+        sandbox: slug === 'sandbox',
+      })),
+    });
+    expect(campaignsOnPrayerWall(await HomePage())).toEqual(['active', 'completed', 'expired']);
   });
 });
 
-describe('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => {
-  beforeEach(() => {
+describeDb('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => {
+  beforeEach(async () => {
     vi.stubEnv('SHOW_DEMO_CAMPAIGNS', 'true');
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         campaign('active', { isUrgent: true }),
         campaign('demo-urgent', { isDemo: true, isUrgent: true, deadline: TOMORROW }),
       ],
+      prayers: [{ id: 'on-demo', campaignId: 'demo-urgent' }],
     });
   });
 
@@ -173,8 +169,7 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => 
     const page = await HomePage();
     expect(campaignsPassedTo(page, UrgentCampaigns)[0].sort()).toEqual(['active', 'demo-urgent']);
 
-    const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN });
+    expect(campaignsOnPrayerWall(page)).toEqual(['demo-urgent']);
   });
 });
 
@@ -183,8 +178,8 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => 
  * until the first real Campaign is Active, in the lists and in the Prayer
  * Wall alike, and drops them from both together.
  */
-describe('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
-  beforeEach(() => {
+describeDb('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
+  beforeEach(async () => {
     vi.stubEnv('SHOW_DEMO_CAMPAIGNS', 'auto');
   });
 
@@ -193,27 +188,31 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
   });
 
   it('shows a Demo Campaign in the Urgent rail, and lets the Prayer Wall name its Campaign, while no real Campaign is Active', async () => {
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         campaign('demo-urgent', { isDemo: true, isUrgent: true, deadline: TOMORROW }),
         campaign('real-draft', { lifecycleStatus: 'DRAFT' }),
       ],
+      prayers: [{ id: 'on-demo', campaignId: 'demo-urgent' }],
     });
 
     const page = await HomePage();
 
     expect(campaignsPassedTo(page, UrgentCampaigns)).toEqual([['demo-urgent']]);
     expect(campaignsPassedTo(page, CampaignGrid)).toEqual([['demo-urgent'], ['demo-urgent']]);
-    const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN });
+    expect(campaignsOnPrayerWall(page)).toEqual(['demo-urgent']);
   });
 
   it('shows no Demo Campaign in any list, and the Prayer Wall names none, once a real Campaign is Active', async () => {
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         campaign('real', { isUrgent: true }),
         campaign('demo-urgent', { isDemo: true, isUrgent: true, deadline: TOMORROW }),
         campaign('demo-newest', { isDemo: true }),
+      ],
+      prayers: [
+        { id: 'on-real', campaignId: 'real' },
+        { id: 'on-demo', campaignId: 'demo-urgent' },
       ],
     });
 
@@ -221,17 +220,16 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
 
     expect(campaignsPassedTo(page, UrgentCampaigns)).toEqual([['real']]);
     expect(campaignsPassedTo(page, CampaignGrid)).toEqual([['real'], ['real']]);
-    const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
+    expect(campaignsOnPrayerWall(page)).toEqual(['real']);
   });
 
   it('decides once for the whole page, with one bounded read of the Campaigns', async () => {
-    holder.db = makeCampaignDb({ campaigns: [campaign('real'), campaign('demo', { isDemo: true })] });
-    const findFirst = vi.spyOn(holder.db.prisma.campaign, 'findFirst');
+    await world.seed({ campaigns: [campaign('real'), campaign('demo', { isDemo: true })] });
 
-    await HomePage();
+    const queries = await world.queriesOf(() => HomePage());
 
-    expect(findFirst).toHaveBeenCalledTimes(1);
+    // The decision is the only read that asks for one Campaign's id alone.
+    expect(queries.filter((text) => /^select "id" from "Campaign" .* limit \$\d+$/i.test(text))).toHaveLength(1);
   });
 });
 
@@ -247,31 +245,26 @@ function orderedCampaignsPassedTo(node: ReactNode, type: unknown, variant?: stri
   return [...here, ...orderedCampaignsPassedTo(props.children, type, variant)];
 }
 
-function elementsOf<P>(node: ReactNode, type: unknown): P[] {
-  if (Array.isArray(node)) return node.flatMap((child) => elementsOf<P>(child, type));
-  if (!isValidElement(node)) return [];
-  const props = node.props as { children?: ReactNode };
-  return [...(node.type === type ? [node.props as P] : []), ...elementsOf<P>(props.children, type)];
-}
 
-describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
-  beforeEach(() => {
-    holder.db = makeCampaignDb({
+describeDb('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
+  // Counted amounts that rank a, b, c; the draft and the expired one would lead if they were listed.
+  const seedCurated = (features: WorldSeed['features'] = []) =>
+    world.seed({
       campaigns: [
-        campaign('a'),
-        campaign('b'),
-        campaign('c'),
-        campaign('draft', { lifecycleStatus: 'DRAFT' }),
-        campaign('expired', { deadline: YESTERDAY }),
+        campaign('a', { collectedAmount: 300 }),
+        campaign('b', { collectedAmount: 200 }),
+        campaign('c', { collectedAmount: 100 }),
+        campaign('draft', { lifecycleStatus: 'DRAFT', collectedAmount: 900 }),
+        campaign('expired', { deadline: YESTERDAY, collectedAmount: 800 }),
       ],
+      features,
     });
-  });
 
   it('"Pilihan Kami" shows the marked Campaigns in the Admin order, not in the automatic order', async () => {
-    holder.features = [
+    await seedCurated([
       { kind: 'PILIHAN', campaignId: 'c', position: 0 },
       { kind: 'PILIHAN', campaignId: 'a', position: 1 },
-    ];
+    ]);
 
     const page = await HomePage();
 
@@ -279,11 +272,11 @@ describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
   });
 
   it('a marked Campaign that is not publicly visible (draft, expired) never appears, marked or not', async () => {
-    holder.features = [
+    await seedCurated([
       { kind: 'PILIHAN', campaignId: 'draft', position: 0 },
       { kind: 'PILIHAN', campaignId: 'expired', position: 1 },
       { kind: 'PILIHAN', campaignId: 'b', position: 2 },
-    ];
+    ]);
 
     const page = await HomePage();
 
@@ -291,15 +284,16 @@ describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
   });
 
   it('falls back to the automatic order when nothing is marked, or nothing marked is visible', async () => {
+    await seedCurated();
     const automatic = orderedCampaignsPassedTo(await HomePage(), CampaignGrid, 'standard');
     expect(automatic).toEqual([['a', 'b', 'c']]);
 
-    holder.features = [{ kind: 'PILIHAN', campaignId: 'draft', position: 0 }];
+    await seedCurated([{ kind: 'PILIHAN', campaignId: 'draft', position: 0 }]);
     expect(orderedCampaignsPassedTo(await HomePage(), CampaignGrid, 'standard')).toEqual(automatic);
   });
 
   it('"Unggulan kategori" shows each Category its own marked, visible Campaigns, in order, and no section for a Category with none', async () => {
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         campaign('m1', { category: 'masjid' }),
         campaign('m2', { category: 'masjid' }),
@@ -307,17 +301,17 @@ describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
         campaign('s-draft', { category: 'sekolah', lifecycleStatus: 'DRAFT' }),
         campaign('k1', { category: 'kesehatan' }),
       ],
+      categories: [
+        { slug: 'masjid', name: 'Masjid', order: 1 },
+        { slug: 'sekolah', name: 'Sekolah', order: 2 },
+        { slug: 'kesehatan', name: 'Kesehatan', order: 3 },
+      ],
+      features: [
+        { kind: 'UNGGULAN_KATEGORI', campaignId: 'm2', position: 0 },
+        { kind: 'UNGGULAN_KATEGORI', campaignId: 'm1', position: 1 },
+        { kind: 'UNGGULAN_KATEGORI', campaignId: 's-draft', position: 2 },
+      ],
     });
-    holder.categories = [
-      { slug: 'masjid', name: 'Masjid', order: 1 },
-      { slug: 'sekolah', name: 'Sekolah', order: 2 },
-      { slug: 'kesehatan', name: 'Kesehatan', order: 3 },
-    ];
-    holder.features = [
-      { kind: 'UNGGULAN_KATEGORI', campaignId: 'm2', position: 0 },
-      { kind: 'UNGGULAN_KATEGORI', campaignId: 'm1', position: 1 },
-      { kind: 'UNGGULAN_KATEGORI', campaignId: 's-draft', position: 2 },
-    ];
 
     const page = await HomePage();
 
@@ -326,29 +320,36 @@ describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
   });
 
   it('shows no "Unggulan kategori" at all when nothing is marked', async () => {
+    await seedCurated();
     expect(elementsOf(await HomePage(), CategoryFeatured)).toEqual([]);
   });
 
   it('"Sorotan doa" shows the marked Prayers in order, read through the public Prayer rule and the Demo filter', async () => {
-    const prayer = (id: string) => ({
-      id,
-      text: `doa ${id}`,
-      amiinCount: 0,
-      donationId: `d-${id}`,
-      campaignId: 'c1',
-      userId: null,
-      createdAt: new Date('2026-09-20T00:00:00Z'),
-      user: null,
-      campaign: { id: 'c1', slug: 'a', title: 'A' },
-      donation: { isAnonymous: true },
+    await world.seed({
+      users: [{ id: 'budi', name: 'Budi', avatar: '/budi.jpg' }],
+      campaigns: [campaign('a'), campaign('demo', { isDemo: true }), campaign('suspended', { lifecycleStatus: 'SUSPENDED' })],
+      prayers: [
+        { id: 'p1', campaignId: 'a', userId: 'budi', isAnonymous: true },
+        { id: 'p2', campaignId: 'a', userId: 'budi' },
+        { id: 'guest', campaignId: 'a' },
+        { id: 'hidden', campaignId: 'a', hidden: true },
+        { id: 'deleted', campaignId: 'a', deletedAt: YESTERDAY },
+        { id: 'on-demo', campaignId: 'demo' },
+        { id: 'unpaid', campaignId: 'a', paymentStatus: 'pending' },
+        { id: 'sandbox', campaignId: 'a', sandbox: true },
+        { id: 'on-suspended', campaignId: 'suspended' },
+        { id: 'unmarked', campaignId: 'a' },
+      ],
+      highlights: ['hidden', 'p2', 'deleted', 'unpaid', 'p1', 'sandbox', 'on-demo', 'on-suspended', 'guest'].map((prayerId, position) => ({ prayerId, position })),
     });
-    holder.highlightFindMany.mockResolvedValueOnce([{ prayer: prayer('p2') }, { prayer: prayer('p1') }]);
 
-    const page = await HomePage();
+    const [props] = elementsOf<{ prayers: Array<{ id: string; user: unknown }> }>(await HomePage(), PrayerHighlights);
 
-    const { where } = holder.highlightFindMany.mock.calls[0][0];
-    expect(where).toEqual({ prayer: { ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } } });
-    const [props] = elementsOf<{ prayers: Array<{ id: string }> }>(page, PrayerHighlights);
-    expect(props.prayers.map((p) => p.id)).toEqual(['p2', 'p1']);
+    expect(props.prayers.map((p) => [p.id, p.user])).toEqual([
+      ['p2', { id: 'budi', name: 'Budi', avatar: '/budi.jpg' }],
+      // An anonymous Donor's name never leaves the server; a guest has none.
+      ['p1', null],
+      ['guest', null],
+    ]);
   });
 });

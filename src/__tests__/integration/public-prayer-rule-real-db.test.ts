@@ -3,8 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
-import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 
 /**
@@ -34,6 +37,7 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
 
   const databaseName = `public_prayer_rule_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
   let feed: typeof import('@/app/api/prayers/route');
   let amiin: typeof import('@/app/api/prayers/[id]/amiin/route');
 
@@ -106,7 +110,11 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
 
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    // The feed reads through Drizzle, Aamiin still through Prisma: one rule, two forms.
+    pool = new Pool({ connectionString: url });
+    const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    vi.doMock('@/db', () => ({ db }));
     vi.stubEnv('NEXTAUTH_SECRET', ['test', 'signing', 'key'].join('-'));
     feed = await import('@/app/api/prayers/route');
     amiin = await import('@/app/api/prayers/[id]/amiin/route');
@@ -136,6 +144,7 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
     if (!DATABASE_URL) return;
     vi.unstubAllEnvs();
     await prisma?.$disconnect();
+    await pool?.end();
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

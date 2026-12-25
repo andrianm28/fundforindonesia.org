@@ -6,14 +6,16 @@ import { join } from 'node:path';
  * A hidden or deleted Prayer never reaches a visitor (PKS pemenuhan 10, Pasal
  * 3.7c). Every application file that reads the Prayer table is listed here
  * with the reason it may, and each PUBLIC reader must go through the one rule
- * in src/lib/prayer-moderation.ts (`publicPrayerWhere`). A new reader of `prisma.prayer` is a
- * reviewer's call, made visibly in this diff.
+ * in src/lib/prayer-moderation.ts (`publicPrayerCondition` for a Drizzle query,
+ * `publicPrayerWhere` for a Prisma one). A new reader is a reviewer's call, made
+ * visibly in this diff.
  */
 const PUBLIC_READERS: Record<string, RegExp> = {
   // The Campaign page's Prayer list and the platform-wide feed.
-  'src/app/api/prayers/route.ts': /\bpublicPrayerWhere\(/,
-  // The Prayer Wall on the home page.
-  'src/app/page.tsx': /\bpublicPrayerWhere\(/,
+  'src/app/api/prayers/route.ts': /\bpublicPrayerCondition\(/,
+  // The Prayer Wall and "Sorotan doa" on the home page, and the Admin's marks
+  // behind the latter (PKS pemenuhan 15). Each reader is pinned below.
+  'src/lib/home-curation.ts': /\bpublicPrayerCondition\(/,
   // Aamiin on a Prayer a visitor can no longer see is refused as not found.
   'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerWhere\(/,
   // The Admin's curation screen offers only Prayers a visitor can see today as
@@ -28,13 +30,28 @@ const NON_PUBLIC_READERS = [
   'src/app/api/donations/route.ts',
   // Removes the Donor's link from their own Prayer; shows nothing.
   'src/lib/donor-anonymisation.ts',
-  // The Admin's "Sorotan doa" marks (PKS pemenuhan 15): checks that a Prayer an
-  // Admin marks exists and is not deleted, and shows nothing to a visitor. The
-  // public read of the marks goes through `prayerHighlight` and is pinned below.
-  'src/lib/home-curation.ts',
 ];
 
-const READS_PRAYERS = /\bprisma\.prayer\b|\btx\.prayer\b|\bdb\.prayer\b/;
+/**
+ * Through Prisma: the model of any client. Through Drizzle: the `prayer` table
+ * object imported from the schema under any name, a relational query on it, or
+ * the table named in raw SQL. Importing the table is what counts, so a file
+ * cannot read it by a spelling this does not know.
+ */
+const READS_PRAYERS = [
+  /\bprisma\.prayer\b|\btx\.prayer\b|\bdb\.prayer\b/,
+  /import\s*\{[^}]*\bprayer\b[^}]*\}\s*from\s*['"][^'"]*\/schema['"]/,
+  /import\s*\*\s*as\s+\w+\s+from\s*['"][^'"]*\/schema['"]/,
+  /\bschema\.prayer\b|\bquery\.prayer\b/,
+  /"Prayer"/,
+  // Prayers reached through another table's relation.
+  /\bwith\s*:\s*\{[\s\S]{0,400}?\bprayers?\s*:/,
+];
+
+/** The schema itself and the client built from all of it. */
+const SCHEMA_FILES = ['src/db/index.ts', 'src/db/relations.ts', 'src/db/schema.ts'];
+
+const readsPrayers = (source: string) => READS_PRAYERS.some((pattern) => pattern.test(source));
 
 function applicationFiles(dir = 'src'): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -46,7 +63,9 @@ function applicationFiles(dir = 'src'): string[] {
 
 describe('every reader of the Prayer table is accounted for', () => {
   it('no other application file touches it', () => {
-    const readers = applicationFiles().filter((file) => READS_PRAYERS.test(readFileSync(file, 'utf8')));
+    const readers = applicationFiles().filter(
+      (file) => !SCHEMA_FILES.includes(file) && readsPrayers(readFileSync(file, 'utf8')),
+    );
     expect(readers.sort()).toEqual([...Object.keys(PUBLIC_READERS), ...NON_PUBLIC_READERS].sort());
   });
 
@@ -55,12 +74,46 @@ describe('every reader of the Prayer table is accounted for', () => {
   });
 });
 
-describe('"Sorotan doa" (PKS pemenuhan 15) shows only Prayers that pass the public rule', () => {
-  // The public reader of the marks reads the PrayerHighlight table, not
-  // `prisma.prayer`, so the scan above cannot see it: pin it here.
-  it('the home page reads the marked Prayers through publicPrayerWhere', () => {
+describe('the scan recognises a Prayer read however it is written', () => {
+  it.each([
+    'await prisma.prayer.findMany()',
+    "import { campaign, prayer } from '@/db/schema';",
+    "import {\n  campaign,\n  prayer as prayerTable,\n} from '@/db/schema';",
+    "import * as tables from '@/db/schema';",
+    'db.select().from(schema.prayer)',
+    'db.query.prayer.findMany()',
+    'db.query.campaign.findMany({ with: { creator: true, prayers: true } })',
+    'sql`SELECT * FROM "Prayer"`',
+  ])('%s', (source) => {
+    expect(readsPrayers(source)).toBe(true);
+  });
+
+  it('and not a table whose name only begins with it', () => {
+    expect(readsPrayers("import { prayerHighlight } from '@/db/schema';")).toBe(false);
+  });
+});
+
+describe('the home page shows only Prayers that pass the public rule', () => {
+  it.each(['loadRecentPrayers', 'loadHighlightedPrayers'])('%s filters on it', (name) => {
     const source = readFileSync('src/lib/home-curation.ts', 'utf8');
-    const reader = source.slice(source.indexOf('export async function loadHighlightedPrayers'));
-    expect(reader).toMatch(/prayer:\s*\{\s*\.\.\.publicPrayerWhere\(\)/);
+    const reader = source.slice(source.indexOf(`export async function ${name}`)).split('\n}\n')[0];
+    expect(reader).toMatch(/\.where\(and\(publicPrayerCondition\(\), prayerCampaign\)\)/);
+  });
+
+  it('no other public reader hides in that module', () => {
+    const source = readFileSync('src/lib/home-curation.ts', 'utf8');
+    const readers = source
+      .split(/\nexport async function /)
+      .slice(1)
+      .filter((body) => /\b(?:from|\w*[jJ]oin)\(prayer\b/.test(body))
+      .map((body) => /^\w+/.exec(body)![0]);
+    expect(readers.sort()).toEqual(['loadHighlightedPrayers', 'loadRecentPrayers']);
+  });
+
+  it('the page reads Prayers through those two alone', () => {
+    const source = readFileSync('src/app/page.tsx', 'utf8');
+    expect(source).toMatch(/\bloadRecentPrayers\(/);
+    expect(source).toMatch(/\bloadHighlightedPrayers\(/);
+    expect(readsPrayers(source)).toBe(false);
   });
 });

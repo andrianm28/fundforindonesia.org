@@ -1,3 +1,6 @@
+import { and, eq, gte, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
+import type { DrizzleReader } from "@/db/reader";
+import { campaign as campaignTable } from "@/db/schema";
 import {
   Assignment,
   CampaignStatus,
@@ -15,7 +18,7 @@ import {
 } from "./campaign-lifecycle-errors";
 import { exceedsMaxDuration, missingRequiredDeadline } from "./campaign-kind";
 import { judgeCapacity } from "./capacity";
-import { zakatSwitchedOn, type OperationsDb } from "./operations";
+import { zakatSwitchedOn } from "./operations";
 import { PAYOUT_REQUESTABLE_STATUSES } from "./payout-requestable-statuses";
 import type { LedgerSubject } from "./money/ledger";
 
@@ -109,11 +112,11 @@ export function effectiveStatus(
  * (CONTEXT.md, Campaign Status): the public lists and the Demo Campaign
  * decision both read it, so neither can count a Campaign the other would not.
  */
-function effectivelyActiveWhere(now: Date): Prisma.CampaignWhereInput {
-  return {
-    lifecycleStatus: CampaignStatus.ACTIVE,
-    OR: [{ deadline: null }, { deadline: { gte: now } }],
-  };
+function effectivelyActiveWhere(now: Date): SQL {
+  return and(
+    eq(campaignTable.lifecycleStatus, CampaignStatus.ACTIVE),
+    or(isNull(campaignTable.deadline), gte(campaignTable.deadline, now)),
+  )!;
 }
 
 /**
@@ -131,10 +134,10 @@ function effectivelyActiveWhere(now: Date): Prisma.CampaignWhereInput {
  * A public feed that reaches a Campaign through another record excludes them
  * the same way, through `feedCampaignWhere`.
  */
-export const NOT_A_DEMO_CAMPAIGN: Prisma.CampaignWhereInput = { isDemo: false };
+const notADemoCampaign = (): SQL => eq(campaignTable.isDemo, false);
 
-/** What the catalogue's Demo Campaign decision reads: Campaigns, and nothing else. */
-type CatalogueDb = Pick<Prisma.TransactionClient, 'campaign'>;
+/** The same clause for a reader still on Prisma (src/lib/reminders.ts, until its ticket). */
+export const NOT_A_DEMO_CAMPAIGN: Prisma.CampaignWhereInput = { isDemo: false };
 
 /** What `SHOW_DEMO_CAMPAIGNS` asks for; see `showDemoCampaigns`. */
 type DemoCampaignSwitch = 'on' | 'auto' | 'off';
@@ -171,7 +174,7 @@ function demoCampaignSwitch(): DemoCampaignSwitch {
  *
  * "A real Campaign is Active" is `effectiveStatus` === ACTIVE of a Campaign
  * whose `isDemo` is false: the same columns every list reads, never a name,
- * slug or list of Campaigns. In `auto` it costs one `findFirst` that selects
+ * slug or list of Campaigns. In `auto` it costs one query that selects
  * only the id (a LIMIT 1 on the `lifecycleStatus, deadline` index), never a
  * read per Campaign; the other values read nothing. A page that builds several
  * lists decides once and hands the answer to each as `includeDemo`.
@@ -183,38 +186,39 @@ function demoCampaignSwitch(): DemoCampaignSwitch {
  * dormant balances, reminders, the sitemap, Donation and Payout refusal read
  * `NOT_A_DEMO_CAMPAIGN` or `isDemo` directly and never this.
  */
-export async function showDemoCampaigns(db: CatalogueDb, now: Date): Promise<boolean> {
+export async function showDemoCampaigns(db: DrizzleReader, now: Date): Promise<boolean> {
   switch (demoCampaignSwitch()) {
     case 'on':
       return true;
     case 'off':
       return false;
     case 'auto': {
-      const realActive = await db.campaign.findFirst({
-        where: { AND: [NOT_A_DEMO_CAMPAIGN, effectivelyActiveWhere(now)] },
-        select: { id: true },
-      });
-      return realActive === null;
+      const realActive = await db
+        .select({ id: campaignTable.id })
+        .from(campaignTable)
+        .where(and(notADemoCampaign(), effectivelyActiveWhere(now)))
+        .limit(1);
+      return realActive.length === 0;
     }
   }
 }
 
 /**
  * The one place that decides whether a public catalogue reader (home,
- * explore, search, the Prayer Wall) leaves Demo Campaigns out. Spread it
- * where `NOT_A_DEMO_CAMPAIGN` would have gone for a listing, and `await` it:
- * with the switch on `auto` the answer comes from the data.
+ * explore, search, the Prayer Wall) leaves Demo Campaigns out: a condition on
+ * the Campaign table, or undefined when nothing is left out, which `and()`
+ * skips. With the switch on `auto` the answer comes from the data.
  *
  * `includeDemo` is a decision the caller already holds: a privileged screen
  * that must see them, or a page that asked `showDemoCampaigns` once for all
  * its lists. Left out, the decision is `showDemoCampaigns`.
  */
 export async function catalogueDemoWhere(
-  db: CatalogueDb,
+  db: DrizzleReader,
   now: Date,
   options: { includeDemo?: boolean } = {}
-): Promise<Prisma.CampaignWhereInput> {
-  return (options.includeDemo ?? (await showDemoCampaigns(db, now))) ? {} : NOT_A_DEMO_CAMPAIGN;
+): Promise<SQL | undefined> {
+  return (options.includeDemo ?? (await showDemoCampaigns(db, now))) ? undefined : notADemoCampaign();
 }
 
 /**
@@ -222,10 +226,8 @@ export async function catalogueDemoWhere(
  * Campaign): exactly those `effectiveStatus` calls ACTIVE, i.e. stored ACTIVE
  * with no deadline or one not yet passed, that `catalogueDemoWhere` admits.
  *
- * The rule sits inside an AND so callers can spread it next to their own
- * filters, an OR of their own included, without overwriting it. Readers
- * only filter; lazy expiry is for commands. Spread it only after `await`: a
- * Promise spreads into nothing, and the list would lose both rules.
+ * One condition a caller puts in an `and()` with its own filters. Readers
+ * only filter; lazy expiry is for commands.
  *
  * `includeDemo` is for a privileged screen that must still see them -- an
  * Admin working on a Campaign the public cannot see. Left out, it follows
@@ -233,13 +235,13 @@ export async function catalogueDemoWhere(
  * cannot end up showing fiction by forgetting an argument.
  */
 export async function listableCampaignWhere(
-  db: CatalogueDb & OperationsDb,
+  db: DrizzleReader,
   now: Date,
   options: { includeDemo?: boolean } = {}
-): Promise<Prisma.CampaignWhereInput> {
+): Promise<SQL> {
   // A zakat Campaign is listed only while the zakat module is on (ADR 0028).
-  const zakatHidden: Prisma.CampaignWhereInput[] = (await zakatSwitchedOn(db)) ? [] : [{ kind: { not: 'ZAKAT' } }];
-  return { AND: [await catalogueDemoWhere(db, now, options), effectivelyActiveWhere(now), ...zakatHidden] };
+  const zakatHidden = (await zakatSwitchedOn(db)) ? undefined : ne(campaignTable.kind, 'ZAKAT');
+  return and(await catalogueDemoWhere(db, now, options), effectivelyActiveWhere(now), zakatHidden)!;
 }
 
 /** The effective statuses the public may be sent to: the sitemap and the Prayer feeds. */
@@ -260,8 +262,8 @@ const LINKABLE_STATUSES: readonly CampaignStatus[] = [
  * to it, and there is nothing true to send them to (CONTEXT.md, Demo
  * Campaign; prd-compliance 26).
  */
-export function sitemapCampaignWhere(): Prisma.CampaignWhereInput {
-  return { ...NOT_A_DEMO_CAMPAIGN, lifecycleStatus: { in: [...LINKABLE_STATUSES] } };
+export function sitemapCampaignWhere(): SQL {
+  return and(notADemoCampaign(), inArray(campaignTable.lifecycleStatus, [...LINKABLE_STATUSES]))!;
 }
 
 /**
@@ -272,15 +274,15 @@ export function sitemapCampaignWhere(): Prisma.CampaignWhereInput {
  * otherwise), and a Demo Campaign follows the catalogue.
  */
 export async function feedCampaignWhere(
-  db: CatalogueDb & OperationsDb,
+  db: DrizzleReader,
   now: Date,
   options: { includeDemo?: boolean } = {}
-): Promise<Prisma.CampaignWhereInput> {
-  return {
-    ...(await catalogueDemoWhere(db, now, options)),
-    lifecycleStatus: { in: [...LINKABLE_STATUSES] },
-    ...((await zakatSwitchedOn(db)) ? {} : { kind: { not: 'ZAKAT' } }),
-  };
+): Promise<SQL> {
+  return and(
+    await catalogueDemoWhere(db, now, options),
+    inArray(campaignTable.lifecycleStatus, [...LINKABLE_STATUSES]),
+    (await zakatSwitchedOn(db)) ? undefined : ne(campaignTable.kind, 'ZAKAT'),
+  )!;
 }
 
 /**
