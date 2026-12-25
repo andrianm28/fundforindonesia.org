@@ -200,14 +200,14 @@ describe.skipIf(!TEST_DATABASE_URL)('documents -- against real Postgres', () => 
     });
 
     it('lets a Verifier open it while the Campaign has a Verification Request open', async () => {
-      const prisma = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'PENDING', decidedById: null }]);
-      expect(await canReadDocument(prisma, campaignDoc, viewer('verifier-a', 'VERIFIER'))).toBe(true);
+      const conn = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'PENDING', decidedById: null }]);
+      expect(await canReadDocument(conn, campaignDoc, viewer('verifier-a', 'VERIFIER'))).toBe(true);
     });
 
     it('lets the Verifier who decided one of its requests open it afterwards, and no other Verifier', async () => {
-      const prisma = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'REJECTED', decidedById: 'verifier-a' }]);
-      expect(await canReadDocument(prisma, campaignDoc, viewer('verifier-a', 'VERIFIER'))).toBe(true);
-      expect(await canReadDocument(prisma, campaignDoc, viewer('verifier-b', 'VERIFIER'))).toBe(false);
+      const conn = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'REJECTED', decidedById: 'verifier-a' }]);
+      expect(await canReadDocument(conn, campaignDoc, viewer('verifier-a', 'VERIFIER'))).toBe(true);
+      expect(await canReadDocument(conn, campaignDoc, viewer('verifier-b', 'VERIFIER'))).toBe(false);
     });
 
     it('refuses a Verifier when nothing about the Campaign is with a Verifier', async () => {
@@ -215,8 +215,8 @@ describe.skipIf(!TEST_DATABASE_URL)('documents -- against real Postgres', () => 
     });
 
     it('refuses any other signed-in user, even while a request is open', async () => {
-      const prisma = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'PENDING', decidedById: null }]);
-      expect(await canReadDocument(prisma, campaignDoc, viewer('donor'))).toBe(false);
+      const conn = await db([{ id: 'vr1', campaignId: 'c1', outcome: 'PENDING', decidedById: null }]);
+      expect(await canReadDocument(conn, campaignDoc, viewer('donor'))).toBe(false);
     });
   });
 
