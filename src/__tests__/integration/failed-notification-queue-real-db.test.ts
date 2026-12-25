@@ -1,19 +1,24 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { Mailer, MailMessage } from '@/lib/mail';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 
 /**
  * PKS pemenuhan 05 (Pasal 8(2)): the failed notification queue, against a REAL
  * Postgres. What is under test is a row claim (UPDATE ... FOR UPDATE SKIP
  * LOCKED) and a guarded upsert, which a JS mock would only echo back. Same
  * setup as stuck-refund-sweep.test.ts: a throwaway database migrated by
- * replaying every migration, `@/lib/prisma` mocked to a real client, and a
- * visible skip when TEST_DATABASE_URL is unset.
+ * replaying every migration, `@/db` (the queue) and `@/lib/prisma` (the webhook
+ * reconciliation, and this file's own setup and assertions) pointed at it, and
+ * a visible skip when TEST_DATABASE_URL is unset.
  */
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -59,6 +64,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
 
   const databaseName = `failed_notification_queue_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
   let mail: typeof import('@/lib/mail');
   let queue: typeof import('@/lib/failed-notifications');
   let adminId: string;
@@ -86,6 +92,9 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    pool = new Pool({ connectionString: url });
+    const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
+    vi.doMock('@/db', () => ({ db }));
     mail = await import('@/lib/mail');
     queue = await import('@/lib/failed-notifications');
 
@@ -105,6 +114,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await pool?.end();
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -279,6 +289,26 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
       const subjects = [...a.sent, ...b.sent].map((m) => m.subject).sort();
       expect(subjects).toEqual(['s0', 's1', 's2', 's3', 's4', 's5']);
       expect(await prisma.failedNotification.count({ where: { status: 'SENT' } })).toBe(6);
+    });
+
+    it('takes the other rows without waiting when one is locked: two claims never queue on the same mail', async () => {
+      const held = await enqueue({ ...message, subject: 'held' }, 'receipt', { donationId: 'd1' });
+      const free = await enqueue({ ...message, subject: 'free' }, 'receipt', { donationId: 'd2' });
+      const other = await pool.connect();
+      const mailer = mailerThat(['ok']);
+      try {
+        await other.query('BEGIN');
+        await other.query('SELECT id FROM "FailedNotification" WHERE id = $1 FOR UPDATE', [held.id]);
+
+        const run = queue.retryDueNotifications(new Date(free.nextAttemptAt.getTime() + HOUR), mailer);
+
+        expect(await blockedStatements(pool, 1, run)).toEqual([]);
+        expect(await run).toMatchObject({ attemptedCount: 1, sentCount: 1 });
+      } finally {
+        await other.query('COMMIT');
+        other.release();
+      }
+      expect(mailer.sent.map((m) => m.subject)).toEqual(['free']);
     });
 
     it('does not take a row another runner still holds, and takes it once the lease lapses', async () => {
@@ -535,6 +565,65 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
     });
   });
 
+  describe('a process in another time zone', () => {
+    const zone = process.env.TZ;
+    beforeEach(() => {
+      process.env.TZ = 'Asia/Jakarta';
+    });
+    afterEach(() => {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    });
+
+    it('claims, leases and throttles at the same UTC instants', async () => {
+      expect(new Date(T0).getTimezoneOffset()).toBe(-420);
+      const row = await enqueue();
+      await prisma.failedNotification.update({ where: { id: row.id }, data: { nextAttemptAt: T0 } });
+      const stored = async (column: string, table = 'FailedNotification') =>
+        (await pool.query(`SELECT to_char("${column}", 'YYYY-MM-DD HH24:MI') AS at FROM "${table}"`)).rows[0].at;
+
+      // One minute before it is due, in UTC: seven hours of local offset would make it due.
+      const early = await queue.retryDueNotifications(new Date(T0.getTime() - MINUTE), mailerThat(['ok']));
+      expect(early.attemptedCount).toBe(0);
+
+      let lease: string | null = null;
+      const mailer: Mailer = {
+        name: 'peek',
+        send: async () => {
+          lease = await stored('claimedUntil');
+        },
+      };
+      await queue.retryDueNotifications(T0, mailer);
+      expect(lease).toBe('2026-11-10 08:10');
+
+      await prisma.failedNotification.update({ where: { id: row.id }, data: { status: 'DEAD', claimedUntil: null } });
+      await queue.resendFailedNotification(row.id, adminId, T0, {
+        name: 'peek',
+        send: async () => {
+          lease = await stored('claimedUntil');
+        },
+      }).catch(() => undefined);
+      expect(lease).toBe('2026-11-10 08:10');
+
+      const opts = { mailer: mailerThat(['ok']), recipients: ['a@example.test'] };
+      expect(await queue.sendAdminAlert('notification_queue', 's', 't', T0, opts)).toBe(true);
+      expect(await stored('lastSentAt', 'AdminAlertThrottle')).toBe('2026-11-10 08:00');
+      expect(await queue.sendAdminAlert('notification_queue', 's', 't', new Date(T0.getTime() + 59 * MINUTE), opts)).toBe(false);
+    });
+  });
+
+  it('queuing a failed mail never throws, even when the database refuses the row', async () => {
+    const { recordFailedNotification } = await import('@/lib/mail/failed-queue');
+    await pool.query('ALTER TABLE "FailedNotification" ADD CONSTRAINT "broken" CHECK (false) NOT VALID');
+    try {
+      await expect(recordFailedNotification(message, { mail: 'receipt' }, 'x')).resolves.toBeUndefined();
+    } finally {
+      await pool.query('ALTER TABLE "FailedNotification" DROP CONSTRAINT "broken"');
+    }
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('mail_queue_write_failed'));
+    expect(await prisma.failedNotification.count()).toBe(0);
+  });
+
   describe('the scheduled phase', () => {
     it('retries what is due, then alerts the Admins once about DEAD rows and unclosed webhook events', async () => {
       const row = await enqueue();
@@ -598,6 +687,40 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
 
       expect(result.alertsSent).toEqual([]);
       expect(mailer.sent).toEqual([]);
+    });
+  });
+
+  describe('the webhook review condition', () => {
+    it('selects the same events in Drizzle as in Prisma', async () => {
+      const { webhookEventNeedsReviewCondition, webhookEventNeedsReviewWhere, WEBHOOK_OUTCOME } = await import(
+        '@/lib/money/payment-reconciliation'
+      );
+      const stale = new Date(T0.getTime() - HOUR);
+      const rows: Array<[string, { outcome?: string; processedAt?: Date; receivedAt?: Date; resolvedAt?: Date }]> = [
+        ...Object.values(WEBHOOK_OUTCOME).map((outcome): [string, { outcome: string; processedAt: Date }] => [
+          outcome,
+          { outcome, processedAt: T0 },
+        ]),
+        ['stale-unfinished', { receivedAt: stale }],
+        ['fresh-unfinished', { receivedAt: T0 }],
+        ['finished-no-outcome', { receivedAt: stale, processedAt: T0 }],
+        ['resolved', { receivedAt: stale, resolvedAt: T0 }],
+      ];
+      for (const [providerEventId, data] of rows) {
+        await prisma.webhookEvent.create({
+          data: { provider: 'sumopod', merchantEntity: 'YAYASAN', providerEventId, payload: {}, receivedAt: T0, ...data },
+        });
+      }
+
+      const viaPrisma = await prisma.webhookEvent.findMany({ where: webhookEventNeedsReviewWhere(T0) });
+      const viaDrizzle = await drizzle({ client: pool })
+        .select()
+        .from(schema.webhookEvent)
+        .where(webhookEventNeedsReviewCondition(T0));
+
+      expect(viaDrizzle.map((r) => r.providerEventId).sort()).toEqual(viaPrisma.map((r) => r.providerEventId).sort());
+      expect(viaPrisma.map((r) => r.providerEventId)).toContain('stale-unfinished');
+      expect(viaPrisma.length).toBeLessThan(rows.length);
     });
   });
 

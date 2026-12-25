@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { prisma } from '@/lib/prisma';
+import { and, asc, count, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import type { PgTable } from 'drizzle-orm/pg-core';
+import { db } from '@/db';
+import {
+  adminAlertThrottle,
+  chargeWriteFailure,
+  failedNotification,
+  user,
+  userAssignment,
+  webhookEvent,
+} from '@/db/schema';
 import { readUserEmail, requireFieldKeys } from '@/lib/contact-fields';
 import { BlockedRecipientError, errorText, getMailer, type Mailer, type MailMessage } from '@/lib/mail';
 import { escapeHtml } from '@/lib/mail/escape-html';
@@ -9,7 +19,7 @@ import {
   payloadAad,
 } from '@/lib/mail/failed-queue';
 import { NotificationNotFoundError, NotificationNotResendableError } from '@/lib/money/errors';
-import { webhookEventNeedsReviewWhere } from '@/lib/money/payment-reconciliation';
+import { webhookEventNeedsReviewCondition } from '@/lib/money/payment-reconciliation';
 import { publicUrl } from '@/lib/public-url';
 
 export { MAX_NOTIFICATION_ATTEMPTS };
@@ -28,7 +38,7 @@ export { MAX_NOTIFICATION_ATTEMPTS };
  * dies mid-send does not strand the row; the worst case after a crash is one
  * repeated email, which is the right side to err on for a notification.
  *
- * Every result write is guarded the same way: `updateMany` where the row is
+ * Every result write is guarded the same way: an UPDATE where the row is
  * still claimable (PENDING or DEAD) AND `claimToken` is the token this runner's
  * claim set. A runner whose lease lapsed while it was stuck mid-send finds a
  * newer claim's token (or a SENT row) there, its write matches nothing, and it
@@ -85,6 +95,10 @@ export interface NotificationRetryResult {
 
 type Claimed = { id: string };
 
+// A Date inside `sql` must go through its column's encoder (sql.param): handed
+// to `pg` as it is, it is written in the process's local time, and these
+// columns are `timestamp without time zone` holding UTC.
+
 /** One claim: the rows taken and the token that proves they are still ours. */
 interface Claim {
   ids: string[];
@@ -95,19 +109,20 @@ interface Claim {
 async function claimDue(now: Date, limit: number): Promise<Claim> {
   const leaseEnd = new Date(now.getTime() + LEASE_MS);
   const token = randomUUID();
-  const rows = await prisma.$queryRaw<Claimed[]>`
+  const nowParam = sql.param(now, failedNotification.nextAttemptAt);
+  const { rows } = await db.execute<Claimed>(sql`
     UPDATE "FailedNotification"
-    SET "claimedUntil" = ${leaseEnd}, "claimToken" = ${token}
+    SET "claimedUntil" = ${sql.param(leaseEnd, failedNotification.claimedUntil)}, "claimToken" = ${token}
     WHERE "id" IN (
       SELECT "id" FROM "FailedNotification"
       WHERE "status" = 'PENDING'
-        AND "nextAttemptAt" <= ${now}
-        AND ("claimedUntil" IS NULL OR "claimedUntil" <= ${now})
+        AND "nextAttemptAt" <= ${nowParam}
+        AND ("claimedUntil" IS NULL OR "claimedUntil" <= ${nowParam})
       ORDER BY "nextAttemptAt" ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    RETURNING "id"`;
+    RETURNING "id"`);
   return { ids: rows.map((r) => r.id), token };
 }
 
@@ -115,13 +130,13 @@ async function claimDue(now: Date, limit: number): Promise<Claim> {
 async function claimOne(id: string, now: Date): Promise<string | null> {
   const leaseEnd = new Date(now.getTime() + LEASE_MS);
   const token = randomUUID();
-  const rows = await prisma.$queryRaw<Claimed[]>`
+  const { rows } = await db.execute<Claimed>(sql`
     UPDATE "FailedNotification"
-    SET "claimedUntil" = ${leaseEnd}, "claimToken" = ${token}
+    SET "claimedUntil" = ${sql.param(leaseEnd, failedNotification.claimedUntil)}, "claimToken" = ${token}
     WHERE "id" = ${id}
       AND "status" IN ('PENDING', 'DEAD')
-      AND ("claimedUntil" IS NULL OR "claimedUntil" <= ${now})
-    RETURNING "id"`;
+      AND ("claimedUntil" IS NULL OR "claimedUntil" <= ${sql.param(now, failedNotification.claimedUntil)})
+    RETURNING "id"`);
   return rows.length === 1 ? token : null;
 }
 
@@ -138,8 +153,13 @@ async function attempt(
   mailer: Mailer | undefined,
   retriedById: string | null,
 ): Promise<NotificationOutcome> {
-  const row = await prisma.failedNotification.findUniqueOrThrow({ where: { id } });
-  const stillOurs = { id, claimToken: token, status: { in: ['PENDING', 'DEAD'] as Array<'PENDING' | 'DEAD'> } };
+  const [row] = await db.select().from(failedNotification).where(eq(failedNotification.id, id)).limit(1);
+  if (!row) throw new Error(`FailedNotification ${id} is gone`);
+  const stillOurs = and(
+    eq(failedNotification.id, id),
+    eq(failedNotification.claimToken, token),
+    inArray(failedNotification.status, ['PENDING', 'DEAD']),
+  );
   try {
     if (row.payloadCiphertext === null || row.payloadKeyId === null) throw new Error('the sealed message is gone');
     const message = JSON.parse(
@@ -162,9 +182,9 @@ async function attempt(
         error: errorText(error),
       }),
     );
-    const written = await prisma.failedNotification.updateMany({
-      where: stillOurs,
-      data: {
+    const written = await db
+      .update(failedNotification)
+      .set({
         attempts,
         status: dead ? 'DEAD' : 'PENDING',
         lastError: errorText(error).slice(0, 500),
@@ -172,13 +192,14 @@ async function attempt(
         claimedUntil: null,
         claimToken: null,
         ...(retriedById ? { lastRetriedById: retriedById } : {}),
-      },
-    });
-    return written.count === 1 ? 'FAILED' : superseded(id);
+      })
+      .where(stillOurs)
+      .returning({ id: failedNotification.id });
+    return written.length === 1 ? 'FAILED' : superseded(id);
   }
-  const written = await prisma.failedNotification.updateMany({
-    where: stillOurs,
-    data: {
+  const written = await db
+    .update(failedNotification)
+    .set({
       status: 'SENT',
       sentAt: now,
       claimedUntil: null,
@@ -187,9 +208,10 @@ async function attempt(
       payloadCiphertext: null,
       payloadKeyId: null,
       ...(retriedById ? { lastRetriedById: retriedById } : {}),
-    },
-  });
-  return written.count === 1 ? 'SENT' : superseded(id);
+    })
+    .where(stillOurs)
+    .returning({ id: failedNotification.id });
+  return written.length === 1 ? 'SENT' : superseded(id);
 }
 
 function superseded(id: string): NotificationOutcome {
@@ -234,7 +256,11 @@ export async function resendFailedNotification(
 ): Promise<NotificationOutcome> {
   const token = await claimOne(id, now);
   if (!token) {
-    const exists = await prisma.failedNotification.findUnique({ where: { id }, select: { id: true } });
+    const [exists] = await db
+      .select({ id: failedNotification.id })
+      .from(failedNotification)
+      .where(eq(failedNotification.id, id))
+      .limit(1);
     throw exists ? new NotificationNotResendableError(id) : new NotificationNotFoundError(id);
   }
   const outcome = await attempt(id, token, now, mailer, actorId);
@@ -244,6 +270,14 @@ export async function resendFailedNotification(
   return outcome;
 }
 
+async function countRows(table: PgTable, where: SQL): Promise<number> {
+  const [row] = await db.select({ value: count() }).from(table).where(where);
+  return row?.value ?? 0;
+}
+
+const isPending = () => eq(failedNotification.status, 'PENDING');
+const isDead = () => eq(failedNotification.status, 'DEAD');
+
 /**
  * What /admin/notifikasi-gagal shows: unsent rows, oldest first, with the
  * counts the page headlines. Never the payload or the recipient: an Admin
@@ -251,24 +285,24 @@ export async function resendFailedNotification(
  */
 export async function listFailedNotifications() {
   const [rows, pending, dead] = await Promise.all([
-    prisma.failedNotification.findMany({
-      where: { status: { in: ['PENDING', 'DEAD'] } },
-      orderBy: { createdAt: 'asc' },
-      take: 200,
-      select: {
-        id: true,
-        kind: true,
-        context: true,
-        status: true,
-        attempts: true,
-        lastError: true,
-        nextAttemptAt: true,
-        createdAt: true,
-        lastRetriedById: true,
-      },
-    }),
-    prisma.failedNotification.count({ where: { status: 'PENDING' } }),
-    prisma.failedNotification.count({ where: { status: 'DEAD' } }),
+    db
+      .select({
+        id: failedNotification.id,
+        kind: failedNotification.kind,
+        context: failedNotification.context,
+        status: failedNotification.status,
+        attempts: failedNotification.attempts,
+        lastError: failedNotification.lastError,
+        nextAttemptAt: failedNotification.nextAttemptAt,
+        createdAt: failedNotification.createdAt,
+        lastRetriedById: failedNotification.lastRetriedById,
+      })
+      .from(failedNotification)
+      .where(inArray(failedNotification.status, ['PENDING', 'DEAD']))
+      .orderBy(asc(failedNotification.createdAt))
+      .limit(200),
+    countRows(failedNotification, isPending()),
+    countRows(failedNotification, isDead()),
   ]);
   return { rows, counts: { pending, dead } };
 }
@@ -277,14 +311,15 @@ export type FailedNotificationList = Awaited<ReturnType<typeof listFailedNotific
 
 /** The addresses of everyone holding ADMIN; one unreadable address skips that Admin only. */
 async function adminEmails(): Promise<string[]> {
-  const assignments = await prisma.userAssignment.findMany({
-    where: { assignment: 'ADMIN' },
-    select: { user: { select: { emailCiphertext: true, emailKeyId: true } } },
-  });
+  const assignments = await db
+    .select({ emailCiphertext: user.emailCiphertext, emailKeyId: user.emailKeyId })
+    .from(userAssignment)
+    .innerJoin(user, eq(user.id, userAssignment.userId))
+    .where(eq(userAssignment.assignment, 'ADMIN'));
   const emails: string[] = [];
-  for (const { user } of assignments) {
+  for (const admin of assignments) {
     try {
-      const email = readUserEmail(user);
+      const email = readUserEmail(admin);
       if (email) emails.push(email);
     } catch {
       // An address sealed under a key that is gone: nothing to send to.
@@ -312,13 +347,13 @@ export async function sendAdminAlert(
   if (recipients.length === 0) return false;
 
   const earliest = new Date(now.getTime() - ALERT_INTERVAL_MS);
-  const claimed = await prisma.$queryRaw<Array<{ kind: string }>>`
+  const claimed = await db.execute<{ kind: string }>(sql`
     INSERT INTO "AdminAlertThrottle" ("kind", "lastSentAt")
-    VALUES (${kind}, ${now})
+    VALUES (${kind}, ${sql.param(now, adminAlertThrottle.lastSentAt)})
     ON CONFLICT ("kind") DO UPDATE SET "lastSentAt" = EXCLUDED."lastSentAt"
-    WHERE "AdminAlertThrottle"."lastSentAt" <= ${earliest}
-    RETURNING "kind"`;
-  if (claimed.length === 0) return false;
+    WHERE "AdminAlertThrottle"."lastSentAt" <= ${sql.param(earliest, adminAlertThrottle.lastSentAt)}
+    RETURNING "kind"`);
+  if (claimed.rows.length === 0) return false;
 
   let delivered = 0;
   try {
@@ -337,7 +372,9 @@ export async function sendAdminAlert(
     console.error(JSON.stringify({ event: 'admin_alert_not_configured', alert: kind, error: errorText(error) }));
   }
   if (delivered === 0) {
-    await prisma.adminAlertThrottle.deleteMany({ where: { kind, lastSentAt: now } });
+    await db
+      .delete(adminAlertThrottle)
+      .where(and(eq(adminAlertThrottle.kind, kind), eq(adminAlertThrottle.lastSentAt, now)));
     return false;
   }
   return true;
@@ -352,17 +389,23 @@ export interface NotificationQueuePhaseResult extends NotificationRetryResult {
 
 /** Deletes rows past retention; a delivered message's payload is already gone, a DEAD one's goes with the row. */
 async function purgeExpired(now: Date): Promise<number> {
-  const deleted = await prisma.failedNotification.deleteMany({
-    where: {
-      OR: [
-        { status: 'SENT', sentAt: { lt: new Date(now.getTime() - SENT_RETENTION_MS) } },
-        { status: 'DEAD', createdAt: { lt: new Date(now.getTime() - DEAD_RETENTION_MS) } },
-      ],
-      // Never a row a runner or an Admin resend holds right now.
-      AND: [{ OR: [{ claimedUntil: null }, { claimedUntil: { lt: now } }] }],
-    },
-  });
-  return deleted.count;
+  const deleted = await db
+    .delete(failedNotification)
+    .where(
+      and(
+        or(
+          and(
+            eq(failedNotification.status, 'SENT'),
+            lt(failedNotification.sentAt, new Date(now.getTime() - SENT_RETENTION_MS)),
+          ),
+          and(isDead(), lt(failedNotification.createdAt, new Date(now.getTime() - DEAD_RETENTION_MS))),
+        ),
+        // Never a row a runner or an Admin resend holds right now.
+        or(isNull(failedNotification.claimedUntil), lt(failedNotification.claimedUntil, now)),
+      ),
+    )
+    .returning({ id: failedNotification.id });
+  return deleted.length;
 }
 
 /**
@@ -387,15 +430,13 @@ export async function runNotificationQueuePhase(
   const alert = { mailer, recipients: options.recipients };
 
   const [deadRecent, pending, deadTotal, webhookRecent, chargeRecent, webhookTotal, chargeTotal] = await Promise.all([
-    prisma.failedNotification.count({ where: { status: 'DEAD', createdAt: { gte: since } } }),
-    prisma.failedNotification.count({ where: { status: 'PENDING' } }),
-    prisma.failedNotification.count({ where: { status: 'DEAD' } }),
-    prisma.webhookEvent.count({
-      where: { ...webhookEventNeedsReviewWhere(now), receivedAt: { gte: since } },
-    }),
-    prisma.chargeWriteFailure.count({ where: { resolvedAt: null, createdAt: { gte: since } } }),
-    prisma.webhookEvent.count({ where: webhookEventNeedsReviewWhere(now) }),
-    prisma.chargeWriteFailure.count({ where: { resolvedAt: null } }),
+    countRows(failedNotification, and(isDead(), gte(failedNotification.createdAt, since))!),
+    countRows(failedNotification, isPending()),
+    countRows(failedNotification, isDead()),
+    countRows(webhookEvent, and(webhookEventNeedsReviewCondition(now), gte(webhookEvent.receivedAt, since))!),
+    countRows(chargeWriteFailure, and(isNull(chargeWriteFailure.resolvedAt), gte(chargeWriteFailure.createdAt, since))!),
+    countRows(webhookEvent, webhookEventNeedsReviewCondition(now)),
+    countRows(chargeWriteFailure, isNull(chargeWriteFailure.resolvedAt)),
   ]);
 
   if (deadRecent > 0 || pending >= PENDING_PILE_UP) {
