@@ -25,6 +25,9 @@ const ALLOWED_WRITERS = ["src/lib/volunteer/trip.ts"];
 const REGISTRATION_WRITE =
   /\bregistration\s*\.\s*(create|createMany|createManyAndReturn|update|updateMany|updateManyAndReturn|upsert)\s*\(|\.\s*(insert|update|delete)\(\s*(schema\.)?(registration|registrationTable)\s*\)|\b(UPDATE|INSERT\s+INTO)\s+"Registration"/;
 
+/** A Registration table imported under any other name would slip past REGISTRATION_WRITE. */
+const OTHER_ALIAS = /\bregistration as (?!registrationTable\b)\w+[^;]*from ["']@\/db\/schema["']/;
+
 function walk(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -64,5 +67,8 @@ describe("Registration status has one writer", () => {
     expect(REGISTRATION_WRITE.test("tx.registration.findUnique({ where })")).toBe(false);
     expect(REGISTRATION_WRITE.test("prisma.registration.count({ where })")).toBe(false);
     expect(REGISTRATION_WRITE.test('SELECT id FROM "Registration" WHERE id = ${id} FOR UPDATE')).toBe(false);
+    expect(OTHER_ALIAS.test('import { registration as seat } from "@/db/schema"')).toBe(true);
+    expect(OTHER_ALIAS.test('import { registration as registrationTable } from "@/db/schema"')).toBe(false);
+    expect(appFiles().filter((file) => OTHER_ALIAS.test(readFileSync(file, "utf8")))).toEqual([]);
   });
 });

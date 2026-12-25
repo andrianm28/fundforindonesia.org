@@ -182,8 +182,8 @@ function makeDb() {
     },
   );
 
-  // The query itself (window, order, limit) is proven in src/lib/reminders.test.ts
-  // against a real Postgres; here the rows are simply unclaimed or not.
+  // The query's window is proven in src/lib/reminders.test.ts
+  // against a real Postgres; here a row is simply claimed or not.
   mockCampaignFindMany.mockImplementation(async () => (campaign.deadlineReminderSentAt ? [] : [{ ...campaign }]));
   mockKindAuthFindMany.mockImplementation(async () => (authorisation.expiryWarningSentAt ? [] : [{ ...authorisation }]));
 
