@@ -2,7 +2,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent (bagian A di PR ini, bagian B menyusul)
+**Status:** ready-for-agent (bagian A di PR #367, bagian B di PR penerusnya)
 
 Dipecah dua supaya tiap PR bisa ditinjau utuh:
 
@@ -16,9 +16,11 @@ Dipecah dua supaya tiap PR bisa ditinjau utuh:
 
 **B. Detail**
 
-- [ ] Halaman dan `GET` detail Campaign, layout donasi, halaman zakat, halaman dan `GET` program.
-- [ ] Gambar OG berupa berkas statis (`src/app/opengraph-image.png`), jadi tidak ada yang dipindahkan.
+- [x] Halaman dan `GET` detail Campaign, layout donasi, halaman zakat, halaman dan `GET` program.
+- [x] Gambar OG berupa berkas statis (`src/app/opengraph-image.png`), jadi tidak ada yang dipindahkan.
 - [ ] `src/lib/home/home-page-data.ts` (cache beranda 30 detik) hanya bila sudah di main; sampai 2026-12-25 belum ada.
 - [ ] Waspadai konflik di `src/proxy.ts`.
+
+Pembacaan uang di halaman yang sama (Platform Fee, Escrow Hold, Program Balance) tetap lewat Prisma sampai tiket 06 dan 07.
 
 `resolveOperations`, `withCountedCollectedAmount`, dan `publicPrayerWhere` sementara menerima atau menyediakan dua bentuk (`src/db/reader.ts`), karena kode uang dan Admin masih memanggilnya lewat Prisma. Cabang Prisma dihapus di tiket 05 sampai 07.

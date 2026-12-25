@@ -11,17 +11,15 @@ const holder = vi.hoisted(() => ({ operations: null as unknown }));
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    campaign: { findUnique: vi.fn() },
-    payment: { findMany: vi.fn().mockResolvedValue([]) },
     platformFeeRule: { findFirst: vi.fn() },
     platformFeeThreshold: { findFirst: vi.fn() },
     escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-    siteSetting: {
-      findUnique: vi.fn(async () =>
-        holder.operations ? { key: 'operations', value: holder.operations, updatedAt: new Date(1) } : null,
-      ),
-    },
   },
+}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/public-db-stub')).publicDbStub(holder) }));
+vi.mock('@/db/campaign-detail', async (original) => ({
+  ...(await original<typeof import('@/db/campaign-detail')>()),
+  campaignDetail: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -31,7 +29,8 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/campaign/CampaignDetailView', () => ({ CampaignDetailView: () => null }));
 vi.mock('@/components/shared/SEOHead', () => ({ StructuredData: () => null }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { campaignDetail } from '@/db/campaign-detail';
 import CampaignDetailPage from './page';
 
 function row(kind: string) {
@@ -52,7 +51,7 @@ function row(kind: string) {
     deadline: null,
     createdAt: new Date('2026-09-01T00:00:00Z'),
     creator: { id: 'u1', name: 'Budi', avatar: null },
-    _count: { donations: 0 },
+    donationCount: 0,
   };
 }
 
@@ -72,20 +71,20 @@ afterEach(cleanup);
 
 describe('the page of a zakat Campaign', () => {
   it('is a 404 while the module is OFF (the default)', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row('ZAKAT') as never);
+    vi.mocked(campaignDetail).mockResolvedValue(row('ZAKAT') as never);
     await expect(open()).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
   it('renders while the module is ON', async () => {
     holder.operations = ON;
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row('ZAKAT') as never);
+    vi.mocked(campaignDetail).mockResolvedValue(row('ZAKAT') as never);
     render(await open());
   });
 
   it('never asks about zakat for a Campaign of another Kind', async () => {
-    vi.mocked(prisma.siteSetting.findUnique).mockClear();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row('DONATION') as never);
+    vi.mocked(db.query.siteSetting.findFirst).mockClear();
+    vi.mocked(campaignDetail).mockResolvedValue(row('DONATION') as never);
     render(await open());
-    expect(prisma.siteSetting.findUnique).not.toHaveBeenCalled();
+    expect(db.query.siteSetting.findFirst).not.toHaveBeenCalled();
   });
 });

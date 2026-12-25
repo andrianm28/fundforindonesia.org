@@ -12,17 +12,6 @@ vi.mock('@/lib/prisma', () => ({
       findUnique: vi.fn(),
       update: vi.fn(),
     },
-    // Public progress asks for the beta Gross to take back out of the counter
-    // (counted-payment.ts); none is seeded here.
-    payment: {
-      findMany: vi.fn().mockResolvedValue([]),
-    },
-    campaignStatusChange: {
-      findFirst: vi.fn(),
-    },
-    verificationRequest: {
-      findFirst: vi.fn(),
-    },
     partnerOrganisation: {
       findUnique: vi.fn(),
     },
@@ -38,19 +27,31 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+// The reads behind GET; their SQL is proven in src/db/campaign-detail.test.ts.
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/public-db-stub')).publicDbStub({ operations: null }) }));
+vi.mock('@/db/campaign-detail', async (original) => ({
+  ...(await original<typeof import('@/db/campaign-detail')>()),
+  campaignDetail: vi.fn(),
+  latestSuspensionReason: vi.fn(),
+  pendingVerificationRequestId: vi.fn(),
+}));
+
 // Mock auth
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
+import { db } from '@/db';
+import { campaignDetail, latestSuspensionReason, pendingVerificationRequestId } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockFindUnique = vi.mocked(prisma.campaign.findUnique);
 const mockUpdate = vi.mocked(prisma.campaign.update);
 const mockGetServerSession = vi.mocked(getServerSession);
-const mockStatusChangeFindFirst = vi.mocked(prisma.campaignStatusChange.findFirst);
-const mockVerificationRequestFindFirst = vi.mocked(prisma.verificationRequest.findFirst);
+const mockCampaignDetail = vi.mocked(campaignDetail);
+const mockSuspensionReason = vi.mocked(latestSuspensionReason);
+const mockPendingRequestId = vi.mocked(pendingVerificationRequestId);
 const mockTransaction = vi.mocked(prisma.$transaction);
 const mockLockQuery = vi.mocked(prisma.$queryRaw);
 const mockPlatformFeeRuleFindFirst = vi.mocked(prisma.platformFeeRule.findFirst);
@@ -96,12 +97,10 @@ describe('GET /api/campaigns/[slug]', () => {
         name: 'Yayasan Peduli',
         avatar: null,
       },
-      _count: {
-        donations: 342,
-      },
+      donationCount: 342,
     };
 
-    mockFindUnique.mockResolvedValue(mockCampaign as any);
+    mockCampaignDetail.mockResolvedValue(mockCampaign as any);
 
     const request = createRequest('bantu-korban-bencana');
     const response = await GET(request, {
@@ -134,7 +133,7 @@ describe('GET /api/campaigns/[slug]', () => {
   });
 
   it('shows the gallery publicly but none of the verification-only fields (PKS pasal 3.3, 3.4)', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'campaign-1', slug: 'galeri', title: 'Galeri', description: 'd', story: 's',
       coverImage: '/uploads/a-b.jpg',
       galleryImages: ['/uploads/c-d.jpg', '/uploads/e-f.png'],
@@ -143,7 +142,7 @@ describe('GET /api/campaigns/[slug]', () => {
       targetAmount: 1000, collectedAmount: 0, category: 'x', kind: 'DONATION',
       lifecycleStatus: 'ACTIVE', isUrgent: false, isDemo: false, deadline: null, creatorId: 'user-1',
       createdAt: new Date(), updatedAt: new Date(),
-      creator: { id: 'user-1', name: 'Y', avatar: null }, _count: { donations: 0 },
+      creator: { id: 'user-1', name: 'Y', avatar: null }, donationCount: 0,
     } as never);
 
     const response = await GET(createRequest('galeri'), { params: Promise.resolve({ slug: 'galeri' }) });
@@ -155,7 +154,7 @@ describe('GET /api/campaigns/[slug]', () => {
   });
 
   it('carries the Platform Fee rate in force, resolved server-side (prd-compliance 17)', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'campaign-1',
       slug: 'bantu-korban-bencana',
       title: 'Bantu Korban Bencana',
@@ -174,7 +173,7 @@ describe('GET /api/campaigns/[slug]', () => {
       createdAt: new Date('2024-01-01T00:00:00Z'),
       updatedAt: new Date('2024-06-01T00:00:00Z'),
       creator: { id: 'user-1', name: 'Yayasan Peduli', avatar: null },
-      _count: { donations: 0 },
+      donationCount: 0,
     } as never);
     mockPlatformFeeRuleFindFirst.mockImplementation(
       (async ({ where }: { where: { scope: string } }) =>
@@ -193,7 +192,7 @@ describe('GET /api/campaigns/[slug]', () => {
   // same computePlatformFee the money path uses, so it needs the waiver
   // threshold in force next to the rate.
   it('carries the Platform Fee waiver threshold in force, for the checkout disclosure (ticket 87)', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'campaign-1',
       slug: 'bantu-korban-bencana',
       title: 'Bantu Korban Bencana',
@@ -212,7 +211,7 @@ describe('GET /api/campaigns/[slug]', () => {
       createdAt: new Date('2024-01-01T00:00:00Z'),
       updatedAt: new Date('2024-06-01T00:00:00Z'),
       creator: { id: 'user-1', name: 'Yayasan Peduli', avatar: null },
-      _count: { donations: 0 },
+      donationCount: 0,
     } as never);
     mockPlatformFeeRuleFindFirst.mockResolvedValue({ percentBps: 250 } as never);
     mockPlatformFeeThresholdFindFirst.mockResolvedValue({ amount: 50_000 } as never);
@@ -233,7 +232,7 @@ describe('GET /api/campaigns/[slug]', () => {
   // what resolvePlatformFeeBasisForCampaign resolves -- 0 by default, since
   // no Kind rule has been set for it, matching wakaf.
   it('carries a hibah Campaign\'s Platform Fee rate, which defaults to 0 (ADR 0013)', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'campaign-1',
       slug: 'bantu-korban-bencana',
       title: 'Bantu Korban Bencana',
@@ -252,7 +251,7 @@ describe('GET /api/campaigns/[slug]', () => {
       createdAt: new Date('2024-01-01T00:00:00Z'),
       updatedAt: new Date('2024-06-01T00:00:00Z'),
       creator: { id: 'user-1', name: 'Yayasan Peduli', avatar: null },
-      _count: { donations: 0 },
+      donationCount: 0,
     } as never);
     mockPlatformFeeRuleFindFirst.mockResolvedValue(null as never);
 
@@ -265,7 +264,7 @@ describe('GET /api/campaigns/[slug]', () => {
   });
 
   it('passes isDemo through for a demo campaign -- the donate page badge (task M9) depends on this field reaching the client', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'campaign-demo',
       slug: 'campaign-contoh',
       title: 'Campaign Contoh',
@@ -283,7 +282,7 @@ describe('GET /api/campaigns/[slug]', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
       creator: { id: 'user-1', name: 'Creator', avatar: null },
-      _count: { donations: 0 },
+      donationCount: 0,
     } as any);
 
     const request = createRequest('campaign-contoh');
@@ -296,7 +295,7 @@ describe('GET /api/campaigns/[slug]', () => {
   });
 
   it('returns 404 with proper error format when campaign not found', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    mockCampaignDetail.mockResolvedValue(null);
 
     const request = createRequest('nonexistent-campaign');
     const response = await GET(request, {
@@ -335,12 +334,10 @@ describe('GET /api/campaigns/[slug]', () => {
         name: 'Test Creator',
         avatar: 'https://example.com/avatar.jpg',
       },
-      _count: {
-        donations: 10,
-      },
+      donationCount: 10,
     };
 
-    mockFindUnique.mockResolvedValue(mockCampaign as any);
+    mockCampaignDetail.mockResolvedValue(mockCampaign as any);
 
     const request = createRequest('test-campaign');
     const response = await GET(request, {
@@ -352,49 +349,16 @@ describe('GET /api/campaigns/[slug]', () => {
     );
   });
 
-  it('queries prisma with correct include relations', async () => {
-    mockFindUnique.mockResolvedValue(null);
+  it('looks the Campaign up by the slug in the URL', async () => {
+    mockCampaignDetail.mockResolvedValue(null);
 
-    const request = createRequest('some-slug');
-    await GET(request, {
-      params: Promise.resolve({ slug: 'some-slug' }),
-    });
+    await GET(createRequest('some-slug'), { params: Promise.resolve({ slug: 'some-slug' }) });
 
-    expect(mockFindUnique).toHaveBeenCalledWith({
-      where: { slug: 'some-slug' },
-      include: {
-        creator: {
-          select: {
-            id: true,
-            name: true,
-            avatar: true,
-          },
-        },
-        collectingEntity: {
-          select: {
-            id: true,
-            name: true,
-            permits: { select: { kinds: true, validFrom: true, validTo: true } },
-            kindAuthorisations: { select: { kind: true, validFrom: true, validTo: true } },
-          },
-        },
-        _count: {
-          select: {
-            donations: {
-              where: {
-                paymentStatus: 'confirmed',
-                // Beta (sandbox) Donations are tests, not counted (ticket 94).
-                payments: { none: { sandbox: true } },
-              },
-            },
-          },
-        },
-      },
-    });
+    expect(mockCampaignDetail).toHaveBeenCalledWith(db, 'some-slug');
   });
 
   it('returns 500 on database error', async () => {
-    mockFindUnique.mockRejectedValue(new Error('Database connection failed'));
+    mockCampaignDetail.mockRejectedValue(new Error('Database connection failed'));
 
     const request = createRequest('error-campaign');
     const response = await GET(request, {
@@ -447,13 +411,13 @@ describe('GET /api/campaigns/[slug] -- where the Campaign stands', () => {
       createdAt: new Date('2026-01-01T00:00:00Z'),
       updatedAt: new Date('2026-01-01T00:00:00Z'),
       creator: { id: 'owner-1', name: 'Pemilik', avatar: null },
-      _count: { donations: 3 },
+      donationCount: 3,
       ...overrides,
     };
   }
 
   async function getAs(row: Record<string, unknown>) {
-    mockFindUnique.mockResolvedValue(row as any);
+    mockCampaignDetail.mockResolvedValue(row as any);
     const response = await GET(createRequest('bantu-korban-bencana'), {
       params: Promise.resolve({ slug: 'bantu-korban-bencana' }),
     });
@@ -517,36 +481,18 @@ describe('GET /api/campaigns/[slug] -- where the Campaign stands', () => {
   });
 
   describe('the Suspension reason', () => {
-    // The status-change log of campaign-1, oldest first: an earlier
-    // Suspension that was lifted, then the current one. A second Campaign's
-    // row proves the lookup stays on its own Campaign.
-    const log = [
-      { campaignId: 'campaign-1', action: 'SUSPENDED', toStatus: 'SUSPENDED', reason: 'Alasan lama yang sudah dicabut', createdAt: new Date('2026-08-01T00:00:00Z') },
-      { campaignId: 'campaign-1', action: 'SUSPENSION_LIFTED', toStatus: 'ACTIVE', reason: 'Sudah diperbaiki', createdAt: new Date('2026-08-05T00:00:00Z') },
-      { campaignId: 'campaign-1', action: 'SUSPENDED', toStatus: 'SUSPENDED', reason: 'Dokumen penerima manfaat belum lengkap', createdAt: new Date('2026-09-20T00:00:00Z') },
-      { campaignId: 'campaign-2', action: 'SUSPENDED', toStatus: 'SUSPENDED', reason: 'Campaign lain', createdAt: new Date('2026-09-21T00:00:00Z') },
-      { campaignId: 'campaign-1', action: 'URGENT_CLEARED', toStatus: null, reason: null, createdAt: new Date('2026-09-22T00:00:00Z') },
-    ];
-
-    // An in-memory stand-in for findFirst that honours where and orderBy,
-    // so the test pins "latest SUSPENDED row of this Campaign" by result,
-    // not by the query's shape.
+    // Which row is the latest SUSPENDED one is latestSuspensionReason's own
+    // rule (src/db/campaign-detail.test.ts); here, who is told and for which
+    // Campaign.
     beforeEach(() => {
-      mockStatusChangeFindFirst.mockImplementation((async (args: any) => {
-        const where = args?.where ?? {};
-        const rows = log
-          .filter((row) => Object.entries(where).every(([key, value]) => (row as any)[key] === value))
-          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-        const row = rows[0];
-        if (!row) return null;
-        if (!args?.select) return row;
-        return Object.fromEntries(Object.keys(args.select).map((key) => [key, (row as any)[key]]));
-      }) as any);
+      mockSuspensionReason.mockImplementation(async (_db, campaignId) =>
+        campaignId === 'campaign-1' ? 'Dokumen penerima manfaat belum lengkap' : 'Campaign lain',
+      );
     });
 
     const suspended = () => campaignRow({ lifecycleStatus: 'SUSPENDED' });
 
-    it('is returned to the owning Fundraiser, from the latest SUSPENDED row', async () => {
+    it('is returned to the owning Fundraiser', async () => {
       sessionOf('owner-1');
       const { body } = await getAs(suspended());
       expect(body.campaign.lifecycleStatus).toBe('SUSPENDED');
@@ -579,16 +525,9 @@ describe('GET /api/campaigns/[slug] -- where the Campaign stands', () => {
       expect(body.campaign).not.toHaveProperty('suspensionReason');
     });
 
-    it('comes back null for the owner when the latest SUSPENDED row carries no reason', async () => {
+    it('comes back null for the owner when none is recorded', async () => {
       sessionOf('owner-1');
-      mockStatusChangeFindFirst.mockResolvedValue({ reason: null } as any);
-      const { body } = await getAs(suspended());
-      expect(body.campaign.suspensionReason).toBeNull();
-    });
-
-    it('comes back null for the owner when no SUSPENDED row is found', async () => {
-      sessionOf('owner-1');
-      mockStatusChangeFindFirst.mockResolvedValue(null);
+      mockSuspensionReason.mockResolvedValue(null);
       const { body } = await getAs(suspended());
       expect(body.campaign.suspensionReason).toBeNull();
     });
@@ -610,29 +549,25 @@ describe('GET /api/campaigns/[slug] -- where the Campaign stands', () => {
   });
 
   describe('the pending Verification Request id (verification-request 10)', () => {
-    // The mock's own resolved-value type, so a stub result needs no `any`.
-    type PendingRequestRow = Awaited<ReturnType<typeof prisma.verificationRequest.findFirst>>;
-    const pendingRequest = (id: string): PendingRequestRow => ({ id }) as unknown as PendingRequestRow;
-
     const submitted = () => campaignRow({ lifecycleStatus: 'SUBMITTED' });
 
     it("is returned to the owning Fundraiser, so their Campaign page can offer to withdraw it", async () => {
       sessionOf('owner-1');
-      mockVerificationRequestFindFirst.mockResolvedValue(pendingRequest('request-9'));
+      mockPendingRequestId.mockResolvedValue('request-9');
       const { body } = await getAs(submitted());
       expect(body.campaign.pendingVerificationRequestId).toBe('request-9');
     });
 
     it('is withheld from a Verifier -- viewing is not acting, and the button is the Fundraiser\'s alone', async () => {
       sessionOf('verifier-1', ['VERIFIER']);
-      mockVerificationRequestFindFirst.mockResolvedValue(pendingRequest('request-9'));
+      mockPendingRequestId.mockResolvedValue('request-9');
       const { body } = await getAs(submitted());
       expect(body.campaign).not.toHaveProperty('pendingVerificationRequestId');
     });
 
     it('is withheld from an Admin', async () => {
       sessionOf('admin-1', ['ADMIN']);
-      mockVerificationRequestFindFirst.mockResolvedValue(pendingRequest('request-9'));
+      mockPendingRequestId.mockResolvedValue('request-9');
       const { body } = await getAs(submitted());
       expect(body.campaign).not.toHaveProperty('pendingVerificationRequestId');
     });
@@ -645,20 +580,16 @@ describe('GET /api/campaigns/[slug] -- where the Campaign stands', () => {
 
     it('comes back null for the owner when no PENDING request is found (already decided or withdrawn elsewhere)', async () => {
       sessionOf('owner-1');
-      mockVerificationRequestFindFirst.mockResolvedValue(null);
+      mockPendingRequestId.mockResolvedValue(null);
       const { body } = await getAs(submitted());
       expect(body.campaign.pendingVerificationRequestId).toBeNull();
     });
 
     it('looks up the PENDING request for this Campaign, not any other', async () => {
       sessionOf('owner-1');
-      mockVerificationRequestFindFirst.mockResolvedValue(pendingRequest('request-9'));
+      mockPendingRequestId.mockResolvedValue('request-9');
       await getAs(submitted());
-      expect(mockVerificationRequestFindFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ campaignId: 'campaign-1', outcome: 'PENDING' }),
-        })
-      );
+      expect(mockPendingRequestId).toHaveBeenCalledWith(db, 'campaign-1');
     });
   });
 });
@@ -690,7 +621,7 @@ describe('GET /api/campaigns/[slug] -- an unapproved Campaign is private', () =>
       createdAt: new Date('2026-09-01T00:00:00Z'),
       updatedAt: new Date('2026-09-01T00:00:00Z'),
       creator: { id: 'owner-1', name: 'Pemilik', avatar: null },
-      _count: { donations: 0 },
+      donationCount: 0,
     };
   }
 
@@ -710,7 +641,7 @@ describe('GET /api/campaigns/[slug] -- an unapproved Campaign is private', () =>
 
   async function getAs(viewer: keyof typeof viewers, lifecycleStatus: string) {
     mockGetServerSession.mockResolvedValue(viewers[viewer] as any);
-    mockFindUnique.mockResolvedValue(row(lifecycleStatus) as any);
+    mockCampaignDetail.mockResolvedValue(row(lifecycleStatus) as any);
     const response = await GET(createRequest('sumur-desa'), {
       params: Promise.resolve({ slug: 'sumur-desa' }),
     });
@@ -1806,12 +1737,12 @@ describe('GET /api/campaigns/[slug] -- location and beneficiaries (ticket 74)', 
   });
 
   it('exposes the structured location, the beneficiaries and the legacy location', async () => {
-    mockFindUnique.mockResolvedValue({
+    mockCampaignDetail.mockResolvedValue({
       id: 'c1', slug: 'banjir', title: 'T', description: 'd', story: 's', coverImage: 'x', targetAmount: 1,
       collectedAmount: 0, category: 'a', kind: 'DONATION', lifecycleStatus: 'ACTIVE', isUrgent: false, isDemo: false,
       deadline: null, creatorId: 'u1', createdAt: new Date(), updatedAt: new Date(),
       location: 'Jateng', province: '33', regency: 'Semarang', beneficiaryDescription: 'Warga', beneficiaryCount: 10,
-      creator: { id: 'u1', name: 'N', avatar: null }, _count: { donations: 0 },
+      creator: { id: 'u1', name: 'N', avatar: null }, donationCount: 0,
     } as never);
 
     const response = await GET(createRequest('banjir'), { params: Promise.resolve({ slug: 'banjir' }) });

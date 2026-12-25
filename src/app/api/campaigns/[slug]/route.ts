@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
+import { db } from '@/db';
+import { campaignDetail, latestSuspensionReason, pendingVerificationRequestId } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
-import { CampaignStatus, CampaignStatusChangeAction, VerificationOutcome } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/generated/prisma/client';
 import { donationBlock, effectiveStatus } from '@/lib/campaign-lifecycle';
-import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
 import {
   lockAndLoad,
   requireActiveContentFieldsEditable,
@@ -72,12 +73,7 @@ async function suspensionReasonFor(campaign: {
   if (!session?.user?.id || session.user.id !== campaign.creatorId) {
     return undefined;
   }
-  const latest = await prisma.campaignStatusChange.findFirst({
-    where: { campaignId: campaign.id, action: CampaignStatusChangeAction.SUSPENDED },
-    orderBy: { createdAt: 'desc' },
-    select: { reason: true },
-  });
-  return latest?.reason ?? null;
+  return latestSuspensionReason(db, campaign.id);
 }
 
 /**
@@ -97,11 +93,7 @@ async function pendingVerificationRequestIdFor(campaign: {
   if (!session?.user?.id || session.user.id !== campaign.creatorId) {
     return undefined;
   }
-  const pending = await prisma.verificationRequest.findFirst({
-    where: { campaignId: campaign.id, outcome: VerificationOutcome.PENDING },
-    select: { id: true },
-  });
-  return pending?.id ?? null;
+  return pendingVerificationRequestId(db, campaign.id);
 }
 
 export async function GET(
@@ -111,39 +103,15 @@ export async function GET(
   try {
     const { slug } = await params;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      include: {
-        creator: {
-          select: {
-            id: true,
-            name: true,
-            avatar: true,
-          },
-        },
-        ...COLLECTING_ENTITY_SELECT,
-        _count: {
-          select: {
-            // Real Donations only (ticket 94): one paid with a beta (sandbox)
-            // Payment is a test and is not counted.
-            donations: {
-              where: {
-                paymentStatus: 'confirmed',
-                payments: { none: { sandbox: true } },
-              },
-            },
-          },
-        },
-      },
-    });
+    const campaign = await campaignDetail(db, slug);
 
     if (!campaign) return campaignNotFound();
     // A zakat Campaign is public only while the zakat module is on (ADR 0028).
-    if (await zakatCampaignHidden(prisma, campaign.kind)) return campaignNotFound();
+    if (await zakatCampaignHidden(db, campaign.kind)) return campaignNotFound();
 
     const now = new Date();
     const lifecycleStatus = effectiveStatus(campaign, now);
-    const collectingEntity = campaign.collectingEntity ?? null;
+    const { collectingEntity } = campaign;
     const isSuspended = lifecycleStatus === CampaignStatus.SUSPENDED;
     const isPublic = isPubliclyViewable(lifecycleStatus);
 
@@ -174,7 +142,7 @@ export async function GET(
 
     // Progress as the public may see it (counted-payment.ts): sandbox (beta)
     // Payments are taken back out of the stored counter.
-    const [{ collectedAmount: collectedAmountForPublic }] = await withCountedCollectedAmount(prisma, [campaign]);
+    const [{ collectedAmount: collectedAmountForPublic }] = await withCountedCollectedAmount(db, [campaign]);
 
     const response = NextResponse.json({
       campaign: {
@@ -207,8 +175,8 @@ export async function GET(
         // cannot take a Donation right now: no Collecting Entity, or no
         // Fundraising Permit valid now for its Kind. Judged at read time.
         collectingEntity: collectingEntity && { id: collectingEntity.id, name: collectingEntity.name },
-        donationBlock: donationBlock({ ...campaign, collectingEntity }, now),
-        donationCount: campaign._count.donations,
+        donationBlock: donationBlock(campaign, now),
+        donationCount: campaign.donationCount,
         platformFeePercentBps,
         // With the rate, so the checkout confirmation can show the fee with
         // computePlatformFee itself (ticket 87) instead of its own arithmetic.

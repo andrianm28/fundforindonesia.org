@@ -9,14 +9,23 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    campaign: { findUnique: vi.fn() },
-    // Public progress asks for the beta Gross to take back out of the counter
-    // (counted-payment.ts); none is seeded here.
-    payment: { findMany: vi.fn().mockResolvedValue([]) },
     platformFeeRule: { findFirst: vi.fn() },
     platformFeeThreshold: { findFirst: vi.fn() },
     escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
   },
+}));
+
+// Public progress asks for the beta Gross to take back out of the counter
+// (counted-payment.ts); none is seeded unless a test does.
+const stored = vi.hoisted(() => ({
+  operations: null,
+  sandboxPayments: [] as Array<{ campaignId: string; amount: number }>,
+}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/public-db-stub')).publicDbStub(stored) }));
+vi.mock('@/db/campaign-detail', async (original) => ({
+  ...(await original<typeof import('@/db/campaign-detail')>()),
+  campaignDetail: vi.fn(),
+  campaignHeadline: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -41,6 +50,7 @@ vi.mock('@/components/shared/SEOHead', () => ({
   },
 }));
 
+import { campaignDetail, campaignHeadline } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import CampaignDetailPage, { generateMetadata } from './page';
 
@@ -62,18 +72,25 @@ function row(overrides: Record<string, unknown>) {
     deadline: null,
     createdAt: new Date('2026-09-01T00:00:00Z'),
     creator: { id: 'u1', name: 'Budi', avatar: null },
-    _count: { donations: 0 },
+    donationCount: 0,
     ...overrides,
   };
 }
 
+/** The Campaign the slug names, for the page and for its metadata alike. */
+function storeCampaign(stored: ReturnType<typeof row>) {
+  vi.mocked(campaignDetail).mockResolvedValue(stored as never);
+  vi.mocked(campaignHeadline).mockResolvedValue(stored as never);
+}
+
 async function campaignHandedToView(overrides: Record<string, unknown> = {}) {
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row(overrides) as any);
+  storeCampaign(row(overrides));
   render(await CampaignDetailPage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
   return view.props!.campaign;
 }
 
 afterEach(() => {
+  stored.sandboxPayments = [];
   cleanup();
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -104,7 +121,7 @@ describe('the Platform Fee rate in force (prd-compliance 17)', () => {
 
 describe('the Campaign page payload', () => {
   it('carries "Donasi uji" (beta Gross) only while the beta marker is on, and keeps it out of progress', async () => {
-    vi.mocked(prisma.payment.findMany).mockResolvedValue([{ amount: 30_000, donation: { campaignId: 'campaign-1' } }] as never);
+    stored.sandboxPayments = [{ campaignId: 'campaign-1', amount: 30_000 }];
 
     const live = await campaignHandedToView({ collectedAmount: 100_000 });
     expect(live.testDonationAmount).toBeNull();
@@ -114,7 +131,6 @@ describe('the Campaign page payload', () => {
     const beta = await campaignHandedToView({ collectedAmount: 100_000 });
     expect(beta.testDonationAmount).toBe(30_000);
     expect(beta.collectedAmount).toBe(70_000);
-    vi.mocked(prisma.payment.findMany).mockResolvedValue([]);
   });
 
   it('carries the gallery to the view, and none of the verification-only columns (PKS pasal 3.3, 3.4)', async () => {
@@ -131,13 +147,9 @@ describe('the Campaign page payload', () => {
 
   it('carries only the id and name of the Collecting Entity to the view (PKS Pasal 12(5))', async () => {
     const campaign = await campaignHandedToView({
-      collectingEntity: { id: 'org-1', name: 'Yayasan Contoh' },
+      collectingEntity: { id: 'org-1', name: 'Yayasan Contoh', permits: [], kindAuthorisations: [] },
     });
     expect(campaign.collectingEntity).toEqual({ id: 'org-1', name: 'Yayasan Contoh' });
-    const include = vi.mocked(prisma.campaign.findUnique).mock.calls.at(-1)![0] as {
-      include: { collectingEntity: { select: Record<string, boolean> } };
-    };
-    expect(include.include.collectingEntity.select).toEqual({ id: true, name: true });
   });
 
   it('carries null when the Campaign has no Collecting Entity', async () => {
@@ -188,7 +200,7 @@ describe('the Campaign page payload', () => {
  */
 describe('an unapproved Campaign on the cached page', () => {
   it.each(['DRAFT', 'SUBMITTED', 'REJECTED'])('renders the 404 while %s', async (status) => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row({ lifecycleStatus: status }) as any);
+    storeCampaign(row({ lifecycleStatus: status }));
     view.props = null;
 
     await expect(
@@ -205,7 +217,7 @@ describe('an unapproved Campaign on the cached page', () => {
   it.each(['DRAFT', 'SUBMITTED', 'REJECTED'])(
     'keeps the title and description out of the metadata while %s',
     async (status) => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row({ lifecycleStatus: status }) as any);
+      storeCampaign(row({ lifecycleStatus: status }));
 
       const metadata = await generateMetadata({ params: Promise.resolve({ slug: 'sumur-desa' }) });
 
@@ -216,7 +228,7 @@ describe('an unapproved Campaign on the cached page', () => {
   );
 
   it('still describes an approved Campaign in the metadata', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row({}) as any);
+    storeCampaign(row({}));
 
     const metadata = await generateMetadata({ params: Promise.resolve({ slug: 'sumur-desa' }) });
 
@@ -226,7 +238,7 @@ describe('an unapproved Campaign on the cached page', () => {
 
 /** Renders an approved Campaign's page and returns its metadata; the structured data lands in capturedStructuredData. */
 async function renderApprovedCampaign() {
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row({}) as never);
+  storeCampaign(row({}));
   const metadata = await generateMetadata({ params: Promise.resolve({ slug: 'sumur-desa' }) });
   render(await CampaignDetailPage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
   return metadata;

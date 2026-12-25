@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { ProgramNotFoundError, readProgram, SECTOR_LABEL, sectorAnchor, type ProgramDetail } from '@/lib/programs';
 import { readProgramMoney } from '@/lib/program-money';
@@ -43,7 +44,7 @@ interface ProgramDetailPageProps {
  */
 async function programOrNull(slug: string): Promise<ProgramDetail | null> {
   try {
-    return await readProgram(prisma, slug);
+    return await readProgram(db, slug);
   } catch (error) {
     if (error instanceof ProgramNotFoundError) return null;
     throw error;

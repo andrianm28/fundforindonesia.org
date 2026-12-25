@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { campaignHeadline } from '@/db/campaign-detail';
 import { DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
 import { resolveOperations, type Operations } from '@/lib/operations';
 import { DonationPresetsProvider } from '@/components/donation/DonationPresetsContext';
@@ -27,7 +28,7 @@ export default async function DonateLayout({
   // row fails closed, as donationsSwitchedOff does.
   let operations: Operations | null = null;
   try {
-    operations = await resolveOperations(prisma);
+    operations = await resolveOperations(db);
   } catch {
     operations = null;
   }
@@ -35,7 +36,7 @@ export default async function DonateLayout({
   // (ADR 0028). Looked up only while it is off, which is the usual case.
   if (operations !== null && !operations.zakat.enabled) {
     const { slug } = await params;
-    const campaign = await prisma.campaign.findUnique({ where: { slug }, select: { kind: true } });
+    const campaign = await campaignHeadline(db, slug);
     if (campaign?.kind === 'ZAKAT') notFound();
   }
   if (operations === null || !operations.donationsOpen) {
