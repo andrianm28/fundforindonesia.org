@@ -8,6 +8,7 @@ import {
   campaign as campaignTable,
   document as documentTable,
   partnerOrganisation,
+  partnershipInquiry,
   payout as payoutTable,
   verificationChecklistItem,
   verificationRequest,
@@ -586,12 +587,9 @@ export function assertInquiryProposalAcceptable(file: FileInput, root: string | 
  * must be a PDF whatever the browser claimed. The caller (the Inquiry's own
  * create path) has already authorised the write; this checks the file, the
  * Inquiry and the store, and answers a DocumentRefusedError for each.
- *
- * Still Prisma: its one caller (partnership-inquiries.ts, also reached from
- * tim-csr.ts) hands it a Prisma client. Removed by drizzle-migration 05.
  */
 export async function uploadInquiryProposal(
-  prisma: PrismaClient,
+  db: Database,
   params: { inquiryId: string; uploadedById: string | null; file: FileInput; root?: string | null },
 ): Promise<DocumentSummary> {
   const root = params.root === undefined ? documentRoot() : params.root;
@@ -601,10 +599,10 @@ export async function uploadInquiryProposal(
   if (contentType !== "application/pdf") {
     throw new DocumentRefusedError("Proposal harus berupa berkas PDF.", 415);
   }
-  const inquiry = await prisma.partnershipInquiry.findUnique({
-    where: { id: params.inquiryId },
-    select: { id: true },
-  });
+  const [inquiry] = await db
+    .select({ id: partnershipInquiry.id })
+    .from(partnershipInquiry)
+    .where(eq(partnershipInquiry.id, params.inquiryId));
   if (!inquiry) throw new DocumentRefusedError("Partnership Inquiry tidak ditemukan.", 404);
 
   let keys: ReturnType<typeof requireFieldKeys>;
@@ -631,7 +629,7 @@ export async function uploadInquiryProposal(
         checklistItemId: null,
       },
     },
-    (data) => prisma.document.create({ data, select: SUMMARY }),
+    (data) => recordDocument(db, data),
   );
 }
 

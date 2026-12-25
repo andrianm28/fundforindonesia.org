@@ -11,6 +11,7 @@ import {
   type PartnershipInquiryCreateInput,
 } from './partnership-inquiries';
 import { MockMailer } from './mail/mock-mailer';
+import { makeInquiryCreateDb as makeDb } from '../../tests/support/inquiry-db-double';
 
 /**
  * pks-pemenuhan/17: a proposal PDF travels with the Inquiry and becomes a
@@ -31,30 +32,6 @@ const VALID: PartnershipInquiryCreateInput = {
   contactEmail: 'rina@sinarabadi.test',
   needs: 'Kami ingin mendanai mobilitas tim kesehatan.',
 };
-
-function makeDb() {
-  const inquiries: Record<string, unknown>[] = [];
-  const documents: Record<string, unknown>[] = [];
-  const db = {
-    program: { findUnique: async () => ({ id: 'program-1', title: 'Klinik Keliling Pesisir', sector: 'HEALTH' }) },
-    partnershipInquiry: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `inquiry-${inquiries.length + 1}`, ...data };
-        inquiries.push(row);
-        return { ...row };
-      },
-      findUnique: async ({ where }: { where: { id: string } }) => inquiries.find((r) => r.id === where.id) ?? null,
-    },
-    document: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `doc-${documents.length + 1}`, uploadedAt: new Date(), ...data };
-        documents.push(row);
-        return row;
-      },
-    },
-  };
-  return { db, inquiries, documents };
-}
 
 const proposal = (bytes: Uint8Array, declaredType: string) => ({ bytes, declaredType, size: bytes.byteLength });
 
@@ -126,10 +103,8 @@ describe('createPartnershipInquiry with a proposal', () => {
   });
 
   it('keeps the Inquiry when the Document row fails afterwards, and says the proposal was not stored', async () => {
-    const { db, inquiries } = makeDb();
-    db.document.create = async () => {
-      throw new Error('disk full');
-    };
+    const { db, inquiries, failDocumentInsert } = makeDb();
+    failDocumentInsert(new Error('disk full'));
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const inquiry = await createPartnershipInquiry(db as never, VALID, new MockMailer(), undefined, {

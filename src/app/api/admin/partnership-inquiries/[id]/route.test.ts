@@ -1,12 +1,14 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
 import {
   inquiryRow,
-  makeInquiryDb,
+  
   proposalRow,
   userRow,
-} from '../../../../../../tests/support/in-memory-inquiry-db';
+} from '../../../../../../tests/support/inquiry-rows';
+import { setUpInquiryDb, TEST_DATABASE_URL } from '../../../../../../tests/support/inquiry-world';
 
 /**
  * GET and PATCH /api/admin/partnership-inquiries/[id] (tickets 06 and
@@ -19,10 +21,15 @@ import {
  */
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
+}));
+const world = setUpInquiryDb("admin_one", holder);
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { GET, PATCH } from "./route";
 
 const mockGetServerSession = getServerSession as unknown as Mock;
@@ -41,25 +48,16 @@ function get(id = "inquiry-1") {
   return GET(req, { params: Promise.resolve({ id }) });
 }
 
-let db: ReturnType<typeof makeInquiryDb>;
-
 const USERS = [userRow(), userRow({ id: "admin-2", name: "Bagas Kemitraan" }), userRow({ id: "fundraiser-1", name: "Siti Penggalang" })];
 
-/** Points the mocked client at one database, delegates and transaction alike. */
-function loadDb(seed: Parameters<typeof makeInquiryDb>[0]) {
-  db = makeInquiryDb({ users: USERS, adminIds: ["admin-1", "admin-2"], ...seed });
-  const target = prisma as unknown as Record<string, unknown>;
-  target.partnershipInquiry = db.prisma.partnershipInquiry;
-  target.partnershipInquiryStatusChange = db.prisma.partnershipInquiryStatusChange;
-  target.userAssignment = db.prisma.userAssignment;
-  target.document = db.prisma.document;
-  target.$transaction = db.prisma.$transaction;
-  return db;
+/** Seeds the database with the two Admins these tests name. */
+async function loadDb(seed: Parameters<typeof world.reset>[0]) {
+  await world.reset({ users: USERS, adminIds: ["admin-1", "admin-2"], ...seed });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  loadDb({ inquiries: [inquiryRow()], documents: [proposalRow()] });
+  await loadDb({ inquiries: [inquiryRow()], documents: [proposalRow()] });
   mockGetServerSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
 });
 
@@ -67,7 +65,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
+describe.skipIf(!TEST_DATABASE_URL)("PATCH /api/admin/partnership-inquiries/[id]", () => {
   it("changes the stage and answers with the Inquiry and the change recorded", async () => {
     const res = await patch({ status: "NEGOTIATION", note: "Sudah bertemu." });
 
@@ -78,15 +76,15 @@ describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
         change: expect.objectContaining({ fromStatus: "NEW", toStatus: "NEGOTIATION", actedById: "admin-1", note: "Sudah bertemu." }),
       }),
     );
-    expect(db.changes).toHaveLength(1);
+    expect((await world.changes())).toHaveLength(1);
   });
 
   it("assigns a PIC, and the assignment and the note land in the history", async () => {
     const res = await patch({ picId: "admin-2", note: "Bagas pegang." });
 
     expect(res.status).toBe(200);
-    expect(db.inquiries[0].picId).toBe("admin-2");
-    expect(db.changes).toEqual([
+    expect((await world.inquiry()).picId).toBe("admin-2");
+    expect((await world.changes())).toEqual([
       expect.objectContaining({ picChanged: true, picToId: "admin-2", note: "Bagas pegang.", actedById: "admin-1" }),
     ]);
   });
@@ -95,8 +93,8 @@ describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
     const res = await patch({ picId: "fundraiser-1" });
 
     expect(res.status).toBe(400);
-    expect(db.inquiries[0].picId).toBeNull();
-    expect(db.changes).toEqual([]);
+    expect((await world.inquiry()).picId).toBeNull();
+    expect((await world.changes())).toEqual([]);
   });
 
   it("answers a literal 404 to anyone without the ADMIN assignment, and 401 to nobody", async () => {
@@ -110,8 +108,8 @@ describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
       expect(await res.json()).toEqual({ error: "Not Found" });
     }
 
-    expect(db.inquiries[0].status).toBe("NEW");
-    expect(db.changes).toEqual([]);
+    expect((await world.inquiry()).status).toBe("NEW");
+    expect((await world.changes())).toEqual([]);
   });
 
   it("refuses a body that is not an object, or that names a status the platform lacks", async () => {
@@ -119,13 +117,13 @@ describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
     expect((await patch([{ status: "CONTACTED" }])).status).toBe(400);
     expect((await patch({ status: "ARCHIVED" })).status).toBe(400);
     expect((await patch({ status: "IN_PROGRESS" })).status).toBe(400);
-    expect(db.changes).toEqual([]);
+    expect((await world.changes())).toEqual([]);
   });
 
   it("refuses a body that changes nothing, with a 409", async () => {
     expect((await patch({})).status).toBe(409);
     expect((await patch({ status: "NEW" })).status).toBe(409);
-    expect(db.changes).toEqual([]);
+    expect((await world.changes())).toEqual([]);
   });
 
   it("refuses an Inquiry nobody submitted with a 404", async () => {
@@ -133,28 +131,28 @@ describe("PATCH /api/admin/partnership-inquiries/[id]", () => {
   });
 
   it("needs a reason to leave Selesai, and takes it as the note", async () => {
-    const closed = loadDb({ inquiries: [inquiryRow({ status: "DONE" })] });
+    await loadDb({ inquiries: [inquiryRow({ status: "DONE" })] });
 
     expect((await patch({ status: "ONGOING" })).status).toBe(400);
-    expect(closed.changes).toEqual([]);
+    expect((await world.changes())).toEqual([]);
 
     expect((await patch({ status: "ONGOING", note: "Kontrak diperpanjang." })).status).toBe(200);
-    expect(closed.inquiries[0].status).toBe("ONGOING");
+    expect((await world.inquiry()).status).toBe("ONGOING");
   });
 
   it("never changes a Program, a company name or a need: the body can only name stage, PIC and note", async () => {
     await patch({ status: "CONTACTED", programId: "program-2", companyName: "PT Lain", needs: "lain" });
 
-    expect(db.inquiries[0].programId).toBe("program-1");
-    expect(db.inquiries[0].companyName).toBe("PT Sinar Abadi");
-    expect(db.inquiries[0].needs).toBe(inquiryRow().needs);
-    expect(db.inquiries[0].status).toBe("CONTACTED");
+    expect((await world.inquiry()).programId).toBe("program-1");
+    expect((await world.inquiry()).companyName).toBe("PT Sinar Abadi");
+    expect((await world.inquiry()).needs).toBe(inquiryRow().needs);
+    expect((await world.inquiry()).status).toBe("CONTACTED");
   });
 });
 
-describe("GET /api/admin/partnership-inquiries/[id]", () => {
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/admin/partnership-inquiries/[id]", () => {
   it("gives an Admin the Inquiry in full, with the sealed fields read back and the proposal", async () => {
-    loadDb({
+    await loadDb({
       inquiries: [inquiryRow({ companyAddress: "Jl. Contoh Nomor 1", companyNpwp: "0".repeat(15) })],
       documents: [proposalRow()],
     });

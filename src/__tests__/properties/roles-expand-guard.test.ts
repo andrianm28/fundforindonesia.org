@@ -341,6 +341,10 @@ const ASSIGNMENT_GUARDED_ROUTES = [
   // ADMIN to know whom to email about a pile-up; it grants and refuses nothing.
   // Its Admin routes have already required ADMIN.
   "src/lib/failed-notifications.ts",
+  // Not a route: the Inquiry follow-up (drizzle-migration 05) reads who holds
+  // ADMIN to offer PICs and to refuse one who does not; its routes have
+  // already required ADMIN.
+  "src/lib/partnership-inquiry-followup.ts",
   // Not a route: the Prayer moderators (PKS pemenuhan 10): a Verifier OR an
   // Admin, which no single-assignment wrapper can express. It wraps the two
   // /api/moderasi/prayers routes in withHiddenAnyAssignmentCheck (404 for

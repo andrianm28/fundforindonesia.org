@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { mkdtemp, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -12,7 +11,6 @@ import {
   readDocument,
   uploadInquiryProposal,
 } from './documents';
-import { PrismaClient } from '@/generated/prisma/client';
 import { insertWithContact } from '@/db/contact-writes';
 import { document, program, user } from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
@@ -34,14 +32,11 @@ if (!TEST_DATABASE_URL) {
 }
 
 let world: RealDrizzleDb;
-/** The upload still writes through Prisma (drizzle-migration 05); the reads are Drizzle's. */
-let prisma: PrismaClient;
 
 beforeAll(async () => {
   if (!TEST_DATABASE_URL) return;
   useFieldKeys();
   world = await createRealDrizzleDb('inquiry_proposal');
-  prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
   await world.db.insert(user).values(
     ['admin-1', 'member-1'].map((id) => ({ id, name: id, ...sealUserEmail(`${id}@example.test`) })),
   );
@@ -55,7 +50,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await prisma?.$disconnect();
   await world?.drop();
 }, 60_000);
 
@@ -75,7 +69,7 @@ const file = (bytes: Uint8Array, declaredType: string) => ({ bytes, declaredType
 
 describe('uploadInquiryProposal', () => {
   it('stores a public company proposal as a private Document owned by the Inquiry, with no uploader', async () => {
-        const summary = await uploadInquiryProposal(prisma, {
+        const summary = await uploadInquiryProposal(world.db, {
       inquiryId: 'inq-1',
       uploadedById: null,
       file: file(PDF, 'application/pdf'),
@@ -95,7 +89,7 @@ describe('uploadInquiryProposal', () => {
   });
 
   it('seals the bytes at rest and gives them back only through readDocument', async () => {
-        const summary = await uploadInquiryProposal(prisma, {
+        const summary = await uploadInquiryProposal(world.db, {
       inquiryId: 'inq-1',
       uploadedById: null,
       file: file(PDF, 'application/pdf'),
@@ -115,17 +109,17 @@ describe('uploadInquiryProposal', () => {
 
   it('accepts a PDF only: an image, or bytes that are not the declared PDF, are refused', async () => {
         await expect(
-      uploadInquiryProposal(prisma, { inquiryId: 'inq-1', uploadedById: null, file: file(PNG, 'image/png'), root }),
+      uploadInquiryProposal(world.db, { inquiryId: 'inq-1', uploadedById: null, file: file(PNG, 'image/png'), root }),
     ).rejects.toMatchObject({ status: 415 });
     await expect(
-      uploadInquiryProposal(prisma, { inquiryId: 'inq-1', uploadedById: null, file: file(PNG, 'application/pdf'), root }),
+      uploadInquiryProposal(world.db, { inquiryId: 'inq-1', uploadedById: null, file: file(PNG, 'application/pdf'), root }),
     ).rejects.toBeInstanceOf(DocumentRefusedError);
     expect(await documents()).toEqual([]);
   });
 
   it('refuses an Inquiry that does not exist and writes nothing', async () => {
         await expect(
-      uploadInquiryProposal(prisma, {
+      uploadInquiryProposal(world.db, {
         inquiryId: 'nope',
         uploadedById: null,
         file: file(PDF, 'application/pdf'),
@@ -137,7 +131,7 @@ describe('uploadInquiryProposal', () => {
 
   it('is not stored at all when document storage is not configured', async () => {
         await expect(
-      uploadInquiryProposal(prisma, {
+      uploadInquiryProposal(world.db, {
         inquiryId: 'inq-1',
         uploadedById: null,
         file: file(PDF, 'application/pdf'),

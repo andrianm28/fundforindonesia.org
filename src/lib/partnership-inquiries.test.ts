@@ -3,10 +3,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 /**
  * The Partnership Inquiry seam (ticket 05): a company submits an Inquiry about
  * an existing Program through createPartnershipInquiry, and the partnership
- * team is notified through the existing Mailer. The database is a tiny
- * in-memory stand-in for the `program` and `partnershipInquiry` models; tests
+ * team is notified through the existing Mailer. The database is a stand-in
+ * for `db` (tests/support/inquiry-db-double.ts); tests
  * assert on the Inquiry returned, the rows left behind, and the messages the
- * Mailer was handed -- never on which Prisma methods were called.
+ * Mailer was handed -- never on which statements ran.
  */
 import {
   createPartnershipInquiry,
@@ -19,61 +19,11 @@ import {
 } from './partnership-inquiries';
 import { readInquiryContactEmail, readInquiryContactPhone } from './contact-fields';
 import { MockMailer } from './mail/mock-mailer';
+import { makeInquiryCreateDb, type ProgramRow } from '../../tests/support/inquiry-db-double';
 import { MailerNotConfiguredError } from './mail';
 
-type ProgramRow = { id: string; title: string; slug: string; sector: string };
-
-/**
- * What an Inquiry row holds now that the contact is a ciphertext (ADR 0012):
- * the name and the company are plaintext, the contact details are not.
- */
-type InquiryRow = {
-  id: string;
-  programId: string;
-  companyName: string;
-  contactName: string;
-  contactEmailHmac: string;
-  contactEmailHmacKeyId: string;
-  contactEmailCiphertext: string;
-  contactEmailKeyId: string;
-  contactPhoneCiphertext: string | null;
-  contactPhoneKeyId: string | null;
-  needs: string;
-  status: string;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
-function makeDb(programs: ProgramRow[] = [{ id: 'program-1', title: 'Klinik Keliling Pesisir', slug: 'klinik-keliling-pesisir', sector: 'HEALTH' }]) {
-  const inquiries: InquiryRow[] = [];
-  const db = {
-    programs: [...programs],
-    inquiries,
-    program: {
-      findUnique: async ({ where }: { where: Record<string, unknown> }) => {
-        const row = programs.find((p) => p.id === where.id);
-        return row ? { ...row } : null;
-      },
-    },
-    partnershipInquiry: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        // Stands in for the real columns: a write arrives already sealed, so the
-        // double holds the sealed columns and NOT NULL defaults rather than a
-        // plaintext contact the schema no longer has.
-        const row = {
-          id: `inquiry-${inquiries.length + 1}`,
-          contactPhoneCiphertext: null,
-          contactPhoneKeyId: null,
-          ...data,
-          createdAt: new Date('2026-09-27T00:00:00Z'),
-          updatedAt: new Date('2026-09-27T00:00:00Z'),
-        } as unknown as InquiryRow;
-        inquiries.push(row);
-        return { ...row };
-      },
-    },
-  };
-  return { db, inquiries };
+function makeDb(programs?: ProgramRow[]) {
+  return makeInquiryCreateDb(programs);
 }
 
 const VALID: PartnershipInquiryCreateInput = {

@@ -1,13 +1,15 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
 import {
   inquiryChangeRow,
   inquiryRow,
-  makeInquiryDb,
+  
   programOfInquiry,
   userRow,
-} from '../../../../../tests/support/in-memory-inquiry-db';
+} from '../../../../../tests/support/inquiry-rows';
+import { setUpInquiryDb, TEST_DATABASE_URL } from '../../../../../tests/support/inquiry-world';
 
 /**
  * GET /api/admin/partnership-inquiries (ticket 06): the queue the partnership
@@ -18,10 +20,15 @@ import {
  */
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
+}));
+const world = setUpInquiryDb("admin_list", holder);
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { GET } from "./route";
 
 const mockGetServerSession = getServerSession as unknown as Mock;
@@ -30,21 +37,14 @@ function get() {
   return GET(new NextRequest("http://localhost:3000/api/admin/partnership-inquiries"), {});
 }
 
-function loadDb(seed: Parameters<typeof makeInquiryDb>[0]) {
-  const db = makeInquiryDb(seed);
-  const target = prisma as unknown as Record<string, unknown>;
-  target.partnershipInquiry = db.prisma.partnershipInquiry;
-  target.partnershipInquiryStatusChange = db.prisma.partnershipInquiryStatusChange;
-  target.userAssignment = db.prisma.userAssignment;
-  target.document = db.prisma.document;
-  target.$transaction = db.prisma.$transaction;
-  return db;
+async function loadDb(seed: Parameters<typeof world.reset>[0]) {
+  await world.reset(seed);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   mockGetServerSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
-  loadDb({
+  await loadDb({
     inquiries: [
       inquiryRow({ id: "inquiry-1", createdAt: new Date("2026-09-20T00:00:00Z") }),
       inquiryRow({
@@ -67,7 +67,7 @@ beforeEach(() => {
   });
 });
 
-describe("GET /api/admin/partnership-inquiries", () => {
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/admin/partnership-inquiries", () => {
   it("lists every Inquiry with its Program, company and current status", async () => {
     const res = await get();
 
@@ -99,7 +99,7 @@ describe("GET /api/admin/partnership-inquiries", () => {
   });
 
   it("answers an empty queue as an empty list", async () => {
-    loadDb({});
+    await loadDb({});
 
     const res = await get();
 
@@ -108,7 +108,7 @@ describe("GET /api/admin/partnership-inquiries", () => {
   });
 
   it("also lists the Admin users who may be named PIC, and no one else", async () => {
-    loadDb({ users: [userRow(), userRow({ id: "fundraiser-1", name: "Siti Penggalang" })], adminIds: ["admin-1"] });
+    await loadDb({ users: [userRow(), userRow({ id: "fundraiser-1", name: "Siti Penggalang" })], adminIds: ["admin-1"] });
 
     const { pics } = (await (await get()).json()) as { pics: { id: string }[] };
 
