@@ -48,6 +48,17 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign detail reads', () => {
     });
   });
 
+  it('reads the headline of the Campaign the slug names, and nothing else of it', async () => {
+    expect(await campaignHeadline(holder.db, 'sumur')).toEqual({
+      title: 'Sumur Desa',
+      description: 'deskripsi',
+      coverImage: '/cover.jpg',
+      kind: 'DONATION',
+      lifecycleStatus: 'ACTIVE',
+      deadline: at('2027-03-01T10:30:00.123Z'),
+    });
+  });
+
   it('answers null for an unknown slug, and a null entity for a Campaign that names none', async () => {
     expect(await campaignDetail(holder.db, 'tidak-ada')).toBeNull();
     expect(await campaignHeadline(holder.db, 'tidak-ada')).toBeNull();

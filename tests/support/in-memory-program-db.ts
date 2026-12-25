@@ -2,15 +2,11 @@ import type { Sector } from '@/generated/prisma/client';
 import { ledgerGroupBy, valueOf } from './ledger-group-by';
 
 /**
- * In-memory stand-in for the slice of PrismaClient that the public Program
- * readers touch, in the style of the Campaign one: the real route and page
- * modules run against it, and the tests assert on which Programs come back
- * rather than on how the query was built.
- *
- * A Program has no lifecycle, so there is nothing to decide about visibility
- * here: the only `where` the portfolio asks for is the Sector it was given,
- * and equality that means something different in the database than in memory
- * (a number written as a string) matches nothing rather than everything.
+ * In-memory stand-in for what the Program pages and routes read: the public
+ * catalog through Drizzle (`db`), and the ledger and the Admin edit through
+ * Prisma (`prisma`) until those move too. The real route and page modules run
+ * against it, and the tests assert on which Programs come back rather than on
+ * how the query was built.
  *
  * Lives outside src/ so the static guards that scan src/ never mistake it for
  * application code.
@@ -63,22 +59,9 @@ export function programRow(overrides: Partial<ProgramRow> = {}): ProgramRow {
 
 type Where = Record<string, unknown>;
 
-/**
- * Evaluates the slice of a Prisma `where` the Program readers use: plain
- * equality (null included) with AND / OR / NOT.
- */
+/** Plain equality, the only `where` the Prisma side is asked for. */
 function matches(row: Record<string, unknown>, where: Where): boolean {
-  return Object.entries(where).every(([key, value]) => {
-    if (value === undefined) return true;
-    if (key === 'AND') return asList(value).every((w) => matches(row, w));
-    if (key === 'OR') return asList(value).some((w) => matches(row, w));
-    if (key === 'NOT') return !asList(value).some((w) => matches(row, w));
-    return row[key] === value;
-  });
-}
-
-function asList(value: unknown): Where[] {
-  return (Array.isArray(value) ? value : [value]) as Where[];
+  return Object.entries(where).every(([key, value]) => value === undefined || row[key] === value);
 }
 
 /** Applies a Prisma `select` to a Program row. */
@@ -149,9 +132,9 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
   };
 
   // The public readers' side (src/lib/programs.ts reads through `db.query`).
-  // Their `where` and `orderBy` callbacks run against the row itself, with
-  // operators that answer in memory; Postgres proves the same reads in
-  // src/lib/programs.public.test.ts.
+  // Their `where` callback runs against the row itself, with an `eq` that
+  // answers in memory. The list always comes back by title: the order asked for
+  // is proven on Postgres, in src/lib/programs.public.test.ts.
   type Callback = (row: ProgramRow, operators: { eq: (a: unknown, b: unknown) => boolean }) => boolean;
   const equal = { eq: (a: unknown, b: unknown) => a === b };
   const db = {

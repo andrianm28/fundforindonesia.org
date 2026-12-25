@@ -1,6 +1,6 @@
-import { and, count, eq, notExists } from "drizzle-orm";
+import { and, count, desc, eq, notExists } from "drizzle-orm";
 import type { DrizzleReader } from "./reader";
-import { campaign, donation, payment, type kind } from "./schema";
+import { campaign, campaignStatusChange, donation, payment, verificationRequest, type kind } from "./schema";
 
 type Kind = (typeof kind.enumValues)[number];
 
@@ -90,8 +90,8 @@ export async function campaignDetail(db: DrizzleReader, slug: string) {
 /** The reason on the Campaign's latest SUSPENDED status change, or null when there is none. */
 export async function latestSuspensionReason(db: DrizzleReader, campaignId: string): Promise<string | null> {
   const latest = await db.query.campaignStatusChange.findFirst({
-    where: (change, { and, eq }) => and(eq(change.campaignId, campaignId), eq(change.action, "SUSPENDED")),
-    orderBy: (change, { desc }) => desc(change.createdAt),
+    where: and(eq(campaignStatusChange.campaignId, campaignId), eq(campaignStatusChange.action, "SUSPENDED")),
+    orderBy: desc(campaignStatusChange.createdAt),
     columns: { reason: true },
   });
   return latest?.reason ?? null;
@@ -100,7 +100,7 @@ export async function latestSuspensionReason(db: DrizzleReader, campaignId: stri
 /** The id of the Campaign's PENDING Verification Request, or null when it has none. */
 export async function pendingVerificationRequestId(db: DrizzleReader, campaignId: string): Promise<string | null> {
   const pending = await db.query.verificationRequest.findFirst({
-    where: (request, { and, eq }) => and(eq(request.campaignId, campaignId), eq(request.outcome, "PENDING")),
+    where: and(eq(verificationRequest.campaignId, campaignId), eq(verificationRequest.outcome, "PENDING")),
     columns: { id: true },
   });
   return pending?.id ?? null;
