@@ -216,9 +216,53 @@ import { join } from "node:path";
  * everyone while the module is off, then `withHiddenAssignmentCheck` on ADMIN.
  * That one file names the assignment, so it joins the list as a non-route; the
  * routes and the page /admin/zakat (behind the Admin layout) name none.
+ *
+ * NOTE (review 25 December 2026): every page under /admin and /moderasi asks
+ * for its own assignment through requireAssignmentPage
+ * (src/lib/require-assignment-page.ts), because Next.js runs a page even when
+ * its layout refuses. The pages the notes above call "behind the layout" are in
+ * this list for that reason; operator-pages-check-assignment.test.ts is what
+ * runs each of them without the assignment.
  */
 
 const ASSIGNMENT_GUARDED_ROUTES = [
+  // The operator pages, each asking for its own assignment (see the last NOTE).
+  "src/app/admin/abuse-thresholds/page.tsx",
+  "src/app/admin/campaign-transfers/page.tsx",
+  "src/app/admin/campaigns/lifecycle/[slug]/page.tsx",
+  "src/app/admin/campaigns/lifecycle/page.tsx",
+  "src/app/admin/campaigns/page.tsx",
+  "src/app/admin/collecting-entities/page.tsx",
+  "src/app/admin/doa/page.tsx",
+  "src/app/admin/dormant-balances/page.tsx",
+  "src/app/admin/escrow-hold/page.tsx",
+  "src/app/admin/finance/page.tsx",
+  "src/app/admin/kategori/page.tsx",
+  "src/app/admin/kurasi/page.tsx",
+  "src/app/admin/manual-contributions/[id]/page.tsx",
+  "src/app/admin/manual-contributions/new/page.tsx",
+  "src/app/admin/manual-contributions/page.tsx",
+  "src/app/admin/operasional/page.tsx",
+  "src/app/admin/payment-providers/page.tsx",
+  "src/app/admin/payouts/[id]/page.tsx",
+  "src/app/admin/payouts/page.tsx",
+  "src/app/admin/platform-fee/page.tsx",
+  "src/app/admin/programs/[id]/page.tsx",
+  "src/app/admin/programs/baru/page.tsx",
+  "src/app/admin/programs/page.tsx",
+  "src/app/admin/reconciliation/page.tsx",
+  "src/app/admin/refunds/[id]/page.tsx",
+  "src/app/admin/refunds/new/page.tsx",
+  "src/app/admin/refunds/page.tsx",
+  "src/app/admin/site-settings/page.tsx",
+  "src/app/admin/volunteer-trips/page.tsx",
+  "src/app/admin/zakat/page.tsx",
+  "src/app/moderasi/campaigns/[id]/page.tsx",
+  "src/app/moderasi/campaigns/page.tsx",
+  "src/app/moderasi/collecting-entities/page.tsx",
+  "src/app/moderasi/doa/page.tsx",
+  "src/app/moderasi/partner-organisations/page.tsx",
+  "src/app/moderasi/reports/page.tsx",
   "src/app/admin/layout.tsx",
   "src/app/admin/page.tsx",
   "src/app/admin/scrutiny/page.tsx",
