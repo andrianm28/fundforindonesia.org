@@ -123,7 +123,7 @@ describe('the catalogue guards that read the database are awaited', () => {
  * Campaign): the Campaign lists and Prayer Wall a visitor reads, the subject
  * guard that decides, and an Admin screen that asks for every Campaign. Money,
  * Impact, abuse, dormant balances, reminders, the sitemap, Donation and Payout
- * refusal read `isDemo` or `NOT_A_DEMO_CAMPAIGN` and never the decision, so no
+ * refusal read `isDemo` or `notADemoCampaign` and never the decision, so no
  * value of the switch, `auto` included, can change them (rilis-1 91).
  *
  * The allowlist is a literal: a new reader of the decision is a reviewer's

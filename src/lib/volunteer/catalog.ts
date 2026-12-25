@@ -1,4 +1,6 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { and, inArray } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { registration } from '@/db/schema';
 
 /**
  * The public Volunteer Trip reads behind /volunteer-trip and
@@ -49,26 +51,22 @@ export type TripDetail = {
 const byStartDate = <T extends { startDate: Date }>(a: T, b: T) => a.startDate.getTime() - b.startDate.getTime();
 
 /** ACTIVE Trips with at least one OPEN Batch still before its deadline, soonest Batch first. */
-export async function listCatalogTrips(prisma: PrismaClient, now: Date): Promise<CatalogTripCard[]> {
-  const trips = await prisma.volunteerTrip.findMany({
-    where: { status: 'ACTIVE' },
-    select: {
-      slug: true,
-      title: true,
-      destination: true,
-      coverImage: true,
-      tripFeeAmount: true,
-      batches: {
-        where: { status: 'OPEN' },
-        orderBy: { startDate: 'asc' },
-        select: { startDate: true, registrationDeadline: true },
+export async function listCatalogTrips(db: DrizzleReader, now: Date): Promise<CatalogTripCard[]> {
+  const trips = await db.query.volunteerTrip.findMany({
+    where: (trip, { eq }) => eq(trip.status, 'ACTIVE'),
+    columns: { slug: true, title: true, destination: true, coverImage: true, tripFeeAmount: true },
+    with: {
+      volunteerBatches: {
+        where: (batch, { eq }) => eq(batch.status, 'OPEN'),
+        orderBy: (batch, { asc }) => asc(batch.startDate),
+        columns: { startDate: true, registrationDeadline: true },
       },
     },
   });
 
   const cards: CatalogTripCard[] = [];
   for (const trip of trips) {
-    const takingRegistrations = trip.batches.filter((b) => b.registrationDeadline > now).sort(byStartDate);
+    const takingRegistrations = trip.volunteerBatches.filter((b) => b.registrationDeadline > now).sort(byStartDate);
     if (takingRegistrations.length === 0) continue;
     cards.push({
       slug: trip.slug,
@@ -83,10 +81,10 @@ export async function listCatalogTrips(prisma: PrismaClient, now: Date): Promise
 }
 
 /** An ACTIVE Trip with its OPEN Batches and their seats left; null for any other Trip or slug. */
-export async function getTripDetail(prisma: PrismaClient, slug: string, now: Date): Promise<TripDetail | null> {
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { slug },
-    select: {
+export async function getTripDetail(db: DrizzleReader, slug: string, now: Date): Promise<TripDetail | null> {
+  const trip = await db.query.volunteerTrip.findFirst({
+    where: (row, { eq }) => eq(row.slug, slug),
+    columns: {
       slug: true,
       status: true,
       title: true,
@@ -96,23 +94,29 @@ export async function getTripDetail(prisma: PrismaClient, slug: string, now: Dat
       destination: true,
       itinerary: true,
       tripFeeAmount: true,
-      batches: {
-        where: { status: 'OPEN' },
-        orderBy: { startDate: 'asc' },
-        select: { id: true, startDate: true, endDate: true, registrationDeadline: true, maxQuota: true },
+    },
+    with: {
+      volunteerBatches: {
+        where: (batch, { eq }) => eq(batch.status, 'OPEN'),
+        orderBy: (batch, { asc }) => asc(batch.startDate),
+        columns: { id: true, startDate: true, endDate: true, registrationDeadline: true, maxQuota: true },
       },
     },
   });
   if (!trip || trip.status !== 'ACTIVE') return null;
 
-  const batchIds = trip.batches.map((b) => b.id);
+  const batchIds = trip.volunteerBatches.map((b) => b.id);
   const live =
     batchIds.length === 0
       ? []
-      : await prisma.registration.findMany({
-          where: { batchId: { in: batchIds }, status: { in: ['HOLD', 'CONFIRMED'] } },
-          select: { batchId: true, status: true, holdExpiresAt: true },
-        });
+      : await db
+          .select({
+            batchId: registration.batchId,
+            status: registration.status,
+            holdExpiresAt: registration.holdExpiresAt,
+          })
+          .from(registration)
+          .where(and(inArray(registration.batchId, batchIds), inArray(registration.status, ['HOLD', 'CONFIRMED'])));
 
   const occupied = new Map<string, number>();
   for (const r of live) {
@@ -120,7 +124,7 @@ export async function getTripDetail(prisma: PrismaClient, slug: string, now: Dat
     occupied.set(r.batchId, (occupied.get(r.batchId) ?? 0) + 1);
   }
 
-  const batches = [...trip.batches].sort(byStartDate).map((b): TripDetailBatch => {
+  const batches = [...trip.volunteerBatches].sort(byStartDate).map((b): TripDetailBatch => {
     const seatsLeft = Math.max(0, b.maxQuota - (occupied.get(b.id) ?? 0));
     const availability: BatchAvailability =
       b.registrationDeadline <= now ? 'CLOSED' : seatsLeft === 0 ? 'FULL' : 'OPEN';

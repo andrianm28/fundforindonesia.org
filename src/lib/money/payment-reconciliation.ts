@@ -1,3 +1,5 @@
+import { and, inArray, isNull, lt, or, type SQL } from 'drizzle-orm';
+import { webhookEvent } from '@/db/schema';
 import type { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
@@ -79,6 +81,25 @@ export function webhookEventNeedsReviewWhere(now: Date) {
       { processedAt: null, receivedAt: { lt: new Date(now.getTime() - UNFINISHED_EVENT_GRACE_MS) } },
     ],
   } satisfies Prisma.WebhookEventWhereInput;
+}
+
+/**
+ * The Drizzle twin of webhookEventNeedsReviewWhere, for the Admin alert
+ * (src/lib/failed-notifications.ts). The Prisma one goes with
+ * drizzle-migration 07, which moves this module; until then the two must
+ * select the same rows.
+ */
+export function webhookEventNeedsReviewCondition(now: Date): SQL {
+  return and(
+    isNull(webhookEvent.resolvedAt),
+    or(
+      inArray(webhookEvent.outcome, [...WEBHOOK_OUTCOMES_NEEDING_REVIEW]),
+      and(
+        isNull(webhookEvent.processedAt),
+        lt(webhookEvent.receivedAt, new Date(now.getTime() - UNFINISHED_EVENT_GRACE_MS)),
+      ),
+    ),
+  )!;
 }
 
 const MAX_SANITIZED_ERROR_LENGTH = 200;

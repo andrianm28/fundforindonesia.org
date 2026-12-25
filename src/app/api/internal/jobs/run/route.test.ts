@@ -14,11 +14,23 @@ import { NextRequest } from 'next/server';
 // "releases nothing on a second call" and "sends one reminder, not two" are
 // then assertions about state that actually moved, not about which functions
 // happened to be called.
+// The reminder sweeps read and claim through Drizzle (drizzle-migration 04);
+// everything else behind `db` stays the build-time stand-in, which finds nothing.
+vi.mock('@/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/db')>();
+  return {
+    ...actual,
+    db: {
+      select: (...args: unknown[]) => (actual.db.select as (...a: unknown[]) => unknown)(...args),
+      query: { campaign: { findMany: vi.fn() }, kindAuthorisation: { findMany: vi.fn() } },
+      transaction: vi.fn(),
+    },
+  };
+});
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     payment: { findMany: vi.fn() },
-    campaign: { findMany: vi.fn() },
-    kindAuthorisation: { findMany: vi.fn() },
     company: { findMany: vi.fn().mockResolvedValue([]) },
     partnershipInquiry: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: vi.fn(),
@@ -46,6 +58,10 @@ vi.mock('@/lib/recurring-donations/billing', () => ({
   runRecurringDonationBilling: vi.fn().mockResolvedValue({ consideredCount: 0, issuedCount: 0, skippedCount: 0, failedCount: 0 }),
 }));
 
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { db as drizzleDb } from '@/db';
+import * as schema from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { prisma } from '@/lib/prisma';
 import { sendReportingFailure } from '@/lib/mail';
@@ -53,8 +69,9 @@ import { recordJobsRun } from '@/lib/jobs-heartbeat';
 import { POST } from './route';
 
 const mockPaymentFindMany = prisma.payment.findMany as unknown as Mock;
-const mockCampaignFindMany = prisma.campaign.findMany as unknown as Mock;
-const mockKindAuthFindMany = prisma.kindAuthorisation.findMany as unknown as Mock;
+const mockCampaignFindMany = drizzleDb.query.campaign.findMany as unknown as Mock;
+const mockKindAuthFindMany = drizzleDb.query.kindAuthorisation.findMany as unknown as Mock;
+const mockDrizzleTransaction = drizzleDb.transaction as unknown as Mock;
 const mockTransaction = prisma.$transaction as unknown as Mock;
 const mockSendReportingFailure = sendReportingFailure as unknown as Mock;
 
@@ -105,7 +122,7 @@ function makeDb() {
     lifecycleStatus: 'ACTIVE',
     creatorId: 'fundraiser-1',
     deadlineReminderSentAt: null as Date | null,
-    creator: { name: 'Budi', ...sealUserEmail(FUNDRAISER_EMAIL) },
+    user: { name: 'Budi', ...sealUserEmail(FUNDRAISER_EMAIL) },
   };
   const authorisation = {
     id: 'authorisation-1',
@@ -116,7 +133,7 @@ function makeDb() {
     partnerOrganisation: {
       name: 'Yayasan Merdeka',
       fundraiserId: 'fundraiser-1',
-      fundraiser: { name: 'Budi', ...sealUserEmail(FUNDRAISER_EMAIL) },
+      user_fundraiserId: { name: 'Budi', ...sealUserEmail(FUNDRAISER_EMAIL) },
     },
   };
 
@@ -134,15 +151,6 @@ function makeDb() {
         kind: 'DONATION',
         collectingEntityId: null,
       })),
-      updateMany: vi.fn(
-        async ({ where, data }: { where: { id: string; deadlineReminderSentAt: null }; data: Record<string, unknown> }) => {
-          if (campaign.id !== where.id || campaign.deadlineReminderSentAt !== where.deadlineReminderSentAt) {
-            return { count: 0 };
-          }
-          Object.assign(campaign, data);
-          return { count: 1 };
-        },
-      ),
     },
     payment: {
       updateMany: vi.fn(
@@ -152,23 +160,6 @@ function makeDb() {
           return { count: 1 };
         },
       ),
-    },
-    kindAuthorisation: {
-      updateMany: vi.fn(
-        async ({ where, data }: { where: { id: string; expiryWarningSentAt: null }; data: Record<string, unknown> }) => {
-          if (authorisation.id !== where.id || authorisation.expiryWarningSentAt !== where.expiryWarningSentAt) {
-            return { count: 0 };
-          }
-          Object.assign(authorisation, data);
-          return { count: 1 };
-        },
-      ),
-    },
-    notification: {
-      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-        notifications.push(data);
-        return data;
-      }),
     },
     // No Refund against this Payment: nothing is in flight and nothing has
     // already taken a share, so the sweep releases the full net.
@@ -191,27 +182,37 @@ function makeDb() {
     },
   );
 
-  mockCampaignFindMany.mockImplementation(
-    async ({ where }: { where: { lifecycleStatus: string; deadline: { gt: Date; lte: Date }; deadlineReminderSentAt: null } }) => {
-      const matches =
-        campaign.lifecycleStatus === where.lifecycleStatus &&
-        campaign.deadlineReminderSentAt === where.deadlineReminderSentAt &&
-        campaign.deadline.getTime() > where.deadline.gt.getTime() &&
-        campaign.deadline.getTime() <= where.deadline.lte.getTime();
-      return matches ? [{ ...campaign }] : [];
-    },
-  );
+  // The query's window is proven in src/lib/reminders.test.ts
+  // against a real Postgres; here a row is simply claimed or not.
+  mockCampaignFindMany.mockImplementation(async () => (campaign.deadlineReminderSentAt ? [] : [{ ...campaign }]));
+  mockKindAuthFindMany.mockImplementation(async () => (authorisation.expiryWarningSentAt ? [] : [{ ...authorisation }]));
 
-  mockKindAuthFindMany.mockImplementation(
-    async ({ where }: { where: { validFrom: { lte: Date }; validTo: { gt: Date; lte: Date }; expiryWarningSentAt: null } }) => {
-      const matches =
-        authorisation.expiryWarningSentAt === where.expiryWarningSentAt &&
-        authorisation.validFrom.getTime() <= where.validFrom.lte.getTime() &&
-        authorisation.validTo.getTime() > where.validTo.gt.getTime() &&
-        authorisation.validTo.getTime() <= where.validTo.lte.getTime();
-      return matches ? [{ ...authorisation }] : [];
-    },
-  );
+  // A claim: the row is taken only if the statement's own `IS NULL` predicate
+  // does not rule it out, so a claim that lost it would send twice here too.
+  const claim = <T extends object>(row: T, stamp: keyof T & string, data: object, where: SQL) => {
+    const taken = new PgDialect().sqlToQuery(where).sql.includes(`"${stamp}" is null`) && row[stamp] !== null;
+    if (taken) return [];
+    Object.assign(row, data);
+    return [{ id: 'claimed' }];
+  };
+  const drizzleTx = {
+    update: (table: unknown) => ({
+      set: (data: object) => ({
+        where: (where: SQL) => ({
+          returning: async () =>
+            table === schema.campaign
+              ? claim(campaign, 'deadlineReminderSentAt', data, where)
+              : claim(authorisation, 'expiryWarningSentAt', data, where),
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: async (data: Record<string, unknown>) => {
+        notifications.push(data);
+      },
+    }),
+  };
+  mockDrizzleTransaction.mockImplementation(async (cb: (client: unknown) => unknown) => cb(drizzleTx));
 
   mockTransaction.mockImplementation(async (cb: (client: unknown) => unknown) => cb(tx));
 

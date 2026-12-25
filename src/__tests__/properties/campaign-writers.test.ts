@@ -12,6 +12,10 @@ import { join } from "node:path";
  * visibly, in the diff.
  */
 const WRITE = /(prisma|tx)\.campaign\.(create|update|upsert|createMany|updateMany)\b/;
+/** The same writes in Drizzle (drizzle-migration 04): `.insert(campaign)`, `.update(campaignTable)`. */
+const DRIZZLE_WRITE = /\.(insert|update)\(\s*(schema\.)?(campaign|campaignTable)\s*\)/;
+/** A Campaign table imported under any other name would slip past DRIZZLE_WRITE. */
+const OTHER_ALIAS = /\bcampaign as (?!campaignTable\b)\w+[^;]*from ["']@\/db\/schema["']/;
 
 const CAMPAIGN_WRITERS = [
   "src/app/api/campaigns/route.ts",
@@ -22,7 +26,7 @@ const CAMPAIGN_WRITERS = [
   "src/app/api/webhooks/[provider]/handle-webhook.ts",
   "src/lib/campaign-lifecycle.ts",
   // The scheduled job (ticket 20): claims a Campaign for its one-time
-  // deadline reminder via a predicated updateMany on deadlineReminderSentAt
+  // deadline reminder via a predicated UPDATE on deadlineReminderSentAt
   // alone -- it never touches status or lifecycleStatus.
   "src/lib/reminders.ts",
   // Manual Contribution (prd-compliance 34): moves collectedAmount and
@@ -50,9 +54,22 @@ describe("Campaign writers", () => {
     const writers = walk("src")
       .filter((file) => !file.startsWith("src/generated/"))
       .filter((file) => !file.endsWith(".test.ts") && !file.endsWith(".test.tsx"))
-      .filter((file) => WRITE.test(readFileSync(file, "utf8")));
+      .filter((file) => {
+        const source = readFileSync(file, "utf8");
+        return WRITE.test(source) || DRIZZLE_WRITE.test(source);
+      });
 
     expect(writers.sort()).toEqual([...CAMPAIGN_WRITERS].sort());
+  });
+
+  // Guards the guard: the spellings it recognises, so a writer moving to
+  // Drizzle cannot drop out of the list above unnoticed.
+  it("sees Drizzle writes, ignores reads, and no file renames the table", () => {
+    expect(DRIZZLE_WRITE.test("await tx.update(campaignTable).set({ title })")).toBe(true);
+    expect(DRIZZLE_WRITE.test("db.insert(schema.campaign).values(row)")).toBe(true);
+    expect(DRIZZLE_WRITE.test("db.select().from(campaignTable)")).toBe(false);
+    expect(DRIZZLE_WRITE.test("tx.update(campaignUpdate).set({})")).toBe(false);
+    expect(walk("src").filter((file) => OTHER_ALIAS.test(readFileSync(file, "utf8")))).toEqual([]);
   });
 
   // Reaching the target does not close a Campaign (ADR 0004), and a late

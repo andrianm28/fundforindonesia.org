@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getFundraiserTripDetail } from '@/lib/volunteer/fundraiser';
 import { toWibDate } from '@/lib/volunteer/batch-dates';
 import { BATCH_STATUS_LABELS, TRIP_STATUS_LABELS } from '@/lib/volunteer/status-labels';
@@ -32,7 +32,7 @@ export default async function FundraiserTripPage({ params }: PageProps) {
   if (!session?.user) redirect('/login');
 
   const { slug } = await params;
-  const trip = await getFundraiserTripDetail(prisma, session.user.id, slug, new Date());
+  const trip = await getFundraiserTripDetail(db, session.user.id, slug, new Date());
   if (!trip) notFound();
 
   return (

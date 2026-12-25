@@ -1,5 +1,9 @@
-import type { Prisma, PrismaClient, RegistrationStatus } from '@/generated/prisma/client';
+import { and, eq, type AnyColumn, type SQL } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { registration } from '@/db/schema';
+import type { RegistrationStatus } from '@/generated/prisma/client';
 import { tripFeeRefundAmount } from './refunds';
+import { liveRegistrationCondition } from './trip';
 import { safePaymentLink } from '@/lib/payments/payment-link';
 
 /**
@@ -30,44 +34,49 @@ export type RegistrationView = {
   certificateCode: string | null;
 };
 
-const REGISTRATION_SELECT = {
-  id: true,
-  volunteerId: true,
-  status: true,
-  holdExpiresAt: true,
-  attended: true,
-  certificate: { select: { code: true } },
-  batch: {
-    select: {
-      status: true,
-      startDate: true,
-      endDate: true,
-      trip: { select: { slug: true, title: true, destination: true, tripFeeAmount: true } },
-    },
+const REGISTRATION_COLUMNS = { id: true, volunteerId: true, status: true, holdExpiresAt: true, attended: true } as const;
+
+const REGISTRATION_WITH = {
+  volunteerCertificates: { columns: { code: true } },
+  volunteerBatch: {
+    columns: { status: true, startDate: true, endDate: true },
+    with: { volunteerTrip: { columns: { slug: true, title: true, destination: true, tripFeeAmount: true } } },
   },
-  payment: {
-    select: {
-      amount: true,
-      status: true,
-      expiresAt: true,
-      redirectUrl: true,
-      vaNumber: true,
-      refunds: { select: { id: true, amount: true, status: true }, orderBy: { createdAt: 'asc' as const } },
+  // At most one: Payment.registrationId is unique.
+  payments: {
+    columns: { amount: true, status: true, expiresAt: true, redirectUrl: true, vaNumber: true },
+    with: {
+      refunds: {
+        columns: { id: true, amount: true, status: true },
+        orderBy: (refund: { createdAt: AnyColumn }, { asc }: { asc: (column: AnyColumn) => SQL }) =>
+          asc(refund.createdAt),
+      },
     },
   },
 } as const;
 
-type RegistrationRowForView = Prisma.RegistrationGetPayload<{ select: typeof REGISTRATION_SELECT }>;
+function findRegistrations(db: DrizzleReader, where: SQL) {
+  return db.query.registration.findMany({
+    where,
+    orderBy: (row, { desc }) => desc(row.createdAt),
+    columns: REGISTRATION_COLUMNS,
+    with: REGISTRATION_WITH,
+  });
+}
+
+type RegistrationRowForView = Awaited<ReturnType<typeof findRegistrations>>[number];
 
 function toView(r: RegistrationRowForView, now: Date): RegistrationView {
   const status: RegistrationStatus = r.status === 'HOLD' && r.holdExpiresAt <= now ? 'EXPIRED' : r.status;
-  const paidAmount = r.payment && r.payment.status === 'PAID' ? r.payment.amount : null;
+  const payment = r.payments[0] ?? null;
+  const batch = r.volunteerBatch;
+  const trip = batch.volunteerTrip;
+  const paidAmount = payment && payment.status === 'PAID' ? payment.amount : null;
   const cancelRefundAmount =
     r.status === 'CONFIRMED' && paidAmount !== null
-      ? tripFeeRefundAmount({ departureDate: r.batch.startDate, now, paidAmount })
+      ? tripFeeRefundAmount({ departureDate: batch.startDate, now, paidAmount })
       : 0;
 
-  const payment = r.payment;
   const resumable =
     status === 'HOLD' &&
     payment !== null &&
@@ -80,23 +89,23 @@ function toView(r: RegistrationRowForView, now: Date): RegistrationView {
     id: r.id,
     status,
     holdExpiresAt: r.holdExpiresAt,
-    trip: { slug: r.batch.trip.slug, title: r.batch.trip.title, destination: r.batch.trip.destination },
-    batch: { startDate: r.batch.startDate, endDate: r.batch.endDate },
-    tripFee: r.batch.trip.tripFeeAmount,
+    trip: { slug: trip.slug, title: trip.title, destination: trip.destination },
+    batch: { startDate: batch.startDate, endDate: batch.endDate },
+    tripFee: trip.tripFeeAmount,
     paidAmount,
     cancelRefundAmount,
     refunds: payment?.refunds ?? [],
     paymentInstructions: redirectUrl || vaNumber ? { redirectUrl, vaNumber } : null,
-    certificateCode: r.certificate?.code ?? null,
+    certificateCode: r.volunteerCertificates[0]?.code ?? null,
   };
 }
 
 export async function getVolunteerRegistration(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   params: { registrationId: string; userId: string; now: Date },
 ): Promise<RegistrationView | null> {
   const { registrationId, userId, now } = params;
-  const r = await prisma.registration.findUnique({ where: { id: registrationId }, select: REGISTRATION_SELECT });
+  const [r] = await findRegistrations(db, eq(registration.id, registrationId));
   // Someone else's Registration is indistinguishable from a missing one.
   if (!r || r.volunteerId !== userId) return null;
   return toView(r, now);
@@ -111,25 +120,21 @@ export type CompletedTrip = { registrationId: string; title: string; destination
  * Registration on a COMPLETED Batch). Scoped by `volunteerId` in the query.
  */
 export async function listVolunteerRegistrations(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   params: { userId: string; now: Date },
 ): Promise<{ registrations: RegistrationView[]; completed: CompletedTrip[] }> {
   const { userId, now } = params;
-  const rows = await prisma.registration.findMany({
-    where: { volunteerId: userId },
-    orderBy: { createdAt: 'desc' },
-    select: REGISTRATION_SELECT,
-  });
+  const rows = await findRegistrations(db, eq(registration.volunteerId, userId));
   return {
     registrations: rows.map((r) => toView(r, now)),
     completed: rows
-      .filter((r) => r.status === 'CONFIRMED' && r.attended && r.batch.status === 'COMPLETED')
+      .filter((r) => r.status === 'CONFIRMED' && r.attended && r.volunteerBatch.status === 'COMPLETED')
       .map((r) => ({
         registrationId: r.id,
-        title: r.batch.trip.title,
-        destination: r.batch.trip.destination,
-        startDate: r.batch.startDate,
-        endDate: r.batch.endDate,
+        title: r.volunteerBatch.volunteerTrip.title,
+        destination: r.volunteerBatch.volunteerTrip.destination,
+        startDate: r.volunteerBatch.startDate,
+        endDate: r.volunteerBatch.endDate,
       })),
   };
 }
@@ -141,17 +146,20 @@ export async function listVolunteerRegistrations(
  * to point at the existing one instead of offering a button that ends there.
  */
 export async function findOwnLiveRegistration(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   params: { batchId: string; userId: string; now: Date },
 ): Promise<{ id: string; status: 'HOLD' | 'CONFIRMED' } | null> {
   const { batchId, userId, now } = params;
-  const found = await prisma.registration.findFirst({
-    where: {
-      batchId,
-      volunteerId: userId,
-      OR: [{ status: 'CONFIRMED' }, { status: 'HOLD', holdExpiresAt: { gt: now } }],
-    },
-    select: { id: true, status: true },
-  });
+  const [found] = await db
+    .select({ id: registration.id, status: registration.status })
+    .from(registration)
+    .where(
+      and(
+        eq(registration.batchId, batchId),
+        eq(registration.volunteerId, userId),
+        liveRegistrationCondition(registration, now),
+      ),
+    )
+    .limit(1);
   return found && (found.status === 'HOLD' || found.status === 'CONFIRMED') ? { id: found.id, status: found.status } : null;
 }

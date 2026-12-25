@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getCertificateByCode } from '@/lib/volunteer/certificate';
 import { formatWibDate } from '@/lib/volunteer/batch-dates';
 
@@ -26,7 +26,7 @@ const PRINT_CSS = '@media print { header, nav, footer { display: none !important
 
 export default async function CertificatePage({ params }: PageProps) {
   const { code } = await params;
-  const certificate = await getCertificateByCode(prisma, code);
+  const certificate = await getCertificateByCode(db, code);
   if (!certificate) notFound();
 
   return (

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { listCatalogTrips } from '@/lib/volunteer/catalog';
 import { LazyImage } from '@/components/ui/LazyImage';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 };
 
 export default async function VolunteerCatalogPage() {
-  const trips = await listCatalogTrips(prisma, new Date());
+  const trips = await listCatalogTrips(db, new Date());
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-6 md:py-10">

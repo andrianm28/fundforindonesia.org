@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { failedNotification } from '@/db/schema';
 import { requireFieldKeys } from '@/lib/contact-fields';
 import type { MailMessage } from './types';
 
@@ -67,18 +68,17 @@ export async function recordFailedNotification(
     const id = randomUUID();
     const sealed = keys.encrypt(payloadAad(id), JSON.stringify(message));
     const recipient = keys.emailLookup(message.to);
-    await prisma.failedNotification.create({
-      data: {
-        id,
-        kind,
-        context: JSON.stringify(context),
-        recipientHmac: recipient.hmac,
-        recipientKeyId: recipient.keyId,
-        payloadCiphertext: sealed.ciphertext,
-        payloadKeyId: sealed.keyId,
-        lastError: error.slice(0, MAX_ERROR_LENGTH),
-        nextAttemptAt: new Date(now.getTime() + backoffAfterFailure(1)),
-      },
+    await db.insert(failedNotification).values({
+      id,
+      kind,
+      context: JSON.stringify(context),
+      recipientHmac: recipient.hmac,
+      recipientKeyId: recipient.keyId,
+      payloadCiphertext: sealed.ciphertext,
+      payloadKeyId: sealed.keyId,
+      lastError: error.slice(0, MAX_ERROR_LENGTH),
+      nextAttemptAt: new Date(now.getTime() + backoffAfterFailure(1)),
+      createdAt: new Date(),
     });
   } catch (cause) {
     const reason = cause instanceof Error ? cause.name : typeof cause;

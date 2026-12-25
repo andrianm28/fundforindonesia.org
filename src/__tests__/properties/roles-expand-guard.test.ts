@@ -198,7 +198,7 @@ import { join } from "node:path";
  * answers 404 to anyone else (as scrutiny does), so it joins the list too.
  * `src/lib/failed-notifications.ts` joins as a non-route: it reads the
  * ADMIN assignment only to learn WHO to email when notifications pile up
- * (prisma.userAssignment), and decides no one's access.
+ * (the userAssignment table), and decides no one's access.
  *
  * NOTE (PKS pemenuhan 10): `GET /api/moderasi/prayers` and
  * `PATCH /api/moderasi/prayers/[id]` (Prayer moderation, Pasal 3.7c) are for a

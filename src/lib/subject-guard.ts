@@ -134,10 +134,7 @@ function effectivelyActiveWhere(now: Date): SQL {
  * A public feed that reaches a Campaign through another record excludes them
  * the same way, through `feedCampaignWhere`.
  */
-const notADemoCampaign = (): SQL => eq(campaignTable.isDemo, false);
-
-/** The same clause for a reader still on Prisma (src/lib/reminders.ts, until its ticket). */
-export const NOT_A_DEMO_CAMPAIGN: Prisma.CampaignWhereInput = { isDemo: false };
+export const notADemoCampaign = (): SQL => eq(campaignTable.isDemo, false);
 
 /** What `SHOW_DEMO_CAMPAIGNS` asks for; see `showDemoCampaigns`. */
 type DemoCampaignSwitch = 'on' | 'auto' | 'off';
@@ -184,7 +181,7 @@ function demoCampaignSwitch(): DemoCampaignSwitch {
  * needs to know is handed the Campaigns it may show, each with its `isDemo`
  * badge. It governs only what a visitor sees listed. Money, Impact, abuse,
  * dormant balances, reminders, the sitemap, Donation and Payout refusal read
- * `NOT_A_DEMO_CAMPAIGN` or `isDemo` directly and never this.
+ * `notADemoCampaign` or `isDemo` directly and never this.
  */
 export async function showDemoCampaigns(db: DrizzleReader, now: Date): Promise<boolean> {
   switch (demoCampaignSwitch()) {

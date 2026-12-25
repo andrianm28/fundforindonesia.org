@@ -11,9 +11,10 @@ import { join } from "node:path";
  *
  * Checked per Campaign write call, not per file: several files both write a
  * Campaign and merely READ isUrgent (for example to answer a GET). Like the
- * Campaign writers guard, it recognises writes through `prisma.` or `tx.` only;
- * a client under another name, or a nested write from another model, is
- * outside what it can see.
+ * Campaign writers guard, it recognises Prisma writes through `prisma.` or
+ * `tx.` and Drizzle's `.insert(campaign)` / `.update(campaignTable)`; a client
+ * under another name, or a nested write from another model, is outside what it
+ * can see.
  *
  * The allowlist is a literal. Adding a file to it is a deliberate decision
  * that a reviewer sees in the diff.
@@ -35,6 +36,9 @@ function walk(dir: string): string[] {
   return out;
 }
 
+/** The same writes in Drizzle (drizzle-migration 04); the call is its whole statement. */
+const DRIZZLE_WRITE = /\.(insert|update)\(\s*(schema\.)?(campaign|campaignTable)\s*\)[^;]*/g;
+
 /** The full argument text of every Campaign write call, parentheses balanced. */
 function campaignWriteCalls(source: string): string[] {
   const calls: string[] = [];
@@ -48,7 +52,7 @@ function campaignWriteCalls(source: string): string[] {
     }
     calls.push(source.slice(open, end + 1));
   }
-  return calls;
+  return [...calls, ...Array.from(source.matchAll(DRIZZLE_WRITE), (match) => match[0])];
 }
 
 const appFiles = () =>
@@ -70,6 +74,9 @@ describe("Campaign.isUrgent has exactly one writer", () => {
   it("the extraction sees the lifecycle module's Urgent writes and other files' Campaign writes", () => {
     const lifecycle = campaignWriteCalls(readFileSync("src/lib/campaign-lifecycle.ts", "utf8"));
     expect(lifecycle.filter((call) => /data:\s*\{\s*isUrgent:/.test(call)).length).toBeGreaterThanOrEqual(2);
+
+    expect(campaignWriteCalls("await tx.update(campaignTable).set({ isUrgent: true }).where(x);")[0]).toContain("isUrgent");
+    expect(campaignWriteCalls(readFileSync("src/lib/reminders.ts", "utf8")).length).toBeGreaterThan(0);
 
     const creation = campaignWriteCalls(readFileSync("src/app/api/campaigns/route.ts", "utf8"));
     expect(creation.length).toBeGreaterThan(0);

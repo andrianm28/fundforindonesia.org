@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { getTripDetail } from '@/lib/volunteer/catalog';
 import { LazyImage } from '@/components/ui/LazyImage';
@@ -27,7 +27,7 @@ interface TripDetailPageProps {
 
 export async function generateMetadata({ params }: TripDetailPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const trip = await getTripDetail(prisma, slug, new Date());
+  const trip = await getTripDetail(db, slug, new Date());
   if (!trip) return { title: 'Volunteer Trip Tidak Ditemukan' };
   return { title: `${trip.title} - Fund for Indonesia`, description: trip.description };
 }
@@ -36,7 +36,7 @@ const AVAILABILITY_LABEL = { FULL: 'Penuh', CLOSED: 'Pendaftaran ditutup' } as c
 
 export default async function TripDetailPage({ params }: TripDetailPageProps) {
   const { slug } = await params;
-  const trip = await getTripDetail(prisma, slug, new Date());
+  const trip = await getTripDetail(db, slug, new Date());
   if (!trip) notFound();
 
   const session = await getServerSession();

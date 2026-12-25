@@ -1,3 +1,5 @@
+import { and, eq, gt, or, type SQL } from 'drizzle-orm';
+import type { registration as registrationTable } from '@/db/schema';
 import { z } from 'zod';
 import {
   RegistrationStatus,
@@ -517,6 +519,18 @@ export const BATCH_DATE_FIELDS = ['startDate', 'endDate', 'registrationDeadline'
  */
 export function liveRegistrationWhere(now: Date) {
   return { OR: [{ status: RegistrationStatus.CONFIRMED }, liveHoldWhere(now)] };
+}
+
+/**
+ * The Drizzle twin of liveRegistrationWhere, for the reads (fundraiser.ts,
+ * registration-view.ts). The Prisma one goes with drizzle-migration 07, which
+ * moves this module; until then the two must select the same rows.
+ */
+export function liveRegistrationCondition(
+  table: Pick<typeof registrationTable, 'status' | 'holdExpiresAt'>,
+  now: Date,
+): SQL {
+  return or(eq(table.status, 'CONFIRMED'), and(eq(table.status, 'HOLD'), gt(table.holdExpiresAt, now)))!;
 }
 
 /** A HOLD whose window has not lapsed: a seat kept but not yet paid for. */

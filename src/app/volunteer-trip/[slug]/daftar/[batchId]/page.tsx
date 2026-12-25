@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { getTripDetail } from '@/lib/volunteer/catalog';
@@ -67,11 +68,11 @@ export default async function RegistrationSummaryPage({ params }: PageProps) {
     redirect(`/login?callbackUrl=${encodeURIComponent(`/volunteer-trip/${slug}/daftar/${batchId}`)}`);
   }
 
-  const trip = await getTripDetail(prisma, slug, new Date());
+  const trip = await getTripDetail(db, slug, new Date());
   const batch = trip?.batches.find((b) => b.id === batchId);
   if (!trip || !batch) notFound();
 
-  const existing = await findOwnLiveRegistration(prisma, {
+  const existing = await findOwnLiveRegistration(db, {
     batchId: batch.id,
     userId: session.user.id as string,
     now: new Date(),

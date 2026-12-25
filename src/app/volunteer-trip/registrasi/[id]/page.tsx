@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { REGISTRATION_STATUS_LABELS, REFUND_STATUS_LABELS } from '@/lib/volunteer/status-labels';
 import { getVolunteerRegistration } from '@/lib/volunteer/registration-view';
@@ -28,7 +28,7 @@ export default async function RegistrationPage({ params }: PageProps) {
   const session = await getServerSession();
   if (!session?.user) redirect(`/login?callbackUrl=${encodeURIComponent(`/volunteer-trip/registrasi/${id}`)}`);
 
-  const view = await getVolunteerRegistration(prisma, {
+  const view = await getVolunteerRegistration(db, {
     registrationId: id,
     userId: session.user.id as string,
     now: new Date(),

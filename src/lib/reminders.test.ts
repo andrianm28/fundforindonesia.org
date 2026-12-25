@@ -1,13 +1,23 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
-// Mock prisma wholesale, matching src/lib/money/escrow.test.ts: the fake tx
-// below runs real claim/notify semantics so assertions check what was
-// actually written, not merely that some function was called.
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findMany: vi.fn() },
-    kindAuthorisation: { findMany: vi.fn() },
-    $transaction: vi.fn(),
+import { eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Database } from '@/db';
+import { insertWithContact } from '@/db/contact-writes';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
+import { blockedStatements } from '../../tests/support/lock-wait';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
+
+/**
+ * Both sweeps against a real Postgres (drizzle-migration 04): which rows they
+ * pick, and the claim that lets two overlapping runs send each reminder once.
+ */
+
+const holder = vi.hoisted(() => ({ db: undefined as unknown }));
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db;
   },
 }));
 
@@ -18,8 +28,6 @@ vi.mock('@/lib/mail', () => ({
   sendReportingFailure: vi.fn().mockResolvedValue(true),
 }));
 
-import { sealUserEmail } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
 import { sendReportingFailure } from '@/lib/mail';
 import {
   sendCampaignDeadlineReminders,
@@ -28,120 +36,117 @@ import {
   KIND_AUTHORISATION_EXPIRY_WARNING_DAYS,
 } from './reminders';
 
-const mockCampaignFindMany = prisma.campaign.findMany as unknown as Mock;
-const mockKindAuthFindMany = prisma.kindAuthorisation.findMany as unknown as Mock;
-const mockTransaction = prisma.$transaction as unknown as Mock;
 const mockSendReportingFailure = sendReportingFailure as unknown as Mock;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date('2026-09-27T00:00:00.000Z');
 
-type CampaignRow = {
+let real: RealDrizzleDb | undefined;
+let db: Database;
+const statements: string[] = [];
+
+beforeAll(async () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[reminders] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+    return;
+  }
+  useFieldKeys();
+  real = await createRealDrizzleDb('reminders');
+  db = drizzle({
+    client: real.pool,
+    schema: { ...schema, ...relations },
+    logger: { logQuery: (query) => statements.push(query) },
+  }) as Database;
+  holder.db = db;
+}, 120_000);
+
+afterAll(async () => {
+  await real?.drop();
+});
+
+async function reset() {
+  vi.clearAllMocks();
+  await db.execute(sql`TRUNCATE "User" CASCADE`);
+  statements.length = 0;
+}
+
+async function seedUser(id: string, name: string, email: string) {
+  await insertWithContact(db, 'user', { id, name, email });
+}
+
+type CampaignSeed = {
   id: string;
   slug: string;
-  title: string;
-  deadline: Date | null;
-  lifecycleStatus: string;
-  isDemo?: boolean;
-  creatorId: string;
+  deadline: Date;
+  isDemo: boolean;
   deadlineReminderSentAt: Date | null;
-  // The Fundraiser's address is a ciphertext (ADR 0012), decrypted where the
-  // reminder is addressed.
-  creator: { emailCiphertext: string; emailKeyId: string; name: string };
 };
 
-/** A Campaign row whose Fundraiser has the given address, sealed as stored. */
-function makeCampaignWithFundraiser(
-  email: string,
-  overrides: Partial<CampaignRow> = {},
-): CampaignRow {
+function makeCampaign(overrides: Partial<CampaignSeed> = {}): CampaignSeed {
   return {
     id: 'campaign-1',
     slug: 'bantu-sekolah',
-    title: 'Bantu Sekolah',
     deadline: new Date(NOW.getTime() + 2 * MS_PER_DAY),
-    lifecycleStatus: 'ACTIVE',
-    creatorId: 'fundraiser-1',
+    isDemo: false,
     deadlineReminderSentAt: null,
-    creator: { name: 'Budi', ...sealUserEmail(email) },
     ...overrides,
   };
 }
 
-function makeCampaign(overrides: Partial<CampaignRow> = {}): CampaignRow {
-  return makeCampaignWithFundraiser('fundraiser@example.test', overrides);
+async function makeCampaignDb(campaigns: CampaignSeed[]) {
+  await seedUser('fundraiser-1', 'Budi', 'fundraiser@example.test');
+  await db.insert(schema.campaign).values(
+    campaigns.map((c) => ({
+      ...c,
+      title: 'Bantu Sekolah',
+      description: 'd',
+      story: 's',
+      coverImage: 'https://example.test/c.jpg',
+      targetAmount: 1_000_000,
+      category: 'pendidikan',
+      creatorId: 'fundraiser-1',
+      lifecycleStatus: 'ACTIVE' as const,
+    })),
+  );
+  statements.length = 0;
 }
 
-/**
- * A fake "database" of Campaign rows, wired so `campaign.findMany` applies
- * the same where-shape sendCampaignDeadlineReminders queries with, and
- * `$transaction` hands the callback a tx whose `campaign.updateMany` /
- * `notification.create` mutate the same shared state.
- */
-function makeCampaignDb(campaigns: CampaignRow[]) {
-  const state = new Map(campaigns.map((c) => [c.id, { ...c }]));
-  const notifications: Record<string, unknown>[] = [];
+const sentAt = async (id: string) =>
+  (await db.select().from(schema.campaign).where(eq(schema.campaign.id, id)))[0]!.deadlineReminderSentAt;
+const notifications = () => db.select().from(schema.notification);
 
-  mockCampaignFindMany.mockImplementation(
-    async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
-      const deadlineFilter = where.deadline as { gt: Date; lte: Date };
-      const matches = Array.from(state.values()).filter(
-        (c) =>
-          c.lifecycleStatus === where.lifecycleStatus &&
-          (where.isDemo === undefined || (c.isDemo ?? false) === where.isDemo) &&
-          c.deadlineReminderSentAt === (where.deadlineReminderSentAt as null) &&
-          c.deadline !== null &&
-          c.deadline.getTime() > deadlineFilter.gt.getTime() &&
-          c.deadline.getTime() <= deadlineFilter.lte.getTime(),
-      );
-      return matches.slice(0, take ?? matches.length).map((c) => ({
-        id: c.id,
-        slug: c.slug,
-        title: c.title,
-        deadline: c.deadline,
-        creatorId: c.creatorId,
-        creator: c.creator,
-      }));
-    },
-  );
-
-  mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) =>
-    cb({
-      campaign: {
-        updateMany: vi.fn(
-          async ({ where, data }: { where: { id: string; deadlineReminderSentAt: null }; data: Record<string, unknown> }) => {
-            const row = state.get(where.id);
-            if (!row || row.deadlineReminderSentAt !== where.deadlineReminderSentAt) return { count: 0 };
-            Object.assign(row, data);
-            return { count: 1 };
-          },
-        ),
-      },
-      notification: {
-        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-          notifications.push(data);
-          return data;
-        }),
-      },
-    }),
-  );
-
-  return { state, notifications };
+/** Makes every Notification insert fail, until the returned function is called. */
+async function breakNotifications() {
+  await db.execute(sql`ALTER TABLE "Notification" ADD CONSTRAINT "broken" CHECK (false) NOT VALID`);
+  return () => db.execute(sql`ALTER TABLE "Notification" DROP CONSTRAINT "broken"`);
 }
 
-describe('sendCampaignDeadlineReminders', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+/** Holds the row's lock while both sweeps run, so both have read it before either claims. */
+async function raceOnLockedRow(table: 'Campaign' | 'KindAuthorisation', sweep: () => Promise<{ attemptedCount: number }>) {
+  const client = await real!.pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT id FROM "${table}" FOR UPDATE`);
+    const both = Promise.all([sweep(), sweep()]);
+    expect(await blockedStatements(real!.pool, 2, both)).toHaveLength(2);
+    await client.query('COMMIT');
+    return await both;
+  } finally {
+    client.release();
+  }
+}
+
+describe.skipIf(!TEST_DATABASE_URL)('sendCampaignDeadlineReminders', () => {
+  beforeEach(reset);
 
   it(`sends a reminder for an Active Campaign whose deadline is within ${CAMPAIGN_DEADLINE_REMINDER_DAYS} days`, async () => {
-    const { state, notifications } = makeCampaignDb([makeCampaign()]);
+    await makeCampaignDb([makeCampaign()]);
 
     const result = await sendCampaignDeadlineReminders(NOW);
 
     expect(result).toEqual({ attemptedCount: 1, consideredCount: 1 });
-    expect(state.get('campaign-1')!.deadlineReminderSentAt).toEqual(NOW);
-    expect(notifications).toEqual([
+    expect(await sentAt('campaign-1')).toEqual(NOW);
+    expect(await notifications()).toEqual([
       expect.objectContaining({
         type: 'campaign_deadline_reminder',
         userId: 'fundraiser-1',
@@ -155,7 +160,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('sends nothing for a Demo Campaign, and still reminds the real one beside it', async () => {
-    const { state, notifications } = makeCampaignDb([
+    await makeCampaignDb([
       makeCampaign({ id: 'demo-1', slug: 'demo', isDemo: true }),
       makeCampaign({ id: 'real-1', slug: 'real' }),
     ]);
@@ -163,10 +168,11 @@ describe('sendCampaignDeadlineReminders', () => {
     const result = await sendCampaignDeadlineReminders(NOW);
 
     expect(result).toEqual({ attemptedCount: 1, consideredCount: 1 });
-    expect(state.get('demo-1')!.deadlineReminderSentAt).toBeNull();
-    expect(notifications).toEqual([expect.objectContaining({ link: '/campaign/real' })]);
+    expect(await sentAt('demo-1')).toBeNull();
+    expect(await notifications()).toEqual([expect.objectContaining({ link: '/campaign/real' })]);
     expect(mockSendReportingFailure).toHaveBeenCalledTimes(1);
-    expect(mockCampaignFindMany.mock.calls[0][0].where).toMatchObject({ isDemo: false });
+    // The exclusion is the query's, not a filter after it: a Demo Campaign takes no slot of the sweep limit.
+    expect(statements[0]).toMatch(/"isDemo" = \$\d/);
   });
 
   it('uses the seven-day lead time the PRD asks for (FFI-03)', () => {
@@ -174,7 +180,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('reminds a Campaign whose deadline is five days out, and exactly seven days out', async () => {
-    makeCampaignDb([
+    await makeCampaignDb([
       makeCampaign({ id: 'campaign-5d', slug: 'campaign-5d', deadline: new Date(NOW.getTime() + 5 * MS_PER_DAY) }),
       makeCampaign({ id: 'campaign-7d', slug: 'campaign-7d', deadline: new Date(NOW.getTime() + 7 * MS_PER_DAY) }),
     ]);
@@ -185,7 +191,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('does not remind a Campaign whose deadline is just past seven days out', async () => {
-    makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() + 7 * MS_PER_DAY + 1) })]);
+    await makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() + 7 * MS_PER_DAY + 1) })]);
 
     const result = await sendCampaignDeadlineReminders(NOW);
 
@@ -193,7 +199,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('does not remind a Campaign whose deadline is further out than the reminder window', async () => {
-    makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() + 10 * MS_PER_DAY) })]);
+    await makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() + 10 * MS_PER_DAY) })]);
 
     const result = await sendCampaignDeadlineReminders(NOW);
 
@@ -202,7 +208,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('does not remind a Campaign whose deadline has already passed', async () => {
-    makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() - MS_PER_DAY) })]);
+    await makeCampaignDb([makeCampaign({ deadline: new Date(NOW.getTime() - MS_PER_DAY) })]);
 
     const result = await sendCampaignDeadlineReminders(NOW);
 
@@ -210,7 +216,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('never reconsiders a Campaign that was already reminded', async () => {
-    makeCampaignDb([makeCampaign({ deadlineReminderSentAt: new Date(NOW.getTime() - MS_PER_DAY) })]);
+    await makeCampaignDb([makeCampaign({ deadlineReminderSentAt: new Date(NOW.getTime() - MS_PER_DAY) })]);
 
     const result = await sendCampaignDeadlineReminders(NOW);
 
@@ -219,7 +225,7 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('does not remind again a Campaign already reminded under the old three-day rule, now inside the seven-day window', async () => {
-    makeCampaignDb([
+    await makeCampaignDb([
       makeCampaign({
         deadline: new Date(NOW.getTime() + 2 * MS_PER_DAY),
         deadlineReminderSentAt: new Date(NOW.getTime() - MS_PER_DAY),
@@ -233,17 +239,17 @@ describe('sendCampaignDeadlineReminders', () => {
   });
 
   it('sends exactly one reminder when two overlapping scheduler runs race for the same Campaign', async () => {
-    const { notifications } = makeCampaignDb([makeCampaign()]);
+    await makeCampaignDb([makeCampaign()]);
 
-    const [a, b] = await Promise.all([sendCampaignDeadlineReminders(NOW), sendCampaignDeadlineReminders(NOW)]);
+    const [a, b] = await raceOnLockedRow('Campaign', () => sendCampaignDeadlineReminders(NOW));
 
     expect(a.attemptedCount + b.attemptedCount).toBe(1);
-    expect(notifications).toHaveLength(1);
+    expect(await notifications()).toHaveLength(1);
     expect(mockSendReportingFailure).toHaveBeenCalledTimes(1);
   });
 
   it("one Campaign's failure does not stop the rest of the sweep", async () => {
-    const { notifications } = makeCampaignDb([
+    await makeCampaignDb([
       makeCampaign({ id: 'campaign-bad', slug: 'campaign-bad' }),
       makeCampaign({ id: 'campaign-good', slug: 'campaign-good' }),
     ]);
@@ -256,101 +262,66 @@ describe('sendCampaignDeadlineReminders', () => {
     // one blew up, and that must not have stopped the second from being
     // claimed and notified too.
     expect(result.consideredCount).toBe(2);
-    expect(notifications).toHaveLength(2);
+    expect(await notifications()).toHaveLength(2);
+  });
+
+  it('keeps the claim and the in-app Notification in one transaction', async () => {
+    await makeCampaignDb([makeCampaign()]);
+    const mend = await breakNotifications();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await sendCampaignDeadlineReminders(NOW);
+    await mend();
+    logged.mockRestore();
+
+    expect(result).toEqual({ attemptedCount: 0, consideredCount: 1 });
+    expect(await sentAt('campaign-1')).toBeNull();
+    expect(mockSendReportingFailure).not.toHaveBeenCalled();
   });
 });
 
-type KindAuthorisationRow = {
-  id: string;
-  kind: 'DONATION' | 'ZAKAT' | 'WAKAF' | 'HIBAH';
-  validFrom: Date;
-  validTo: Date;
-  expiryWarningSentAt: Date | null;
-  partnerOrganisation: {
-    name: string;
-    fundraiserId: string;
-    // Sealed, as stored (ADR 0012).
-    fundraiser: { emailCiphertext: string; emailKeyId: string; name: string };
-  };
-};
+type KindAuthorisationSeed = { validFrom: Date; validTo: Date; expiryWarningSentAt: Date | null };
 
-function makeKindAuthorisation(overrides: Partial<KindAuthorisationRow> = {}): KindAuthorisationRow {
+function makeKindAuthorisation(overrides: Partial<KindAuthorisationSeed> = {}): KindAuthorisationSeed {
   return {
-    id: 'kind-auth-1',
-    kind: 'ZAKAT',
     validFrom: new Date(NOW.getTime() - 30 * MS_PER_DAY),
     validTo: new Date(NOW.getTime() + 10 * MS_PER_DAY),
     expiryWarningSentAt: null,
-    partnerOrganisation: {
-      name: 'Yayasan Contoh',
-      fundraiserId: 'fundraiser-org-1',
-      fundraiser: { name: 'Siti', ...sealUserEmail('org@example.test') },
-    },
     ...overrides,
   };
 }
 
-function makeKindAuthorisationDb(rows: KindAuthorisationRow[]) {
-  const state = new Map(rows.map((r) => [r.id, { ...r }]));
-  const notifications: Record<string, unknown>[] = [];
-
-  mockKindAuthFindMany.mockImplementation(
-    async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
-      const validFromFilter = where.validFrom as { lte: Date };
-      const validToFilter = where.validTo as { gt: Date; lte: Date };
-      const matches = Array.from(state.values()).filter(
-        (r) =>
-          r.expiryWarningSentAt === (where.expiryWarningSentAt as null) &&
-          r.validFrom.getTime() <= validFromFilter.lte.getTime() &&
-          r.validTo.getTime() > validToFilter.gt.getTime() &&
-          r.validTo.getTime() <= validToFilter.lte.getTime(),
-      );
-      return matches.slice(0, take ?? matches.length).map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        validTo: r.validTo,
-        partnerOrganisation: r.partnerOrganisation,
-      }));
-    },
-  );
-
-  mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) =>
-    cb({
-      kindAuthorisation: {
-        updateMany: vi.fn(
-          async ({ where, data }: { where: { id: string; expiryWarningSentAt: null }; data: Record<string, unknown> }) => {
-            const row = state.get(where.id);
-            if (!row || row.expiryWarningSentAt !== where.expiryWarningSentAt) return { count: 0 };
-            Object.assign(row, data);
-            return { count: 1 };
-          },
-        ),
-      },
-      notification: {
-        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-          notifications.push(data);
-          return data;
-        }),
-      },
-    }),
-  );
-
-  return { state, notifications };
+async function makeKindAuthorisationDb([authorisation]: [KindAuthorisationSeed]) {
+  await seedUser('fundraiser-org-1', 'Siti', 'org@example.test');
+  await db.insert(schema.partnerOrganisation).values({
+    id: 'org-1',
+    name: 'Yayasan Contoh',
+    fundraiserId: 'fundraiser-org-1',
+    registeredById: 'fundraiser-org-1',
+  });
+  await db.insert(schema.kindAuthorisation).values({
+    id: 'kind-auth-1',
+    partnerOrganisationId: 'org-1',
+    kind: 'ZAKAT',
+    documentReference: 'SK-1',
+    grantedById: 'fundraiser-org-1',
+    ...authorisation,
+  });
 }
 
-describe('sendKindAuthorisationExpiryWarnings', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+const warnedAt = async () => (await db.select().from(schema.kindAuthorisation))[0]!.expiryWarningSentAt;
+
+describe.skipIf(!TEST_DATABASE_URL)('sendKindAuthorisationExpiryWarnings', () => {
+  beforeEach(reset);
 
   it(`warns a Partner Organisation whose Kind Authorisation expires within ${KIND_AUTHORISATION_EXPIRY_WARNING_DAYS} days`, async () => {
-    const { state, notifications } = makeKindAuthorisationDb([makeKindAuthorisation()]);
+    await makeKindAuthorisationDb([makeKindAuthorisation()]);
 
     const result = await sendKindAuthorisationExpiryWarnings(NOW);
 
     expect(result).toEqual({ attemptedCount: 1, consideredCount: 1 });
-    expect(state.get('kind-auth-1')!.expiryWarningSentAt).toEqual(NOW);
-    expect(notifications).toEqual([
+    expect(await warnedAt()).toEqual(NOW);
+    expect(await notifications()).toEqual([
       expect.objectContaining({ type: 'kind_authorisation_expiry_warning', userId: 'fundraiser-org-1' }),
     ]);
     const [message, report] = mockSendReportingFailure.mock.calls[0];
@@ -359,7 +330,7 @@ describe('sendKindAuthorisationExpiryWarnings', () => {
   });
 
   it('does not warn about an authorisation expiring further out than the warning window', async () => {
-    makeKindAuthorisationDb([makeKindAuthorisation({ validTo: new Date(NOW.getTime() + 60 * MS_PER_DAY) })]);
+    await makeKindAuthorisationDb([makeKindAuthorisation({ validTo: new Date(NOW.getTime() + 60 * MS_PER_DAY) })]);
 
     const result = await sendKindAuthorisationExpiryWarnings(NOW);
 
@@ -367,7 +338,7 @@ describe('sendKindAuthorisationExpiryWarnings', () => {
   });
 
   it('does not warn about an authorisation that has already lapsed', async () => {
-    makeKindAuthorisationDb([
+    await makeKindAuthorisationDb([
       makeKindAuthorisation({
         validFrom: new Date(NOW.getTime() - 60 * MS_PER_DAY),
         validTo: new Date(NOW.getTime() - MS_PER_DAY),
@@ -380,7 +351,7 @@ describe('sendKindAuthorisationExpiryWarnings', () => {
   });
 
   it('does not warn about an authorisation not valid yet', async () => {
-    makeKindAuthorisationDb([
+    await makeKindAuthorisationDb([
       makeKindAuthorisation({
         validFrom: new Date(NOW.getTime() + MS_PER_DAY),
         validTo: new Date(NOW.getTime() + 5 * MS_PER_DAY),
@@ -393,7 +364,7 @@ describe('sendKindAuthorisationExpiryWarnings', () => {
   });
 
   it('never reconsiders an authorisation already warned about', async () => {
-    makeKindAuthorisationDb([makeKindAuthorisation({ expiryWarningSentAt: new Date(NOW.getTime() - MS_PER_DAY) })]);
+    await makeKindAuthorisationDb([makeKindAuthorisation({ expiryWarningSentAt: new Date(NOW.getTime() - MS_PER_DAY) })]);
 
     const result = await sendKindAuthorisationExpiryWarnings(NOW);
 
@@ -401,14 +372,11 @@ describe('sendKindAuthorisationExpiryWarnings', () => {
   });
 
   it('sends exactly one warning when two overlapping scheduler runs race for the same authorisation', async () => {
-    const { notifications } = makeKindAuthorisationDb([makeKindAuthorisation()]);
+    await makeKindAuthorisationDb([makeKindAuthorisation()]);
 
-    const [a, b] = await Promise.all([
-      sendKindAuthorisationExpiryWarnings(NOW),
-      sendKindAuthorisationExpiryWarnings(NOW),
-    ]);
+    const [a, b] = await raceOnLockedRow('KindAuthorisation', () => sendKindAuthorisationExpiryWarnings(NOW));
 
     expect(a.attemptedCount + b.attemptedCount).toBe(1);
-    expect(notifications).toHaveLength(1);
+    expect(await notifications()).toHaveLength(1);
   });
 });

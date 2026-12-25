@@ -1,5 +1,6 @@
-import type { PrismaClient, VolunteerBatchStatus, VolunteerTripStatus } from '@/generated/prisma/client';
-import { liveRegistrationWhere, TRIP_EDITABLE_STATUSES } from './trip';
+import type { DrizzleReader } from '@/db/reader';
+import type { VolunteerBatchStatus, VolunteerTripStatus } from '@/generated/prisma/client';
+import { liveRegistrationCondition, TRIP_EDITABLE_STATUSES } from './trip';
 
 /**
  * The Fundraiser's own reads behind /akun/volunteer-trip (ticket 35): their
@@ -57,45 +58,47 @@ export type FundraiserTripDetail = {
   batches: FundraiserBatch[];
 };
 
-export async function listFundraiserTrips(prisma: PrismaClient, userId: string): Promise<FundraiserTripSummary[]> {
-  const trips = await prisma.volunteerTrip.findMany({
-    where: { fundraiserId: userId },
-    orderBy: { createdAt: 'desc' },
-    select: { slug: true, title: true, destination: true, status: true, _count: { select: { batches: true } } },
+export async function listFundraiserTrips(db: DrizzleReader, userId: string): Promise<FundraiserTripSummary[]> {
+  const trips = await db.query.volunteerTrip.findMany({
+    where: (trip, { eq }) => eq(trip.fundraiserId, userId),
+    orderBy: (trip, { desc }) => desc(trip.createdAt),
+    columns: { slug: true, title: true, destination: true, status: true },
+    with: { volunteerBatches: { columns: { id: true } } },
   });
   return trips.map((t) => ({
     slug: t.slug,
     title: t.title,
     destination: t.destination,
     status: t.status,
-    batchCount: t._count.batches,
+    batchCount: t.volunteerBatches.length,
   }));
 }
 
 export async function getFundraiserTripDetail(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   userId: string,
   slug: string,
   now: Date,
 ): Promise<FundraiserTripDetail | null> {
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { slug },
-    include: {
-      batches: {
-        orderBy: { startDate: 'asc' },
-        include: {
+  const trip = await db.query.volunteerTrip.findFirst({
+    where: (row, { eq }) => eq(row.slug, slug),
+    with: {
+      volunteerBatches: {
+        orderBy: (batch, { asc }) => asc(batch.startDate),
+        with: {
           registrations: {
-            where: liveRegistrationWhere(now),
-            orderBy: { createdAt: 'asc' },
-            select: { id: true, status: true, attended: true, volunteer: { select: { name: true } } },
+            where: (registration) => liveRegistrationCondition(registration, now),
+            orderBy: (registration, { asc }) => asc(registration.createdAt),
+            columns: { id: true, status: true, attended: true },
+            with: { user: { columns: { name: true } } },
           },
         },
       },
-      statusChanges: {
-        where: { action: 'SUBMISSION_REJECTED' },
-        orderBy: { createdAt: 'desc' },
-        take: 1,
-        select: { reason: true },
+      volunteerTripStatusChanges: {
+        where: (change, { eq }) => eq(change.action, 'SUBMISSION_REJECTED'),
+        orderBy: (change, { desc }) => desc(change.createdAt),
+        limit: 1,
+        columns: { reason: true },
       },
     },
   });
@@ -113,8 +116,8 @@ export async function getFundraiserTripDetail(
     tripFeeAmount: trip.tripFeeAmount,
     status: trip.status,
     editable: TRIP_EDITABLE_STATUSES.includes(trip.status),
-    rejectionReason: trip.status === 'REJECTED' ? (trip.statusChanges[0]?.reason ?? null) : null,
-    batches: trip.batches.map((b) => ({
+    rejectionReason: trip.status === 'REJECTED' ? (trip.volunteerTripStatusChanges[0]?.reason ?? null) : null,
+    batches: trip.volunteerBatches.map((b) => ({
       id: b.id,
       startDate: b.startDate,
       endDate: b.endDate,
@@ -126,7 +129,7 @@ export async function getFundraiserTripDetail(
       seatsUsed: b.registrations.length,
       roster: b.registrations
         .filter((r) => r.status === 'CONFIRMED')
-        .map((r) => ({ id: r.id, name: r.volunteer.name ?? 'Tanpa nama', attended: r.attended })),
+        .map((r) => ({ id: r.id, name: r.user.name ?? 'Tanpa nama', attended: r.attended })),
     })),
   };
 }
