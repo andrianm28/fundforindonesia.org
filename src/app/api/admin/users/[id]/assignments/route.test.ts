@@ -1,5 +1,9 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
+import type { Database } from "@/db";
+import { assignmentAuditEntry } from "@/db/schema";
+import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../../../tests/support/assignment-world";
 
 /**
  * POST/DELETE /api/admin/users/[id]/assignments (ticket 07/20; CONTEXT.md,
@@ -7,51 +11,33 @@ import { NextRequest } from "next/server";
  * the rules under test here -- granting VERIFIER directly, opening a
  * PENDING request for ADMIN, and refusing self-revoke of either kind --
  * live in @/lib/assignments and are exercised through the real service
- * layer, the same way manual-contributions/route.test.ts exercises its
- * service module through a mocked transaction client.
+ * layer, against a real Postgres (drizzle-migration 04).
  */
 
 vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => {
-  const tx = {
-    userAssignment: {
-      findUnique: vi.fn(),
-      upsert: vi.fn(),
-      delete: vi.fn(),
-      count: vi.fn(),
-    },
-    assignmentAuditEntry: {
-      create: vi.fn(),
-      findMany: vi.fn(),
-    },
-    assignmentGrantRequest: {
-      findFirst: vi.fn(),
-      create: vi.fn(),
-    },
-    notification: {
-      create: vi.fn(),
-    },
-    $queryRaw: vi.fn().mockResolvedValue([]),
-  };
-  return { prisma: { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) } };
-});
+const holder = vi.hoisted(() => ({}) as { db: Database });
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
+}));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { GET, POST, DELETE } from "./route";
 
+const world = setUpAssignmentDb("route", holder);
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockFindUnique = prisma.userAssignment.findUnique as unknown as Mock;
-const mockUpsert = prisma.userAssignment.upsert as unknown as Mock;
-const mockDelete = prisma.userAssignment.delete as unknown as Mock;
-const mockCount = prisma.userAssignment.count as unknown as Mock;
-const mockAuditCreate = prisma.assignmentAuditEntry.create as unknown as Mock;
-const mockGrantFindFirst = prisma.assignmentGrantRequest.findFirst as unknown as Mock;
-const mockGrantCreate = prisma.assignmentGrantRequest.create as unknown as Mock;
-const mockNotificationCreate = prisma.notification.create as unknown as Mock;
+
+/** Nothing was written: no grant request, no audit entry, no notification, and these assignments only. */
+async function expectNothingWritten(held: string[] = []) {
+  expect(await world.held()).toEqual(held);
+  expect(await world.requests()).toEqual([]);
+  expect(await world.audits()).toEqual([]);
+  expect(await world.notifications()).toEqual([]);
+}
 
 function createRequest(body: unknown): NextRequest {
   return new NextRequest("http://localhost:3000/api/admin/users/user-2/assignments", {
@@ -65,42 +51,37 @@ function routeContext(id = "user-2") {
   return { params: Promise.resolve({ id }) };
 }
 
-describe("POST /api/admin/users/[id]/assignments", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/admin/users/[id]/assignments", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockGetServerSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
-    mockFindUnique.mockResolvedValue(null);
-    mockUpsert.mockResolvedValue({ userId: "user-2", assignment: "VERIFIER" });
-    mockGrantFindFirst.mockResolvedValue(null);
-    mockGrantCreate.mockResolvedValue({ id: "req-1", userId: "user-2", proposedById: "admin-1", outcome: "PENDING" });
-    mockAuditCreate.mockResolvedValue({});
-    mockNotificationCreate.mockResolvedValue({});
+    await world.reset();
   });
 
   it("returns 401 when unauthenticated", async () => {
     mockGetServerSession.mockResolvedValue(null);
     const response = await POST(createRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(401);
-    expect(mockUpsert).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 
   it("returns 404 for a Verifier who does not hold the Admin assignment", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: "mod-1", assignments: ["VERIFIER"] } });
     const response = await POST(createRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(404);
-    expect(mockUpsert).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 
   it("returns 400 for an invalid assignment value", async () => {
     const response = await POST(createRequest({ assignment: "SUPERADMIN" }), routeContext());
     expect(response.status).toBe(400);
-    expect(mockUpsert).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 
   it("returns 400 when assignment is missing from the body", async () => {
     const response = await POST(createRequest({}), routeContext());
     expect(response.status).toBe(400);
-    expect(mockUpsert).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 
   it("grants VERIFIER immediately, records the audit entry, and notifies the user", async () => {
@@ -109,50 +90,46 @@ describe("POST /api/admin/users/[id]/assignments", () => {
 
     expect(response.status).toBe(201);
     expect(data).toEqual({ userId: "user-2", assignment: "VERIFIER", action: "GRANTED" });
-    expect(mockUpsert).toHaveBeenCalledWith({
-      where: { userId_assignment: { userId: "user-2", assignment: "VERIFIER" } },
-      create: { userId: "user-2", assignment: "VERIFIER" },
-      update: {},
-    });
-    expect(mockAuditCreate).toHaveBeenCalledWith({
-      data: { userId: "user-2", assignment: "VERIFIER", action: "GRANTED", actedById: "admin-1", reason: null },
-    });
-    expect(mockNotificationCreate).toHaveBeenCalledOnce();
+    expect(await world.held()).toEqual(["user-2:VERIFIER"]);
+    expect(await world.audits()).toEqual([
+      expect.objectContaining({ userId: "user-2", assignment: "VERIFIER", action: "GRANTED", actedById: "admin-1", reason: null }),
+    ]);
+    expect(await world.notifications()).toHaveLength(1);
   });
 
   it("is idempotent: granting an already-held VERIFIER assignment succeeds without erroring", async () => {
+    await world.reset({ held: [["user-2", "VERIFIER"]] });
     const response = await POST(createRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(201);
-    expect(mockUpsert).toHaveBeenCalledOnce();
+    expect(await world.held()).toEqual(["user-2:VERIFIER"]);
   });
 
   it("does not grant ADMIN directly: it opens a PENDING request instead", async () => {
     const response = await POST(createRequest({ assignment: "ADMIN" }), routeContext());
     const data = await response.json();
+    const [opened] = await world.requests();
 
     expect(response.status).toBe(202);
-    expect(data).toEqual({ userId: "user-2", assignment: "ADMIN", action: "PROPOSED", requestId: "req-1" });
-    expect(mockGrantCreate).toHaveBeenCalledWith({
-      data: { userId: "user-2", proposedById: "admin-1", proposedReason: null },
-    });
-    expect(mockAuditCreate).toHaveBeenCalledWith({
-      data: { userId: "user-2", assignment: "ADMIN", action: "PROPOSED", actedById: "admin-1", reason: null },
-    });
-    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(data).toEqual({ userId: "user-2", assignment: "ADMIN", action: "PROPOSED", requestId: opened.id });
+    expect(opened).toMatchObject({ userId: "user-2", proposedById: "admin-1", proposedReason: null, outcome: "PENDING" });
+    expect(await world.audits()).toEqual([
+      expect.objectContaining({ userId: "user-2", assignment: "ADMIN", action: "PROPOSED", actedById: "admin-1", reason: null }),
+    ]);
+    expect(await world.held()).toEqual([]);
   });
 
   it("refuses proposing ADMIN for someone who already holds it", async () => {
-    mockFindUnique.mockResolvedValue({ userId: "user-2", assignment: "ADMIN" });
+    await world.reset({ held: [["user-2", "ADMIN"]] });
     const response = await POST(createRequest({ assignment: "ADMIN" }), routeContext());
     const data = await response.json();
 
     expect(response.status).toBe(409);
     expect(data.code).toBe("ASSIGNMENT_ALREADY_GRANTED");
-    expect(mockGrantCreate).not.toHaveBeenCalled();
+    expect(await world.requests()).toEqual([]);
   });
 
   it("refuses a second ADMIN proposal while one is already pending", async () => {
-    mockGrantFindFirst.mockResolvedValue({ id: "req-0", userId: "user-2", outcome: "PENDING" });
+    await world.reset({ requests: [{ userId: "user-2", proposedById: "admin-2" }] });
     const response = await POST(createRequest({ assignment: "ADMIN" }), routeContext());
     const data = await response.json();
 
@@ -161,10 +138,11 @@ describe("POST /api/admin/users/[id]/assignments", () => {
   });
 
   it("does not notify, and surfaces an error, if the audit write fails inside the transaction", async () => {
-    mockAuditCreate.mockRejectedValue(new Error("db unavailable"));
+    // An actor who does not exist: the audit entry's foreign key refuses it.
+    mockGetServerSession.mockResolvedValue({ user: { id: "ghost", assignments: ["ADMIN"] } });
     const response = await POST(createRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(500);
-    expect(mockNotificationCreate).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 });
 
@@ -178,64 +156,49 @@ function deleteRequest(body: unknown): NextRequest {
   });
 }
 
-describe("DELETE /api/admin/users/[id]/assignments", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("DELETE /api/admin/users/[id]/assignments", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockDeleteRequestSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
-    mockFindUnique.mockResolvedValue({ userId: "user-2", assignment: "VERIFIER" });
-    mockDelete.mockResolvedValue({ userId: "user-2", assignment: "VERIFIER" });
-    mockAuditCreate.mockResolvedValue({});
-    mockNotificationCreate.mockResolvedValue({});
-    mockCount.mockResolvedValue(2);
+    await world.reset({ held: [["user-2", "VERIFIER"]] });
   });
 
   it("returns 401 when unauthenticated", async () => {
     mockDeleteRequestSession.mockResolvedValue(null);
     const response = await DELETE(deleteRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(401);
-    expect(mockDelete).not.toHaveBeenCalled();
+    await expectNothingWritten(["user-2:VERIFIER"]);
   });
 
   it("returns 404 for an ADMIN-ranked user who does not hold the ADMIN assignment", async () => {
     mockDeleteRequestSession.mockResolvedValue({ user: { id: "someone-1", assignments: [] } });
     const response = await DELETE(deleteRequest({ assignment: "VERIFIER" }), routeContext());
     expect(response.status).toBe(404);
-    expect(mockDelete).not.toHaveBeenCalled();
+    await expectNothingWritten(["user-2:VERIFIER"]);
   });
 
   it("returns 400 for an invalid assignment value", async () => {
     const response = await DELETE(deleteRequest({ assignment: "SUPERADMIN" }), routeContext());
     expect(response.status).toBe(400);
-    expect(mockDelete).not.toHaveBeenCalled();
+    await expectNothingWritten(["user-2:VERIFIER"]);
   });
 
-  it("refuses to let an admin revoke their own ADMIN assignment", async () => {
-    mockFindUnique.mockResolvedValue({ userId: "admin-1", assignment: "ADMIN" });
-    const response = await DELETE(deleteRequest({ assignment: "ADMIN" }), routeContext("admin-1"));
+  it.each(["ADMIN", "VERIFIER"] as const)("refuses to let an admin revoke their own %s assignment", async (assignment) => {
+    await world.reset({ held: [["admin-1", assignment]] });
+    const response = await DELETE(deleteRequest({ assignment }), routeContext("admin-1"));
     const data = await response.json();
 
     expect(response.status).toBe(403);
     expect(data.code).toBe("ASSIGNMENT_SELF_REVOKE");
-    expect(mockDelete).not.toHaveBeenCalled();
-  });
-
-  it("refuses to let an admin revoke their own VERIFIER assignment (the known gap this ticket closes)", async () => {
-    mockFindUnique.mockResolvedValue({ userId: "admin-1", assignment: "VERIFIER" });
-    const response = await DELETE(deleteRequest({ assignment: "VERIFIER" }), routeContext("admin-1"));
-    const data = await response.json();
-
-    expect(response.status).toBe(403);
-    expect(data.code).toBe("ASSIGNMENT_SELF_REVOKE");
-    expect(mockDelete).not.toHaveBeenCalled();
+    await expectNothingWritten([`admin-1:${assignment}`]);
   });
 
   it("returns 404 when the user does not currently hold the assignment", async () => {
-    mockFindUnique.mockResolvedValue(null);
+    await world.reset();
     const response = await DELETE(deleteRequest({ assignment: "VERIFIER" }), routeContext());
 
     expect(response.status).toBe(404);
-    expect(mockDelete).not.toHaveBeenCalled();
-    expect(mockAuditCreate).not.toHaveBeenCalled();
+    await expectNothingWritten();
   });
 
   it("revokes the assignment, records the audit entry, and notifies the user", async () => {
@@ -244,77 +207,68 @@ describe("DELETE /api/admin/users/[id]/assignments", () => {
 
     expect(response.status).toBe(200);
     expect(data).toEqual({ userId: "user-2", assignment: "VERIFIER", action: "REVOKED" });
-
-    expect(mockDelete).toHaveBeenCalledWith({
-      where: { userId_assignment: { userId: "user-2", assignment: "VERIFIER" } },
-    });
-
-    expect(mockAuditCreate).toHaveBeenCalledWith({
-      data: { userId: "user-2", assignment: "VERIFIER", action: "REVOKED", actedById: "admin-1", reason: null },
-    });
-
-    expect(mockNotificationCreate).toHaveBeenCalledOnce();
+    expect(await world.held()).toEqual([]);
+    expect(await world.audits()).toEqual([
+      expect.objectContaining({ userId: "user-2", assignment: "VERIFIER", action: "REVOKED", actedById: "admin-1", reason: null }),
+    ]);
+    expect(await world.notifications()).toHaveLength(1);
   });
 
   it("refuses to revoke the last ADMIN assignment, even when acted on by a different admin", async () => {
-    mockFindUnique.mockResolvedValue({ userId: "user-2", assignment: "ADMIN" });
-    mockCount.mockResolvedValue(1);
+    await world.reset({ held: [["user-2", "ADMIN"]] });
 
     const response = await DELETE(deleteRequest({ assignment: "ADMIN" }), routeContext("user-2"));
     const data = await response.json();
 
     expect(response.status).toBe(409);
     expect(data.code).toBe("LAST_ADMIN_ASSIGNMENT");
-    expect(mockDelete).not.toHaveBeenCalled();
-    expect(mockAuditCreate).not.toHaveBeenCalled();
-    expect(mockNotificationCreate).not.toHaveBeenCalled();
+    await expectNothingWritten(["user-2:ADMIN"]);
   });
 
   it("does not check ADMIN headcount when revoking a non-ADMIN assignment", async () => {
     const response = await DELETE(deleteRequest({ assignment: "VERIFIER" }), routeContext());
 
     expect(response.status).toBe(200);
-    expect(mockCount).not.toHaveBeenCalled();
+    expect(world.statements.filter((q) => /count\(/i.test(q))).toEqual([]);
   });
 
   it("allows revoking an ADMIN assignment when more than one ADMIN holder remains", async () => {
-    mockFindUnique.mockResolvedValue({ userId: "user-2", assignment: "ADMIN" });
-    mockDelete.mockResolvedValue({ userId: "user-2", assignment: "ADMIN" });
-    mockCount.mockResolvedValue(2);
+    await world.reset({ held: [["user-2", "ADMIN"], ["admin-1", "ADMIN"]] });
 
     const response = await DELETE(deleteRequest({ assignment: "ADMIN" }), routeContext("user-2"));
 
     expect(response.status).toBe(200);
-    expect(mockDelete).toHaveBeenCalledOnce();
+    expect(await world.held()).toEqual(["admin-1:ADMIN"]);
   });
 });
 
-describe("GET /api/admin/users/[id]/assignments (audit trail)", () => {
-  const mockAuditFindMany = prisma.assignmentAuditEntry.findMany as unknown as Mock;
-
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/admin/users/[id]/assignments (audit trail)", () => {
   function get() {
     return GET(new NextRequest("http://localhost:3000/api/admin/users/user-2/assignments"), routeContext());
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockGetServerSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
-    mockAuditFindMany.mockResolvedValue([
-      { id: "a-2", assignment: "ADMIN", action: "GRANTED", actedById: "admin-2", actedAt: new Date("2026-09-30T00:00:00Z"), reason: null, actedBy: { name: "Admin Two" } },
-      { id: "a-1", assignment: "ADMIN", action: "PROPOSED", actedById: "admin-1", actedAt: new Date("2026-09-29T00:00:00Z"), reason: null, actedBy: { name: "Admin One" } },
+    await world.reset();
+    await holder.db.insert(assignmentAuditEntry).values([
+      { id: "a-1", userId: "user-2", assignment: "ADMIN", action: "PROPOSED", actedById: "admin-1", actedAt: new Date("2026-09-29T00:00:00Z") },
+      { id: "a-2", userId: "user-2", assignment: "ADMIN", action: "GRANTED", actedById: "admin-2", actedAt: new Date("2026-09-30T00:00:00Z") },
+      { id: "a-other", userId: "admin-3", assignment: "ADMIN", action: "GRANTED", actedById: "admin-2" },
     ]);
+    world.statements.length = 0;
   });
 
   it("returns 401 when unauthenticated", async () => {
     mockGetServerSession.mockResolvedValue(null);
     expect((await get()).status).toBe(401);
-    expect(mockAuditFindMany).not.toHaveBeenCalled();
+    expect(world.statements).toEqual([]);
   });
 
   it("returns 404 for a Verifier who does not hold the Admin assignment", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: "v-1", assignments: ["VERIFIER"] } });
     expect((await get()).status).toBe(404);
-    expect(mockAuditFindMany).not.toHaveBeenCalled();
+    expect(world.statements).toEqual([]);
   });
 
   it("lets an Admin read the user's trail, newest first, with who and when", async () => {
@@ -322,10 +276,15 @@ describe("GET /api/admin/users/[id]/assignments (audit trail)", () => {
     const data = await response.json();
 
     expect(response.status).toBe(200);
-    expect(mockAuditFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId: "user-2" }, orderBy: { actedAt: "desc" } })
-    );
     expect(data.entries.map((e: { id: string }) => e.id)).toEqual(["a-2", "a-1"]);
-    expect(data.entries[0]).toMatchObject({ action: "GRANTED", actedById: "admin-2", actedByName: "Admin Two", actedAt: "2026-09-30T00:00:00.000Z" });
+    expect(data.entries[0]).toEqual({
+      id: "a-2",
+      assignment: "ADMIN",
+      action: "GRANTED",
+      actedById: "admin-2",
+      actedByName: "Admin Two",
+      actedAt: "2026-09-30T00:00:00.000Z",
+      reason: null,
+    });
   });
 });

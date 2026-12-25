@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { getServerSession } from "@/lib/auth";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { domainErrorToHttp } from "@/lib/domain-errors";
 import { confirmAdminGrant, withdrawAdminGrant } from "@/lib/assignments";
 
@@ -36,12 +36,12 @@ export const POST = withHiddenAssignmentCheck(
 
     try {
       if (decision === "confirm") {
-        const request = await confirmAdminGrant(prisma, { requestId, confirmedById: actorId, reason });
+        const request = await confirmAdminGrant(db, { requestId, confirmedById: actorId, reason });
         return NextResponse.json({ requestId: request.id, userId: request.userId, action: "GRANTED" }, { status: 200 });
       }
 
       if (decision === "withdraw") {
-        const request = await withdrawAdminGrant(prisma, { requestId, actorId });
+        const request = await withdrawAdminGrant(db, { requestId, actorId });
         return NextResponse.json({ requestId: request.id, userId: request.userId, action: "WITHDRAWN" }, { status: 200 });
       }
 

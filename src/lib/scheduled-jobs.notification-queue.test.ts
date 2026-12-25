@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 // src/__tests__/integration/failed-notification-queue-real-db.test.ts.
 vi.mock('@/lib/money/escrow', () => ({ releaseMaturedEscrow: vi.fn() }));
 vi.mock('@/lib/volunteer/refund-sweep', () => ({ sweepStuckLateSettlementRefunds: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: { fake: 'db' } }));
 vi.mock('@/lib/tim-csr', () => ({ anonymiseExpiredCompanies: vi.fn() }));
 vi.mock('@/lib/reminders', () => ({
   sendCampaignDeadlineReminders: vi.fn(),

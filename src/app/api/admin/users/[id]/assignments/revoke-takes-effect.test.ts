@@ -1,5 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+// @vitest-environment node
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
+import { PrismaPg } from "@prisma/adapter-pg";
+import type { Database } from "@/db";
+import { PrismaClient } from "@/generated/prisma/client";
+import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../../../tests/support/assignment-world";
 
 /**
  * Ticket 42 AC 3, proved at the public seam (ticket 44): once an Admin revokes
@@ -7,50 +12,37 @@ import { NextRequest } from "next/server";
  * request from that user to a route guarded by it is a 403.
  *
  * Nothing between the revocation and the guarded route is stubbed except the
- * database and the cookie: `getServerSession` below runs the REAL `jwt` and
- * `session` callbacks of `authOptions` (the per-request refresh that reads
- * assignments fresh), over an in-memory `UserAssignment` table that the REAL
- * `revokeAssignment` writes to. The token is the one issued at login and is
+ * cookie: `getServerSession` below runs the REAL `jwt` and `session` callbacks
+ * of `authOptions` (the per-request refresh that reads assignments fresh, through
+ * Prisma), over a real Postgres that the REAL `revokeAssignment` writes to
+ * through Drizzle (drizzle-migration 04). The token is the one issued at login and is
  * never rebuilt, which is the stale-session case the ticket worries about.
  */
 
-type AssignmentRow = { userId: string; assignment: "VERIFIER" | "ADMIN" };
-const table: AssignmentRow[] = [];
+const holder = vi.hoisted(() => ({}) as { db: Database; prisma: PrismaClient });
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
+}));
+vi.mock("@/lib/prisma", () => ({
+  get prisma() {
+    return holder.prisma;
+  },
+}));
 
-vi.mock("@/lib/prisma", () => {
-  const key = (w: { userId_assignment: { userId: string; assignment: string } }) => w.userId_assignment;
-  const tx = {
-    userAssignment: {
-      findUnique: vi.fn(async ({ where }: { where: never }) => {
-        const k = key(where);
-        return table.find((r) => r.userId === k.userId && r.assignment === k.assignment) ?? null;
-      }),
-      delete: vi.fn(async ({ where }: { where: never }) => {
-        const k = key(where);
-        const i = table.findIndex((r) => r.userId === k.userId && r.assignment === k.assignment);
-        return table.splice(i, 1)[0];
-      }),
-      count: vi.fn(async ({ where }: { where: { assignment: string } }) =>
-        table.filter((r) => r.assignment === where.assignment).length,
-      ),
-    },
-    assignmentAuditEntry: { create: vi.fn(async () => ({})) },
-    notification: { create: vi.fn(async () => ({})) },
-    $queryRaw: vi.fn(async () => []),
-  };
-  return {
-    prisma: {
-      ...tx,
-      user: {
-        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => ({
-          assignments: table.filter((r) => r.userId === where.id).map((r) => ({ assignment: r.assignment })),
-        })),
-      },
-      bankAccountVerificationRequest: { findMany: vi.fn(async () => []) },
-      assignmentAuditEntry: { ...tx.assignmentAuditEntry, findMany: vi.fn(async () => []) },
-      $transaction: (fn: (client: unknown) => unknown) => fn(tx),
-    },
-  };
+const world = setUpAssignmentDb("revoke_effect", holder);
+
+beforeAll(() => {
+  if (!TEST_DATABASE_URL) return;
+  // The same database the Drizzle writes go to.
+  holder.prisma = new PrismaClient({
+    adapter: new PrismaPg({ connectionString: world.pool().options.connectionString! }),
+  });
+});
+
+afterAll(async () => {
+  await holder.prisma?.$disconnect();
 });
 
 // The acting person, as the session cookie names them. Only the cookie is
@@ -104,27 +96,28 @@ function verifierQueueRequest() {
   return verifierQueue(new NextRequest("http://localhost:3000/api/moderasi/bank-accounts"));
 }
 
-describe("a revoked assignment stops working on the very next request", () => {
-  beforeEach(() => {
-    table.length = 0;
-    table.push(
-      { userId: "admin-1", assignment: "ADMIN" },
-      { userId: "admin-2", assignment: "ADMIN" },
-      { userId: "verifier-1", assignment: "VERIFIER" },
-      { userId: "both-1", assignment: "VERIFIER" },
-      { userId: "both-1", assignment: "ADMIN" },
-    );
+describe.skipIf(!TEST_DATABASE_URL)("a revoked assignment stops working on the very next request", () => {
+  beforeEach(async () => {
+    await world.reset({
+      held: [
+        ["admin-1", "ADMIN"],
+        ["admin-2", "ADMIN"],
+        ["admin-3", "VERIFIER"],
+        ["user-2", "VERIFIER"],
+        ["user-2", "ADMIN"],
+      ],
+    });
     cookieUserId = null;
   });
 
   it("answers 404 to a revoked Verifier on a Verifier-guarded route, having answered 200 before", async () => {
-    cookieUserId = "verifier-1";
+    cookieUserId = "admin-3";
     expect((await verifierQueueRequest()).status).toBe(200);
 
     cookieUserId = "admin-1";
-    expect((await revokeRequest("verifier-1", "VERIFIER")).status).toBe(200);
+    expect((await revokeRequest("admin-3", "VERIFIER")).status).toBe(200);
 
-    cookieUserId = "verifier-1";
+    cookieUserId = "admin-3";
     expect((await verifierQueueRequest()).status).toBe(404);
   });
 
@@ -141,9 +134,9 @@ describe("a revoked assignment stops working on the very next request", () => {
 
   it("removes only the revoked assignment: a user who holds both keeps the other", async () => {
     cookieUserId = "admin-1";
-    expect((await revokeRequest("both-1", "VERIFIER")).status).toBe(200);
+    expect((await revokeRequest("user-2", "VERIFIER")).status).toBe(200);
 
-    cookieUserId = "both-1";
+    cookieUserId = "user-2";
     expect((await verifierQueueRequest()).status).toBe(404);
     expect((await auditTrailRequest("admin-1")).status).toBe(200);
   });

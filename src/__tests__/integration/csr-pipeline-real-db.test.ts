@@ -83,6 +83,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
       const original = await importOriginal<typeof import('@/lib/mail')>();
@@ -317,7 +318,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     await prisma.partnershipInquiry.updateMany({ where: { companyId: company.id }, data: { createdAt: old } });
     await prisma.company.update({ where: { id: company.id }, data: { createdAt: old } });
     await prisma.companyMembership.updateMany({ where: { companyId: company.id }, data: { createdAt: old } });
-    expect((await tim.anonymiseExpiredCompanies(prisma, new Date('2026-11-09T00:00:00Z'))).anonymisedCount).toBeGreaterThanOrEqual(1);
+    expect((await tim.anonymiseExpiredCompanies(db, new Date('2026-11-09T00:00:00Z'))).anonymisedCount).toBeGreaterThanOrEqual(1);
 
     const after = await prisma.partnershipInquiry.findUniqueOrThrow({ where: { id: inquiry.id } });
     expect(after).toMatchObject({
@@ -346,12 +347,12 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     expect(onDisk()).toBe(true);
 
     // Not yet: a recent public Inquiry is kept whole.
-    await tim.anonymiseExpiredCompanies(prisma, new Date());
+    await tim.anonymiseExpiredCompanies(db, new Date());
     expect((await prisma.partnershipInquiry.findUniqueOrThrow({ where: { id: inquiryId } })).contactAnonymisedAt).toBeNull();
     expect(onDisk()).toBe(true);
 
     await prisma.partnershipInquiry.update({ where: { id: inquiryId }, data: { createdAt: new Date('2020-01-01T00:00:00Z') } });
-    const result = await tim.anonymiseExpiredCompanies(prisma, new Date('2026-11-09T00:00:00Z'));
+    const result = await tim.anonymiseExpiredCompanies(db, new Date('2026-11-09T00:00:00Z'));
     expect(result.anonymisedInquiryCount).toBeGreaterThanOrEqual(1);
 
     const after = await prisma.partnershipInquiry.findUniqueOrThrow({ where: { id: inquiryId } });
@@ -371,6 +372,6 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     ).toBeNull();
 
     // A second run finds nothing left to do.
-    expect((await tim.anonymiseExpiredCompanies(prisma, new Date('2026-11-09T00:00:00Z'))).anonymisedInquiryCount).toBe(0);
+    expect((await tim.anonymiseExpiredCompanies(db, new Date('2026-11-09T00:00:00Z'))).anonymisedInquiryCount).toBe(0);
   });
 });

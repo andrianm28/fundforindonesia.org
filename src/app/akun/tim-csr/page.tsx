@@ -2,7 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CompanyInquiryForm } from "@/components/csr/CompanyInquiryForm";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { asc } from "drizzle-orm";
+import { db } from "@/db";
+import { program } from "@/db/schema";
 import { CsrNotMemberError, listCompanyInquiries } from "@/lib/tim-csr";
 
 export const dynamic = "force-dynamic";
@@ -18,12 +20,12 @@ export default async function TimCsrPage() {
   const session = await getServerSession();
   let view;
   try {
-    view = await listCompanyInquiries(prisma, session?.user?.id);
+    view = await listCompanyInquiries(db, session?.user?.id);
   } catch (error) {
     if (error instanceof CsrNotMemberError) notFound();
     throw error;
   }
-  const programs = await prisma.program.findMany({ orderBy: { title: "asc" }, select: { id: true, title: true } });
+  const programs = await db.select({ id: program.id, title: program.title }).from(program).orderBy(asc(program.title));
 
   return (
     <div className="mx-auto max-w-3xl space-y-8 px-4 py-8">

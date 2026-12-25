@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import {
   buildCompanyImpactReport,
   csrErrorToHttp,
@@ -16,7 +16,7 @@ import {
 export async function GET() {
   const session = await getServerSession();
   try {
-    const report = await buildCompanyImpactReport(prisma, session?.user?.id);
+    const report = await buildCompanyImpactReport(db, session?.user?.id);
     return new NextResponse(renderImpactReportMarkdown(report), {
       status: 200,
       headers: {

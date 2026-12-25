@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { pendingAdminGrantRequests } from "@/lib/assignments";
 
 /**
@@ -11,6 +11,6 @@ import { pendingAdminGrantRequests } from "@/lib/assignments";
  * confirm on POST .../[requestId]/decision. ADMIN only.
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async () => {
-  const requests = await pendingAdminGrantRequests(prisma);
+  const requests = await pendingAdminGrantRequests(db);
   return NextResponse.json({ requests }, { status: 200 });
 });

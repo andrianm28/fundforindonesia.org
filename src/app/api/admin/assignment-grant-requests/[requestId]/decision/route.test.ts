@@ -1,5 +1,8 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
+import type { Database } from "@/db";
+import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../../../tests/support/assignment-world";
 
 /**
  * POST /api/admin/assignment-grant-requests/[requestId]/decision (ticket
@@ -9,38 +12,25 @@ import { NextRequest } from "next/server";
  *   { decision: "withdraw" }          -- the proposer cancels their own proposal.
  *
  * The route owns only the ADMIN assignment gate and the HTTP shape; the
- * two-person rule and the conditional write live in @/lib/assignments.
+ * two-person rule and the conditional write live in @/lib/assignments, run
+ * here against a real Postgres (drizzle-migration 04).
  */
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => {
-  const tx = {
-    assignmentGrantRequest: {
-      findUnique: vi.fn(),
-      updateMany: vi.fn(),
-    },
-    userAssignment: {
-      upsert: vi.fn(),
-    },
-    assignmentAuditEntry: {
-      create: vi.fn(),
-    },
-    notification: {
-      create: vi.fn(),
-    },
-  };
-  return { prisma: { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) } };
-});
+const holder = vi.hoisted(() => ({}) as { db: Database });
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
+}));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { POST } from "./route";
 
+const world = setUpAssignmentDb("decision", holder);
 const mockSession = getServerSession as unknown as Mock;
-const mockFindUnique = prisma.assignmentGrantRequest.findUnique as unknown as Mock;
-const mockUpdateMany = prisma.assignmentGrantRequest.updateMany as unknown as Mock;
-const mockUpsert = prisma.userAssignment.upsert as unknown as Mock;
+const PENDING = { id: "req-1", userId: "user-2", proposedById: "admin-1" };
 
 function post(body: unknown): Promise<Response> {
   return POST(
@@ -52,13 +42,11 @@ function post(body: unknown): Promise<Response> {
   );
 }
 
-describe("POST /api/admin/assignment-grant-requests/[requestId]/decision", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/admin/assignment-grant-requests/[requestId]/decision", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: "admin-2", assignments: ["ADMIN"] } });
-    mockFindUnique.mockResolvedValue({ id: "req-1", userId: "user-2", proposedById: "admin-1", outcome: "PENDING" });
-    mockUpdateMany.mockResolvedValue({ count: 1 });
-    mockUpsert.mockResolvedValue({ userId: "user-2", assignment: "ADMIN" });
+    await world.reset({ requests: [PENDING] });
   });
 
   it("returns 401 when unauthenticated", async () => {
@@ -81,8 +69,8 @@ describe("POST /api/admin/assignment-grant-requests/[requestId]/decision", () =>
     const data = await response.json();
 
     expect(response.status).toBe(200);
-    expect(data.action).toBe("GRANTED");
-    expect(mockUpsert).toHaveBeenCalledOnce();
+    expect(data).toEqual({ requestId: "req-1", userId: "user-2", action: "GRANTED" });
+    expect(await world.held()).toEqual(["user-2:ADMIN"]);
   });
 
   it("refuses confirming when the acting Admin is the proposer", async () => {
@@ -92,7 +80,7 @@ describe("POST /api/admin/assignment-grant-requests/[requestId]/decision", () =>
 
     expect(response.status).toBe(403);
     expect(data.code).toBe("ASSIGNMENT_SELF_CONFIRMATION");
-    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(await world.held()).toEqual([]);
   });
 
   it("refuses confirming when the acting Admin is the grantee", async () => {
@@ -105,13 +93,13 @@ describe("POST /api/admin/assignment-grant-requests/[requestId]/decision", () =>
   });
 
   it("returns 404 for a request that does not exist", async () => {
-    mockFindUnique.mockResolvedValue(null);
+    await world.reset();
     const response = await post({ decision: "confirm" });
     expect(response.status).toBe(404);
   });
 
   it("returns 409 confirming a request already decided under a race", async () => {
-    mockUpdateMany.mockResolvedValue({ count: 0 });
+    await world.reset({ requests: [{ ...PENDING, outcome: "WITHDRAWN" }] });
     const response = await post({ decision: "confirm" });
     const data = await response.json();
     expect(response.status).toBe(409);
@@ -124,8 +112,8 @@ describe("POST /api/admin/assignment-grant-requests/[requestId]/decision", () =>
     const data = await response.json();
 
     expect(response.status).toBe(200);
-    expect(data.action).toBe("WITHDRAWN");
-    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(data).toEqual({ requestId: "req-1", userId: "user-2", action: "WITHDRAWN" });
+    expect(await world.held()).toEqual([]);
   });
 
   it("refuses withdrawing someone else's proposal", async () => {
