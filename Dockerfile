@@ -105,6 +105,8 @@ COPY package.json /tmp/package.json
 # package.json's "overrides" (e.g. effect, which @prisma/config pins to a
 # version with a known advisory) apply here too: npm reads them from the
 # project's own package.json, so one with only the overrides is written first.
+# ALPINE_PATCH_DATE: see the runner stage.
+ARG ALPINE_PATCH_DATE=""
 RUN node -e 'const o = require("/tmp/package.json").overrides || {}; require("fs").writeFileSync("package.json", JSON.stringify({ private: true, overrides: Object.fromEntries(Object.entries(o).filter(([, v]) => !v.startsWith("$"))) }))' \
     && versions="$(node -e 'const p = require("/tmp/package-lock.json").packages; console.log(["prisma", "dotenv"].map((n) => n + "@" + p["node_modules/" + n].version).join(" "))')" \
     && npm install --no-save --no-package-lock --no-audit --no-fund $versions \
@@ -159,6 +161,9 @@ ENV HOSTNAME="0.0.0.0"
 # Alpine packages patched since the base image was cut (musl, zlib, ...), and
 # no npm, npx or corepack: the server runs `node server.js` only, and npm's own
 # bundled modules carried fixable HIGH advisories that Trivy (cd.yml) blocks.
+# cd.yml passes the day it builds: without a value that changes, this layer comes
+# from the build cache and the patches stay as old as the cache.
+ARG ALPINE_PATCH_DATE=""
 RUN apk upgrade --no-cache \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack

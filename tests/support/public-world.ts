@@ -26,6 +26,10 @@ export type PrayerSeed = Partial<Insert<typeof schema.prayer>> & {
   id: string;
   campaignId: string;
   isAnonymous?: boolean;
+  /** The Prayer's Donation; settled unless said otherwise. */
+  paymentStatus?: string;
+  /** Pays that Donation with a sandbox (beta) Payment. */
+  sandbox?: boolean;
 };
 export type PaymentSeed = { campaignId: string; amount: number; sandbox: boolean; status?: 'PENDING' | 'PAID' | 'REFUNDED' };
 
@@ -119,11 +123,26 @@ async function insertAll(db: Database, seed: WorldSeed): Promise<void> {
         campaignId: p.campaignId,
         donorId: p.userId ?? null,
         isAnonymous: p.isAnonymous ?? false,
+        paymentStatus: p.paymentStatus ?? 'confirmed',
       })),
     );
     await db.insert(schema.prayer).values(
       seed.prayers.map((p) => ({ ...p, text: p.text ?? `doa ${p.id}`, donationId: `donation-${p.id}` })),
     );
+    const sandbox = seed.prayers.filter((p) => p.sandbox);
+    if (sandbox.length) {
+      await db.insert(schema.payment).values(
+        sandbox.map((p) => ({
+          donationId: `donation-${p.id}`,
+          provider: 'test',
+          method: 'qris',
+          providerRef: `ref-prayer-${p.id}`,
+          amount: 10_000,
+          status: 'PAID' as const,
+          sandbox: true,
+        })),
+      );
+    }
   }
   if (seed.highlights?.length) {
     await db.insert(schema.prayerHighlight).values(seed.highlights.map((h) => ({ markedById: FUNDRAISER, ...h })));

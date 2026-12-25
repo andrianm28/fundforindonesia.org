@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import type { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
   WebhookEventNotFoundError,
@@ -55,6 +55,31 @@ export const WEBHOOK_OUTCOMES_NEEDING_REVIEW: readonly WebhookOutcome[] = [
   WEBHOOK_OUTCOME.UNKNOWN_PAYMENT,
   WEBHOOK_OUTCOME.LATE_SETTLEMENT_REFUND_FAILED,
 ];
+
+/**
+ * How long a received event may stay unfinished before it is an Admin's
+ * problem. Handling one takes seconds; one still open after this failed (the
+ * provider got a 500, or the event named a Payment of another provider or
+ * merchant) and nothing here will pick it up again until it is redelivered.
+ */
+const UNFINISHED_EVENT_GRACE_MS = 15 * 60 * 1000;
+
+/**
+ * THE rule for which webhook events an Admin must look at, shared by the
+ * reconciliation queue, the alert email and "tandai selesai", so none of the
+ * three can miss an event another one shows. Not yet closed by an Admin, and
+ * either decided with an outcome that needs review, or received and never
+ * finished (`processedAt` null): the Donor may have paid and nothing says so.
+ */
+export function webhookEventNeedsReviewWhere(now: Date) {
+  return {
+    resolvedAt: null,
+    OR: [
+      { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] } },
+      { processedAt: null, receivedAt: { lt: new Date(now.getTime() - UNFINISHED_EVENT_GRACE_MS) } },
+    ],
+  } satisfies Prisma.WebhookEventWhereInput;
+}
 
 const MAX_SANITIZED_ERROR_LENGTH = 200;
 
@@ -133,15 +158,18 @@ export async function recordChargeWriteFailure(
 
 /**
  * The Admin's work list for money that may sit at a provider with no booking
- * (ticket 63): webhook events whose outcome is in WEBHOOK_OUTCOMES_NEEDING_REVIEW
- * and not yet closed by an Admin (resolveWebhookEvent), and unresolved ChargeWriteFailure rows, oldest first. Read-only, and the
+ * (ticket 63): webhook events that need review (webhookEventNeedsReviewWhere)
+ * and unresolved ChargeWriteFailure rows, oldest first. Read-only, and the
  * webhook payload is left out on purpose: it can carry a Donor's details, and the
  * provider, outcome and event id are what an Admin matches in the dashboard.
  */
-export async function listReconciliationQueue(db: Pick<PrismaClient, 'webhookEvent' | 'chargeWriteFailure'>) {
+export async function listReconciliationQueue(
+  db: Pick<PrismaClient, 'webhookEvent' | 'chargeWriteFailure'>,
+  now: Date = new Date(),
+) {
   const [webhookEvents, chargeWriteFailures] = await Promise.all([
     db.webhookEvent.findMany({
-      where: { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] }, resolvedAt: null },
+      where: webhookEventNeedsReviewWhere(now),
       orderBy: { receivedAt: 'asc' },
       select: { id: true, provider: true, providerEventId: true, outcome: true, receivedAt: true, processedAt: true },
     }),
@@ -174,7 +202,7 @@ const MAX_RESOLUTION_NOTE_LENGTH = 1000;
  *
  * The note is required: closing an item that may hold money at the provider
  * with no words is how it gets forgotten. The write is one guarded UPDATE
- * (outcome needs review AND not yet closed), so two Admins pressing it at once
+ * (needs review AND not yet closed), so two Admins pressing it at once
  * close it once and the second is told it is already closed. Closing moves no
  * money and posts nothing to the ledger.
  */
@@ -189,9 +217,10 @@ export async function resolveWebhookEvent(
   if (note.length > MAX_RESOLUTION_NOTE_LENGTH) {
     throw new WebhookResolutionInvalidError(`Catatan paling banyak ${MAX_RESOLUTION_NOTE_LENGTH} karakter.`);
   }
+  const now = params.now ?? new Date();
   const closed = await db.webhookEvent.updateMany({
-    where: { id: params.eventId, outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] }, resolvedAt: null },
-    data: { resolvedAt: params.now ?? new Date(), resolvedById: params.actorId, resolutionNote: note },
+    where: { id: params.eventId, ...webhookEventNeedsReviewWhere(now) },
+    data: { resolvedAt: now, resolvedById: params.actorId, resolutionNote: note },
   });
   if (closed.count === 1) return;
   const exists = await db.webhookEvent.findUnique({ where: { id: params.eventId }, select: { id: true } });

@@ -131,10 +131,8 @@ function effectivelyActiveWhere(now: Date): SQL {
  * Campaign's title, slug or id says nothing, so a newly seeded fiction is
  * hidden by being flagged, not by being recognised.
  *
- * A public feed that reaches a Campaign through another record needs the same
- * clause: a Prayer names the Campaign it was left on and links to it, so the
- * platform-wide Prayer feed excludes them the same way
- * (src/app/api/prayers/route.ts, src/app/page.tsx).
+ * A public feed that reaches a Campaign through another record excludes them
+ * the same way, through `feedCampaignWhere`.
  */
 const notADemoCampaign = (): SQL => eq(campaignTable.isDemo, false);
 
@@ -246,8 +244,8 @@ export async function listableCampaignWhere(
   return and(await catalogueDemoWhere(db, now, options), effectivelyActiveWhere(now), zakatHidden)!;
 }
 
-/** The effective statuses whose Campaign pages the sitemap lists. */
-const SITEMAP_STATUSES: readonly CampaignStatus[] = [
+/** The effective statuses the public may be sent to: the sitemap and the Prayer feeds. */
+const LINKABLE_STATUSES: readonly CampaignStatus[] = [
   CampaignStatus.ACTIVE,
   CampaignStatus.EXPIRED,
   CampaignStatus.COMPLETED,
@@ -265,7 +263,26 @@ const SITEMAP_STATUSES: readonly CampaignStatus[] = [
  * Campaign; prd-compliance 26).
  */
 export function sitemapCampaignWhere(): SQL {
-  return and(notADemoCampaign(), inArray(campaignTable.lifecycleStatus, [...SITEMAP_STATUSES]))!;
+  return and(notADemoCampaign(), inArray(campaignTable.lifecycleStatus, [...LINKABLE_STATUSES]))!;
+}
+
+/**
+ * The Campaigns a platform-wide feed may name when it reaches them through
+ * another record: a Prayer names the Campaign it was left on and links to it.
+ * An ended Campaign stays, as in the sitemap; a Suspended or Cancelled one is
+ * named nowhere, a zakat one only while the module is on (its page is a 404
+ * otherwise), and a Demo Campaign follows the catalogue.
+ */
+export async function feedCampaignWhere(
+  db: DrizzleReader,
+  now: Date,
+  options: { includeDemo?: boolean } = {}
+): Promise<SQL> {
+  return and(
+    await catalogueDemoWhere(db, now, options),
+    inArray(campaignTable.lifecycleStatus, [...LINKABLE_STATUSES]),
+    (await zakatSwitchedOn(db)) ? undefined : ne(campaignTable.kind, 'ZAKAT'),
+  )!;
 }
 
 /**

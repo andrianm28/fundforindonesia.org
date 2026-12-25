@@ -380,8 +380,14 @@ export default async function AdminReconciliationPage() {
                     <td className={td}>{formatWhen(event.receivedAt)}</td>
                     <td className={td}>{event.provider}</td>
                     <td className={td}>
-                      {OUTCOME_LABEL[event.outcome ?? ''] ?? event.outcome}{' '}
-                      <span className="text-xs text-gray-400">({event.outcome})</span>
+                      {event.outcome === null ? (
+                        'Gagal diproses, belum dibukukan: kirim ulang dari dashboard penyedia'
+                      ) : (
+                        <>
+                          {OUTCOME_LABEL[event.outcome] ?? event.outcome}{' '}
+                          <span className="text-xs text-gray-400">({event.outcome})</span>
+                        </>
+                      )}
                     </td>
                     <td className={td}>{event.providerEventId}</td>
                     <td className={td}>

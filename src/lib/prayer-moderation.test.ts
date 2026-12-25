@@ -50,8 +50,14 @@ const NOW = new Date('2026-11-11T03:00:00Z');
 const LATER = new Date('2026-11-12T03:00:00Z');
 
 describe('publicPrayerWhere', () => {
-  it('leaves out hidden and deleted Prayers', () => {
-    expect(publicPrayerWhere()).toEqual({ hidden: false, deletedAt: null });
+  // What it lets through is tested on a real database:
+  // src/__tests__/integration/public-prayer-rule-real-db.test.ts.
+  it('leaves out moderated Prayers and those whose Donation has not settled with real money', () => {
+    expect(publicPrayerWhere()).toEqual({
+      hidden: false,
+      deletedAt: null,
+      donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
+    });
   });
 });
 

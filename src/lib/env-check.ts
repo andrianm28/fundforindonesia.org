@@ -1,4 +1,6 @@
 import { loadFieldKeys } from './field-encryption';
+import { isBetaSandbox } from './deploy-environment';
+import { requestedMailProvider, smtpConfigFromEnv } from './mail/config';
 import { betaSandboxEnvRefusals } from './payments/production-readiness';
 import { firstSetEnv, merchantEnvKeys } from './payments/merchant';
 
@@ -57,6 +59,36 @@ function checkAuthUrl(raw: string | undefined, problems: string[]): void {
 }
 
 /**
+ * Everyone signs in with a code sent by email, and an Admin or Verifier has no
+ * other way in (ADR 0026). Without a working Mailer the site would come up
+ * healthy with every operator locked out, and `login-code` still answers
+ * "sent". This proves the configuration is complete, not that the relay accepts
+ * it: send a test email before a deploy that changes it.
+ */
+function checkMail(problems: string[]): void {
+  // The CI e2e job and the image smoke test run without a relay, and mark
+  // themselves the same way as for the auth URL.
+  if (process.env.ALLOW_LOCAL_AUTH_URL === '1') return;
+  const problem = mailProblem();
+  if (!problem) return;
+  // Staging may run without a relay, so there it is said loudly, not refused.
+  if (isBetaSandbox()) console.warn(`mail_not_configured: ${problem}`);
+  else problems.push(problem);
+}
+
+function mailProblem(): string | null {
+  if (requestedMailProvider().toLowerCase() !== 'smtp') {
+    return 'MAIL_PROVIDER must be smtp or unset: login codes are sent by email';
+  }
+  try {
+    smtpConfigFromEnv();
+    return null;
+  } catch (e) {
+    return `login codes are sent by email, but ${e instanceof Error ? e.message : 'SMTP is not configured'}`;
+  }
+}
+
+/**
  * ADR 0027: each Sumopod merchant has its own webhook secret, and the signature
  * check is what tells the two merchants' deliveries apart. The same secret on
  * both makes a delivery signed for one verify on the other's URL; the Payment's
@@ -104,6 +136,7 @@ export function assertProductionEnv(): void {
   }
 
   checkAuthUrl(process.env.NEXTAUTH_URL, problems);
+  checkMail(problems);
 
   // The public beta moves no real money (ticket rilis-1-benda/94): refuse to
   // boot it beside any live payment credential rather than find out from a

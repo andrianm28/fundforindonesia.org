@@ -3,7 +3,7 @@ import { db } from '@/db';
 import { campaignCards } from '@/db/campaign-cards';
 import { campaign as campaignTable, category as categoryTable } from '@/db/schema';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
-import { catalogueDemoWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
+import { feedCampaignWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import QuickActionTiles from '@/components/home/QuickActionTiles';
 import { UrgentCampaigns } from '@/components/home/UrgentCampaigns';
@@ -122,7 +122,7 @@ export default async function HomePage() {
   // most one read (subject-guard's showDemoCampaigns).
   const includeDemo = await showDemoCampaigns(db, now);
   const listable = await listableCampaignWhere(db, now, { includeDemo });
-  const prayerCampaign = await catalogueDemoWhere(db, now, { includeDemo });
+  const prayerCampaign = await feedCampaignWhere(db, now, { includeDemo });
   const [urgentCampaigns, newCampaigns, featuredCampaigns, recentPrayers] = await Promise.all([
     campaignCards(db, and(listable, eq(campaignTable.isUrgent, true))!).limit(10),
     campaignCards(db, listable).orderBy(desc(campaignTable.createdAt)).limit(10),

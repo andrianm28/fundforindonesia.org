@@ -229,6 +229,13 @@ jobs:
             org.fundforindonesia.ops.deploy-sh.sha256=${{ steps.ops.outputs.deploy-sh }}
             org.fundforindonesia.ops.compose-prod.sha256=${{ steps.ops.outputs.compose-prod }}
 
+      # Read once, so every build below gets the same date even past midnight.
+      # A new date makes the Dockerfile's `apk upgrade` run instead of coming
+      # from the layer cache, which would keep shipping old Alpine packages.
+      - name: Date the Alpine patches
+        id: patch-date
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       # Build both targets into the local Docker engine first, so they can be
       # smoke-run and scanned before anything is pushed: :latest never moves
       # to an image that failed either check. The push steps below repeat the
@@ -247,6 +254,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: &build-args |
             APP_REVISION=${{ env.SHA }}
+            ALPINE_PATCH_DATE=${{ steps.patch-date.outputs.date }}
             NEXT_PUBLIC_BASE_URL=${{ vars.NEXT_PUBLIC_BASE_URL || 'https://fundforindonesia.org' }}
             NEXTAUTH_URL=${{ vars.NEXTAUTH_URL || 'https://galang.fundforindonesia.org' }}
             NEXT_PUBLIC_DONATIONS_ENABLED=${{ vars.NEXT_PUBLIC_DONATIONS_ENABLED || 'false' }}
@@ -264,6 +272,8 @@ jobs:
           provenance: false
           tags: local/migrate:candidate
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ALPINE_PATCH_DATE=${{ steps.patch-date.outputs.date }}
           cache-from: type=gha,scope=migrate
           cache-to: type=gha,mode=max,scope=migrate
 
@@ -373,6 +383,8 @@ jobs:
           provenance: mode=max,version=v1
           tags: ${{ env.IMAGE }}:${{ env.SHA }}-migrate
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ALPINE_PATCH_DATE=${{ steps.patch-date.outputs.date }}
           cache-from: type=gha,scope=migrate
 
       # Staging (stg.fundforindonesia.org) runs the same commit as a separate
@@ -380,7 +392,7 @@ jobs:
       # time: the production image would link to, and sign in on, production.
       # Same Dockerfile target and the same buildx cache, so only the layers
       # that inline those values differ from the image scanned above. It reuses
-      # this commit's migrate image (no build args there). The host's staging
+      # this commit's migrate image (no site URL in it). The host's staging
       # timer (ops/deploy-staging.sh) pulls :staging, which only moves to
       # main's head, like :latest. Its values are public, so variables
       # (STAGING_*), each defaulting to staging's own address; staging is a
@@ -400,6 +412,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_REVISION=${{ env.SHA }}
+            ALPINE_PATCH_DATE=${{ steps.patch-date.outputs.date }}
             NEXT_PUBLIC_BASE_URL=${{ vars.STAGING_NEXT_PUBLIC_BASE_URL || 'https://stg.fundforindonesia.org' }}
             NEXTAUTH_URL=${{ vars.STAGING_NEXTAUTH_URL || 'https://stg.fundforindonesia.org' }}
             NEXT_PUBLIC_DONATIONS_ENABLED=${{ vars.STAGING_NEXT_PUBLIC_DONATIONS_ENABLED || 'true' }}

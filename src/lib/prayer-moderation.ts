@@ -1,33 +1,53 @@
-import { and, eq, isNull, type SQL } from 'drizzle-orm';
-import { prayer } from '@/db/schema';
+import { and, eq, exists, isNull, notExists, type SQL } from 'drizzle-orm';
+import { QueryBuilder } from 'drizzle-orm/pg-core';
+import { donation, payment, prayer } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 
 /**
  * Prayer (doa) moderation (PKS Pasal 3.7c). A Verifier or an Admin may hide a
  * Prayer, show it again, or delete it (a soft delete: the row stays, with who
  * and when). A hidden or deleted Prayer is out of every public list.
- *
- * `publicPrayerCondition()` is THE public rule: every reader that shows Prayers
- * to visitors (the Campaign page and Prayer Wall feeds, the home page) puts it
- * in its query, and `publicPrayerWhere()` is the same for one still on Prisma
- * (Aamiin, the Admin's curation screen); nobody writes `hidden: false`
- * themselves.
  */
 export const PRAYER_MODERATION_ACTIONS = ['hide', 'show', 'delete'] as const;
 export type PrayerModerationAction = (typeof PRAYER_MODERATION_ACTIONS)[number];
 
-export function publicPrayerWhere(): Prisma.PrayerWhereInput {
-  return { hidden: false, deletedAt: null };
+/**
+ * THE public Prayer rule. Every reader that shows Prayers to visitors (the
+ * Campaign page and Prayer Wall feeds, the home page, Aamiin) puts it in its
+ * query, as `publicPrayerCondition()` in Drizzle or `publicPrayerWhere()` in
+ * Prisma (Aamiin and the Admin's curation screen, until those move); nobody writes `hidden: false` themselves. A Prayer is public when
+ *  - no moderator hid or deleted it;
+ *  - its Donation settled with real money. The row is written at checkout,
+ *    before anything is paid (src/app/api/donations/route.ts), so the rule, not
+ *    the row's existence, is what makes it a Donor's. A sandbox Payment does
+ *    not count (src/lib/money/counted-payment.ts).
+ *
+ * Which Campaigns a platform-wide feed may name is a separate rule:
+ * `feedCampaignWhere` in src/lib/subject-guard.ts.
+ */
+export function publicPrayerWhere() {
+  return {
+    hidden: false,
+    deletedAt: null,
+    donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
+  } satisfies Prisma.PrayerWhereInput;
 }
 
-/** The same rule as a Drizzle condition on the Prayer table (drizzle-migration 03). */
+/**
+ * The same rule as a Drizzle condition on the Prayer table. It looks the
+ * Donation up itself, so a query need not join it for the rule to hold.
+ */
 export function publicPrayerCondition(): SQL {
-  return and(eq(prayer.hidden, false), isNull(prayer.deletedAt))!;
-}
-
-/** The same rule for a Prayer already in hand. */
-export function isPublicPrayer(prayer: { hidden: boolean; deletedAt: Date | null }): boolean {
-  return !prayer.hidden && !prayer.deletedAt;
+  const query = new QueryBuilder();
+  const sandboxPayment = query
+    .select({ id: payment.id })
+    .from(payment)
+    .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true)));
+  const settledDonation = query
+    .select({ id: donation.id })
+    .from(donation)
+    .where(and(eq(donation.id, prayer.donationId), eq(donation.paymentStatus, 'confirmed'), notExists(sandboxPayment)));
+  return and(eq(prayer.hidden, false), isNull(prayer.deletedAt), exists(settledDonation))!;
 }
 
 /**

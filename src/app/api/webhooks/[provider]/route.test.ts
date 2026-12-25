@@ -1251,6 +1251,31 @@ describe('POST /api/webhooks/[provider]', () => {
     }
   });
 
+  it('reports an unexpected failure to error monitoring, sanitized: the console alone reaches nobody', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', send);
+    vi.stubEnv('SENTRY_DSN', 'https://publickey@errors.example.test/7');
+    try {
+      mockGetPaymentProvider.mockReturnValue({ parseWebhook: vi.fn().mockResolvedValue(PAID_EVENT) });
+      mockWebhookEventCreate.mockRejectedValue(new Error('insert failed for donor@example.com'));
+
+      const response = await POST(createRequest(), routeContext());
+
+      expect(response.status).toBe(500);
+      expect(send).toHaveBeenCalledTimes(1);
+      const [url, init] = send.mock.calls[0] as [string, { body: string }];
+      expect(url).toBe('https://errors.example.test/api/7/store/');
+      expect(init.body).toContain('insert failed');
+      expect(init.body).toContain('payment_webhook_failed');
+      expect(init.body).not.toContain('donor@example.com');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
   it('is idempotent on a replayed event that already finished: the existing processed row short-circuits before any Payment lookup', async () => {
     mockGetPaymentProvider.mockReturnValue({ parseWebhook: vi.fn().mockResolvedValue(PAID_EVENT) });
     // Simulates the @@unique([provider, providerEventId]) constraint firing

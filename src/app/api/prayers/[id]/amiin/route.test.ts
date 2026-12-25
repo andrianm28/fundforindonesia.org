@@ -26,7 +26,10 @@ vi.mock('@/lib/auth', () => ({ getServerSession: async () => state.session }));
 vi.mock('@/lib/prisma', () => {
   const db = {
     prayer: {
-      findUnique: async ({ where }: { where: { id: string } }) => state.prayers.get(where.id) ?? null,
+      findFirst: async ({ where }: { where: { id: string; hidden: boolean; deletedAt: null } }) => {
+        const p = state.prayers.get(where.id);
+        return p && p.hidden === where.hidden && p.deletedAt === where.deletedAt ? p : null;
+      },
       findUniqueOrThrow: async ({ where }: { where: { id: string } }) => ({ ...state.prayers.get(where.id)! }),
       updateMany: async ({
         where,
