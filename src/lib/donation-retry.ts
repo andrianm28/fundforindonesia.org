@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { PaymentProviderNotConfiguredError } from '@/lib/payments';
 import { resolveActivePaymentProvider } from '@/lib/payments/active-provider';
-import { donationsEnabled, sandboxInProductionReason, DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
+import { CAMPAIGN_FULL_MESSAGE, donationsEnabled, sandboxInProductionReason, DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
 import { donationsSwitchedOff } from '@/lib/operations';
 import { zakatCheckoutRefusal } from '@/lib/zakat';
 import { campaignAcceptsDonations, donationBlock } from '@/lib/campaign-lifecycle';
@@ -257,6 +257,7 @@ function retryUnderLock(donationId: string, authorize: RetryDonationParams['auth
       });
 
       if (!charged.ok) {
+        if (charged.reason === 'campaign_full') return { status: 409, body: { error: CAMPAIGN_FULL_MESSAGE } };
         console.error(`[donations/retry] charge failed for donation ${donation.id}: ${charged.reason}`);
         const error =
           charged.reason === 'method_unavailable'

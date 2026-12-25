@@ -394,9 +394,9 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const world = await seedWorld();
     await sweep(world, 2);
 
-    // Settlement debits GATEWAY_CLEARING by the Gross: each pot gained its own Payment only.
-    expect((await pot(false)) - liveBefore).toBe(LIVE.gross);
-    expect((await pot(true)) - testBefore).toBe(BETA.gross);
+    // Settlement adds the Gross less the provider's own fee: each pot gained its own Payment only.
+    expect((await pot(false)) - liveBefore).toBe(LIVE.gross - LIVE.providerFee);
+    expect((await pot(true)) - testBefore).toBe(BETA.gross - BETA.providerFee);
 
     // A Campaign past its deadline is reported dormant by its REAL balance only.
     await prisma.campaign.update({

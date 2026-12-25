@@ -1,8 +1,15 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 
-vi.mock('@/lib/contact-fields', () => ({
+vi.mock('@/lib/contact-fields', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/contact-fields')>()),
   readBankAccountNumber: vi.fn(() => '1234567890'),
   SELECT_BANK_ACCOUNT_NUMBER: { accountNumberCiphertext: true, accountNumberKeyId: true },
+}));
+
+const lockAndLoad = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/subject-guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/subject-guard')>()),
+  lockAndLoad,
 }));
 
 import { revealPayoutAccountNumber } from './payout-reveal';
@@ -15,7 +22,10 @@ function payout(overrides: Record<string, unknown> = {}) {
     status: 'APPROVED',
     requestedById: 'requester-1',
     approvedById: 'approver-1',
-    bankAccount: { accountNumberCiphertext: 'ct', accountNumberKeyId: 'k1' },
+    sandbox: false,
+    campaignId: 'campaign-1',
+    volunteerTripId: null,
+    bankAccount: { ownerId: 'requester-1', verifiedAt: new Date('2026-10-01'), accountNumberCiphertext: 'ct', accountNumberKeyId: 'k1' },
     ...overrides,
   };
 }
@@ -27,7 +37,62 @@ function prismaWith(found: unknown) {
   return { prisma: prisma as never, tx, create };
 }
 
+/** The Campaign behind the Payout, as lockAndLoad reads it under the lock. */
+function campaignState(overrides: Record<string, unknown> = {}) {
+  return { kind: 'campaign', id: 'campaign-1', ownerId: 'fundraiser-1', isDemo: false, effectiveStatus: 'ACTIVE', ...overrides };
+}
+
 describe('revealPayoutAccountNumber', () => {
+  beforeEach(() => {
+    lockAndLoad.mockReset().mockResolvedValue(campaignState());
+    vi.mocked(readBankAccountNumber).mockClear();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** Refused, with neither an audit row nor a decryption. */
+  async function expectRefused(found: unknown, error: string, revealedById = 'admin-3') {
+    const { prisma, create } = prismaWith(found);
+    await expect(revealPayoutAccountNumber(prisma, { payoutId: 'payout-1', revealedById })).rejects.toMatchObject({
+      name: error,
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(readBankAccountNumber).not.toHaveBeenCalled();
+  }
+
+  // Every rule completePayout refuses on, refused here first: a number nobody
+  // may pay into is a number nobody needs to see.
+  it.each(['SUSPENDED', 'CANCELLED'])('refuses while the Campaign is %s', async (effectiveStatus) => {
+    lockAndLoad.mockResolvedValue(campaignState({ effectiveStatus }));
+    await expectRefused(payout(), 'PayoutNotAllowedForStatusError');
+  });
+
+  it("refuses the Campaign's own Fundraiser acting as Admin", async () => {
+    await expectRefused(payout(), 'OwnSubjectConflictError', 'fundraiser-1');
+  });
+
+  it('refuses a destination that lost its verification or changed owner', async () => {
+    const { bankAccount } = payout();
+    await expectRefused(payout({ bankAccount: { ...bankAccount, verifiedAt: null } }), 'BankAccountNotEligibleError');
+    await expectRefused(payout({ bankAccount: { ...bankAccount, ownerId: 'other' } }), 'BankAccountNotEligibleError');
+  });
+
+  it('refuses a Payout marked failed while the reveal waited for the lock', async () => {
+    const { prisma, tx, create } = prismaWith(payout());
+    lockAndLoad.mockImplementation(async () => {
+      tx.payout.findUnique.mockResolvedValue(payout({ status: 'FAILED' }));
+      return campaignState();
+    });
+    await expect(revealPayoutAccountNumber(prisma, { payoutId: 'payout-1', revealedById: 'admin-3' })).rejects.toThrow(
+      InvalidPayoutStatusError,
+    );
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('refuses a beta Payout once the platform is live', async () => {
+    vi.stubEnv('BETA_SANDBOX', '');
+    await expectRefused(payout({ sandbox: true }), 'SandboxRowInLiveModeError');
+  });
+
   it('returns the number to the settling Admin and writes one audit row', async () => {
     const { prisma, create } = prismaWith(payout());
     const number = await revealPayoutAccountNumber(prisma, { payoutId: 'payout-1', revealedById: 'admin-3' });

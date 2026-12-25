@@ -50,7 +50,7 @@ import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from '@/lib/payments';
 import { CampaignStatus } from '@/generated/prisma/client';
-import { DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
+import { CAMPAIGN_FULL_MESSAGE, DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;
 const mockDonationCreate = prisma.donation.create as unknown as Mock;
@@ -176,6 +176,27 @@ describe('POST /api/donations charging through QRIS', () => {
     const response = await POST(createRequest(QRIS_BODY));
 
     expect(response.status).toBe(201);
+  });
+
+  it('refuses a Donation the Campaign counter could not hold, telling the Donor so, with no charge opened', async () => {
+    const provider = sumopodLike();
+    mockGetPaymentProvider.mockReturnValue(provider);
+    const campaign = await mockCampaignFindUnique();
+    mockCampaignFindUnique.mockResolvedValue({ ...campaign, collectedAmount: 1_999_999_999 });
+
+    const response = await POST(createRequest(QRIS_BODY));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toBe(CAMPAIGN_FULL_MESSAGE);
+    expect(provider.createCharge).not.toHaveBeenCalled();
+    expect(mockPaymentCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a single Donation above Rp1 miliar before anything is written', async () => {
+    const response = await POST(createRequest({ ...QRIS_BODY, amount: 1_000_000_001 }));
+
+    expect(response.status).toBe(400);
+    expect(mockDonationCreate).not.toHaveBeenCalled();
   });
 
   it('returns the hosted payment link the donor must be sent to', async () => {

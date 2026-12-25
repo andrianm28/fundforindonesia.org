@@ -20,3 +20,5 @@ The 18 September PRD asked whether payments would run through the same merchant 
 - Commingled funds cannot be unwound after the fact. A settled provider balance carries no record of which platform each rupiah arrived for, so this decision has to hold from the first real payment, not from the first audit.
 
 **Update, 10 November 2026 (pks-pemenuhan 04):** inside this platform's merchant account there are now two, `YAYASAN` and `BADAN_USAHA`, with a ledger tagged by entity and reconciliation per entity. See [ADR 0027](0027-two-merchant-accounts-inside-ffi.md). This record is otherwise left unedited.
+
+**Update, 25 December 2026:** the invariant above left out the provider's own fee. Settlement debits `GATEWAY_CLEARING` with the Gross, while the provider credits the merchant account with the Gross less its fee, so the Provider Balance equals `GATEWAY_CLEARING` less `PROVIDER_FEE`, less what has been withdrawn, paid out or refunded. `providerBalances` (src/lib/money/ledger.ts) reads both accounts. No journal changed.

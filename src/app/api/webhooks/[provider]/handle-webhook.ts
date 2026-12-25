@@ -15,7 +15,7 @@ import {
   InvalidWebhookSignatureError,
 } from '@/lib/payments';
 import { sandboxModeOf } from '@/lib/money/sandbox-mode';
-import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
+import { MAX_RUPIAH_AMOUNT, postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
 import { escrowReleaseAt } from '@/lib/money/escrow';
 import { notifyDonationConfirmed, notifyPaymentLapsed, notifyRegistrationConfirmed } from '@/lib/notifications';
 import { assertExactlyOnePaymentSubject } from '@/lib/money/payment-subject';
@@ -293,7 +293,7 @@ export async function handleProviderWebhook(
     // Ticket 52: a `paid` for a Payment already EXPIRED/FAILED is real money at
     // the provider, so it settles below instead of exiting here. After the
     // provider-match check above, so a mismatched event never settles late.
-    const lateOutcome = event.status === 'paid' ? lateSettlementOutcome(payment.status) : null;
+    let lateOutcome = event.status === 'paid' ? lateSettlementOutcome(payment.status) : null;
 
     if (payment.status !== PaymentStatus.PENDING && !lateOutcome) {
       // Already settled/failed/expired by an earlier delivery. Distinct from
@@ -398,10 +398,9 @@ export async function handleProviderWebhook(
         // 'PAID') is the database's own guarantee against that: whichever of
         // two sibling Payments commits PAID first wins, and the loser's
         // UPDATE raises a unique violation, caught below.
-        let updated: { count: number };
-        try {
-          updated = await tx.payment.updateMany({
-            where: { id: payment.id, status: payment.status },
+        const claimAs = (status: PaymentStatus) =>
+          tx.payment.updateMany({
+            where: { id: payment.id, status },
             data: {
               status: PaymentStatus.PAID,
               providerFee,
@@ -411,6 +410,20 @@ export async function handleProviderWebhook(
               escrowReleaseAt: releaseAt,
             },
           });
+        let updated: { count: number };
+        try {
+          updated = await claimAs(payment.status);
+          if (updated.count === 0) {
+            // Losing the row does not mean the money is booked: what changed it
+            // may have been an expiry or a failure committed since the read
+            // above, and a paid event after either one still settles (ADR 0021).
+            const current = await tx.payment.findUnique({ where: { id: payment.id }, select: { status: true } });
+            const late = current ? lateSettlementOutcome(current.status) : null;
+            if (current && late) {
+              updated = await claimAs(current.status);
+              lateOutcome = late;
+            }
+          }
         } catch (err) {
           if (isPrismaUniqueConstraintViolation(err)) {
             // Postgres has already put this transaction into an aborted
@@ -424,7 +437,8 @@ export async function handleProviderWebhook(
         }
 
         if (updated.count === 0) {
-          // Lost the race: another delivery already settled this Payment.
+          // Lost the race: another delivery already settled this Payment (the
+          // re-read above ruled out an expiry or a failure).
           // This event is still finished -- its outcome is "do nothing" --
           // so it still gets marked processed.
           await tx.webhookEvent.update({
@@ -538,10 +552,25 @@ export async function handleProviderWebhook(
           // accepted whatever the Campaign's status (PRD §7.2), so writing a
           // status here would also let a late payment overwrite a Suspension
           // or a Cancellation.
-          await tx.campaign.update({
-            where: { id: campaign.id },
+          //
+          // The counter is a 32-bit column. Checkout stops well short of its end
+          // (MAX_CAMPAIGN_COLLECTED), but charges opened together can still pass
+          // it, and an overflow here would roll back the whole settlement: money
+          // at the provider and in no book. The ledger is the record and this is
+          // a display figure, so the counter is what stays behind, and the
+          // reconciliation report shows the difference.
+          const counted = await tx.campaign.updateMany({
+            where: { id: campaign.id, collectedAmount: { lte: MAX_RUPIAH_AMOUNT - payment.amount } },
             data: { collectedAmount: { increment: payment.amount } },
           });
+          if (counted.count === 0) {
+            console.error(`[webhooks/${providerParam}] campaign ${campaign.id} counter is full, payment ${payment.id} booked without it`);
+            reportError(new Error('Campaign collectedAmount is full'), {
+              method: 'POST',
+              routePath: '/api/webhooks/[provider]',
+              tags: { event: 'campaign_counter_full', campaignId: campaign.id },
+            });
+          }
 
           // What the money just collected is worth looking at (prd-compliance
           // 38, PRD §"Anti penyalahgunaan"): a Donation above the
