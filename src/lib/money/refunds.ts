@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Kind, type Payment, type Prisma, type PrismaClient, type Refund } from '@/generated/prisma/client';
+import { Kind, type Payment, type Prisma, type PrismaClient, type Refund, type RefundStatus } from '@/generated/prisma/client';
 import { OwnSubjectConflictError } from '@/lib/capacity';
 import { lockAndLoad, requireNotOwnerAsAdmin } from '@/lib/subject-guard';
 import { requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';
@@ -154,6 +154,36 @@ async function poolBalanceFor(
   return subject.type === 'campaign'
     ? campaignBalance(tx, subject.campaignId, sandbox)
     : tripBalance(tx, subject.tripId, sandbox);
+}
+
+/** The Refunds still waiting for an Admin or a Donor: frozen, neither approved nor closed. */
+const UNDECIDED_REFUND_STATUSES: RefundStatus[] = ['REQUESTED', 'AWAITING_DONOR_DETAILS'];
+
+/**
+ * What the freezes of the subject's other undecided Refunds hold out of
+ * `account`, read off their journals. Call it under the subject's lock.
+ */
+async function otherUndecidedFreezes(
+  tx: Prisma.TransactionClient,
+  refund: Pick<Refund, 'id' | 'sandbox'>,
+  subject: LedgerSubject,
+  account: 'ESCROW_HOLD' | 'CAMPAIGN_BALANCE' | 'TRIP_BALANCE',
+): Promise<number> {
+  const others = await tx.refund.findMany({
+    where: {
+      id: { not: refund.id },
+      status: { in: UNDECIDED_REFUND_STATUSES },
+      sandbox: sandboxModeOf(refund),
+      payment:
+        subject.type === 'campaign'
+          ? { donation: { campaignId: subject.campaignId } }
+          : { registration: { batch: { tripId: subject.tripId } } },
+    },
+    select: { id: true },
+  });
+  const ids = others.map((r) => r.id);
+  const entries = await readRefundFreezeEntries(tx, ids);
+  return ids.reduce((sum, id) => sum + refundFreezeDebit(entries, id, account), 0);
 }
 
 /**
@@ -545,7 +575,18 @@ export async function approveRefund(
     }
 
     const source = sourceFor(payment, subject);
-    const poolBalance = await poolBalanceFor(tx, subject, source, sandboxModeOf(refund));
+    // The pool as it stands without the freezes of the OTHER Refunds nobody has
+    // decided yet. Each of those is an ask, not a cost: counted against this
+    // Refund, two open at once would have the platform pay for one the Campaign
+    // can pay itself, and rejecting the other then hands the Campaign that money.
+    // Each is judged against what is really left when its own turn comes.
+    //
+    // Not covered: when one of several approved Refunds FAILS later, its money
+    // returns to the pool while the platform keeps the shortfall it paid for
+    // another. Who should get that money back is not decided here.
+    const poolBalance =
+      (await poolBalanceFor(tx, subject, source, sandboxModeOf(refund))) +
+      (await otherUndecidedFreezes(tx, refund, subject, source));
 
     // This Refund's own fee shares, READ off the freeze createRefund posted,
     // not worked out again. createRefund split the Refund against the Refunds

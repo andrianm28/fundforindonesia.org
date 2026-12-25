@@ -9,6 +9,7 @@ import type { PaymentProvider } from '@/lib/payments';
 
 function makeDb() {
   return {
+    campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount: 0 }) },
     payment: {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'payment-1', ...data })),
     },

@@ -200,13 +200,15 @@ function makeTx(
     },
   );
   const refundFindMany = vi.fn(
-    async ({ where }: { where: { paymentId?: string; status?: { notIn: string[] }; createdAt?: { lt: Date } } } = { where: {} }) => {
+    async ({ where }: { where: { paymentId?: string; id?: { not: string }; status?: { notIn?: string[]; in?: string[] }; createdAt?: { lt: Date } } } = { where: {} }) => {
       if (options.priorRefunds !== undefined) {
         return options.priorRefunds;
       }
       return dynamicRefunds
         .filter((r) => !where?.paymentId || r.paymentId === where.paymentId)
-        .filter((r) => !where?.status || !where.status.notIn.includes(r.status))
+        .filter((r) => !where?.id || r.id !== where.id.not)
+        .filter((r) => !where?.status?.notIn?.includes(r.status))
+        .filter((r) => !where?.status?.in || where.status.in.includes(r.status))
         .filter((r) => !where?.createdAt || r.createdAt < where.createdAt.lt)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
         .map((r) => ({ id: r.id, amount: r.amount, status: r.status }));
@@ -1316,10 +1318,12 @@ function makeMultiPaymentTx(initialLedgerRows: LedgerRow[] = []) {
         return { ...row, payment: payments.get(row.paymentId as string) };
       }),
       findMany: vi.fn(
-        async ({ where }: { where: { paymentId?: string; status?: { notIn: string[] }; createdAt?: { lt: Date } } }) =>
+        async ({ where }: { where: { paymentId?: string; id?: { not: string }; status?: { notIn?: string[]; in?: string[] }; createdAt?: { lt: Date } } }) =>
           Array.from(refunds.values())
             .filter((r) => !where.paymentId || r.paymentId === where.paymentId)
-            .filter((r) => !where.status || !where.status.notIn.includes(r.status as string))
+            .filter((r) => !where.id || r.id !== where.id.not)
+            .filter((r) => !where.status?.notIn?.includes(r.status as string))
+            .filter((r) => !where.status?.in || where.status.in.includes(r.status as string))
             .filter((r) => !where.createdAt || (r.createdAt as Date) < where.createdAt.lt)
             .sort((a, b) => (a.createdAt as Date).getTime() - (b.createdAt as Date).getTime())
             .map((r) => ({ id: r.id, amount: r.amount, status: r.status })),

@@ -55,8 +55,8 @@ describe('balances can be read per merchant entity', () => {
     await providerBalances(tx as never);
     await providerBalances(tx as never, false, 'BADAN_USAHA');
     const [all, scoped] = tx.ledgerEntry.groupBy.mock.calls.map((c) => c[0].where);
-    expect(all).toEqual({ account: 'GATEWAY_CLEARING', sandbox: false });
-    expect(scoped).toEqual({ account: 'GATEWAY_CLEARING', sandbox: false, merchantEntity: 'BADAN_USAHA' });
+    expect(all).toEqual({ account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] }, sandbox: false });
+    expect(scoped).toEqual({ account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] }, sandbox: false, merchantEntity: 'BADAN_USAHA' });
   });
 
   it('collectionAccountBalance filters on the entity when asked', async () => {
