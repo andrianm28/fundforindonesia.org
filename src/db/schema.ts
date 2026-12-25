@@ -7,6 +7,10 @@
 //   no NOT VALID and never writes this schema anyway;
 // - enum array columns (`kinds`, `requestKinds`) are typed with their enum;
 // - timestamps use mode 'date' so rows carry Date objects, as Prisma's did;
+// - Prisma's client-side defaults are restated: `@default(cuid())` ids get
+//   `$defaultFn(createId)` (src/db/id.ts) and `@updatedAt` columns get
+//   `$defaultFn`/`$onUpdate` with the current time, so a Drizzle insert
+//   stores the same row a Prisma create did;
 // - index operator classes are left to Postgres' defaults (pull guessed wrong
 //   ones), except the trigram index on Campaign.title;
 // - SQL defaults and check bodies are written so the template literal keeps
@@ -15,6 +19,7 @@
 // src/db/schema-parity.test.ts proves this file matches the migrated database.
 import { pgTable, varchar, timestamp, text, integer, index, foreignKey, boolean, uniqueIndex, jsonb, check, doublePrecision, primaryKey, pgEnum } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
+import { createId } from "./id"
 
 export const abuseThresholdKind = pgEnum("AbuseThresholdKind", ['CAMPAIGN_REVIEW_GROSS', 'CAMPAIGN_AUDIT_GROSS', 'DONATION_REVIEW_AMOUNT', 'ACTIVE_CAMPAIGNS_PER_FUNDRAISER'])
 export const assignment = pgEnum("Assignment", ['VERIFIER', 'ADMIN'])
@@ -60,7 +65,7 @@ export const zakatAsnaf = pgEnum("ZakatAsnaf", ['FAKIR', 'MISKIN', 'AMIL', 'MUAL
 
 
 export const donation = pgTable("Donation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	amount: integer().notNull(),
 	isAnonymous: boolean().default(false).notNull(),
 	paymentMethod: text().notNull(),
@@ -98,7 +103,7 @@ export const donation = pgTable("Donation", {
 ]);
 
 export const campaignUpdate = pgTable("CampaignUpdate", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	title: text().notNull(),
 	content: text().notNull(),
 	images: text().array(),
@@ -115,7 +120,7 @@ export const campaignUpdate = pgTable("CampaignUpdate", {
 ]);
 
 export const notification = pgTable("Notification", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	type: text().notNull(),
 	title: text().notNull(),
 	message: text().notNull(),
@@ -148,7 +153,7 @@ export const disbursementLegacy = pgTable("Disbursement_legacy", {
 ]);
 
 export const category = pgTable("Category", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
 	slug: text().notNull(),
 	icon: text().notNull(),
@@ -161,7 +166,7 @@ export const category = pgTable("Category", {
 ]);
 
 export const account = pgTable("Account", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	type: text().notNull(),
 	provider: text().notNull(),
@@ -184,7 +189,7 @@ export const account = pgTable("Account", {
 ]);
 
 export const webhookEvent = pgTable("WebhookEvent", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	provider: text().notNull(),
 	providerEventId: text().notNull(),
 	payload: jsonb().notNull(),
@@ -208,7 +213,7 @@ export const webhookEvent = pgTable("WebhookEvent", {
 ]);
 
 export const bankAccount = pgTable("BankAccount", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	ownerId: text().notNull(),
 	bankCode: text().notNull(),
 	accountName: text().notNull(),
@@ -226,7 +231,7 @@ export const bankAccount = pgTable("BankAccount", {
 ]);
 
 export const refund = pgTable("Refund", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	paymentId: text().notNull(),
 	amount: integer().notNull(),
 	reason: text().notNull(),
@@ -234,7 +239,7 @@ export const refund = pgTable("Refund", {
 	approvedById: text(),
 	providerRef: text(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	requestedById: text().notNull(),
 	completedById: text(),
 	completedAt: timestamp({ precision: 3, mode: 'date' }),
@@ -287,7 +292,7 @@ export const refund = pgTable("Refund", {
 ]);
 
 export const payment = pgTable("Payment", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	donationId: text(),
 	provider: text().notNull(),
 	method: text().notNull(),
@@ -301,7 +306,7 @@ export const payment = pgTable("Payment", {
 	escrowReleaseAt: timestamp({ precision: 3, mode: 'date' }),
 	escrowReleasedAt: timestamp({ precision: 3, mode: 'date' }),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	registrationId: text(),
 	platformFee: integer().default(0).notNull(),
 	escrowHoldDays: integer().default(7).notNull(),
@@ -334,7 +339,7 @@ export const payment = pgTable("Payment", {
 ]);
 
 export const ledgerEntry = pgTable("LedgerEntry", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	account: ledgerAccount().notNull(),
 	direction: ledgerDirection().notNull(),
 	amount: integer().notNull(),
@@ -422,7 +427,7 @@ export const ledgerEntry = pgTable("LedgerEntry", {
 ]);
 
 export const volunteerBatch = pgTable("VolunteerBatch", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	tripId: text().notNull(),
 	startDate: timestamp({ precision: 3, mode: 'date' }).notNull(),
 	endDate: timestamp({ precision: 3, mode: 'date' }).notNull(),
@@ -431,7 +436,7 @@ export const volunteerBatch = pgTable("VolunteerBatch", {
 	minQuota: integer().notNull(),
 	status: volunteerBatchStatus().default('OPEN').notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("VolunteerBatch_status_idx").using("btree", table.status.asc().nullsLast()),
 	index("VolunteerBatch_tripId_idx").using("btree", table.tripId.asc().nullsLast()),
@@ -443,7 +448,7 @@ export const volunteerBatch = pgTable("VolunteerBatch", {
 ]);
 
 export const assignmentAuditEntry = pgTable("AssignmentAuditEntry", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	assignment: assignment().notNull(),
 	action: assignmentAuditAction().notNull(),
@@ -466,7 +471,7 @@ export const assignmentAuditEntry = pgTable("AssignmentAuditEntry", {
 ]);
 
 export const volunteerTrip = pgTable("VolunteerTrip", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	slug: text().notNull(),
 	title: text().notNull(),
 	description: text().notNull(),
@@ -478,7 +483,7 @@ export const volunteerTrip = pgTable("VolunteerTrip", {
 	status: volunteerTripStatus().default('DRAFT').notNull(),
 	fundraiserId: text().notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("VolunteerTrip_fundraiserId_idx").using("btree", table.fundraiserId.asc().nullsLast()),
 	index("VolunteerTrip_slug_idx").using("btree", table.slug.asc().nullsLast()),
@@ -492,7 +497,7 @@ export const volunteerTrip = pgTable("VolunteerTrip", {
 ]);
 
 export const campaignStatusChange = pgTable("CampaignStatusChange", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	action: campaignStatusChangeAction().notNull(),
 	fromStatus: campaignStatus(),
@@ -517,7 +522,7 @@ export const campaignStatusChange = pgTable("CampaignStatusChange", {
 ]);
 
 export const volunteerTripStatusChange = pgTable("VolunteerTripStatusChange", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	tripId: text().notNull(),
 	action: volunteerTripStatusChangeAction().notNull(),
 	fromStatus: volunteerTripStatus().notNull(),
@@ -541,7 +546,7 @@ export const volunteerTripStatusChange = pgTable("VolunteerTripStatusChange", {
 ]);
 
 export const cancellationRequest = pgTable("CancellationRequest", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	requestedById: text().notNull(),
 	reason: text().notNull(),
@@ -570,7 +575,7 @@ export const cancellationRequest = pgTable("CancellationRequest", {
 ]);
 
 export const campaignFlag = pgTable("CampaignFlag", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	verifierId: text().notNull(),
 	reason: text().notNull(),
@@ -599,7 +604,7 @@ export const campaignFlag = pgTable("CampaignFlag", {
 ]);
 
 export const identityVerification = pgTable("IdentityVerification", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	verifierId: text().notNull(),
 	verifiedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -619,13 +624,13 @@ export const identityVerification = pgTable("IdentityVerification", {
 ]);
 
 export const registration = pgTable("Registration", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	volunteerId: text().notNull(),
 	batchId: text().notNull(),
 	status: registrationStatus().default('HOLD').notNull(),
 	holdExpiresAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	attended: boolean().default(false).notNull(),
 }, (table) => [
 	index("Registration_batchId_idx").using("btree", table.batchId.asc().nullsLast()),
@@ -645,7 +650,7 @@ export const registration = pgTable("Registration", {
 ]);
 
 export const verificationChecklistAuditEntry = pgTable("VerificationChecklistAuditEntry", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	itemId: text().notNull(),
 	action: verificationChecklistAuditAction().notNull(),
 	before: jsonb(),
@@ -667,7 +672,7 @@ export const verificationChecklistAuditEntry = pgTable("VerificationChecklistAud
 ]);
 
 export const partnerOrganisationAuditEntry = pgTable("PartnerOrganisationAuditEntry", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	partnerOrganisationId: text().notNull(),
 	permitId: text(),
 	action: partnerOrganisationAuditAction().notNull(),
@@ -701,7 +706,7 @@ export const partnerOrganisationAuditEntry = pgTable("PartnerOrganisationAuditEn
 ]);
 
 export const platformFeeThreshold = pgTable("PlatformFeeThreshold", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	amount: integer().notNull(),
 	setById: text().notNull(),
 	setAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -715,7 +720,7 @@ export const platformFeeThreshold = pgTable("PlatformFeeThreshold", {
 ]);
 
 export const fundraisingPermit = pgTable("FundraisingPermit", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	partnerOrganisationId: text().notNull(),
 	number: text().notNull(),
 	issuer: text().notNull(),
@@ -739,13 +744,13 @@ export const fundraisingPermit = pgTable("FundraisingPermit", {
 ]);
 
 export const user = pgTable("User", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
 	password: text(),
 	avatar: text(),
 	donationBalance: integer().default(0).notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	emailCiphertext: text().notNull(),
 	emailHmac: text().notNull(),
 	emailHmacKeyId: text().notNull(),
@@ -759,7 +764,7 @@ export const user = pgTable("User", {
 ]);
 
 export const kindAuthorisation = pgTable("KindAuthorisation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	partnerOrganisationId: text().notNull(),
 	kind: kind().notNull(),
 	documentReference: text().notNull(),
@@ -784,7 +789,7 @@ export const kindAuthorisation = pgTable("KindAuthorisation", {
 ]);
 
 export const platformFeeRule = pgTable("PlatformFeeRule", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	scope: platformFeeScope().notNull(),
 	kind: kind(),
 	category: text(),
@@ -809,7 +814,7 @@ export const platformFeeRule = pgTable("PlatformFeeRule", {
 ]);
 
 export const receipt = pgTable("Receipt", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	donationId: text().notNull(),
 	token: text().notNull(),
 	sentAt: timestamp({ precision: 3, mode: 'date' }),
@@ -827,7 +832,7 @@ export const receipt = pgTable("Receipt", {
 ]);
 
 export const akadWakaf = pgTable("AkadWakaf", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	donationId: text().notNull(),
 	token: text().notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -842,7 +847,7 @@ export const akadWakaf = pgTable("AkadWakaf", {
 ]);
 
 export const program = pgTable("Program", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	slug: text().notNull(),
 	title: text().notNull(),
 	sector: sector().notNull(),
@@ -859,14 +864,14 @@ export const program = pgTable("Program", {
 	reportedAsOf: timestamp({ precision: 3, mode: 'date' }),
 	reportedNote: text(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("Program_sector_idx").using("btree", table.sector.asc().nullsLast()),
 	uniqueIndex("Program_slug_key").using("btree", table.slug.asc().nullsLast()),
 ]);
 
 export const duplicateSimilarityThreshold = pgTable("DuplicateSimilarityThreshold", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	threshold: doublePrecision().notNull(),
 	setById: text().notNull(),
 	setAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -880,7 +885,7 @@ export const duplicateSimilarityThreshold = pgTable("DuplicateSimilarityThreshol
 ]);
 
 export const manualContribution = pgTable("ManualContribution", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	amount: integer().notNull(),
 	campaignId: text(),
 	programId: text(),
@@ -894,7 +899,7 @@ export const manualContribution = pgTable("ManualContribution", {
 	reversedById: text(),
 	reversedAt: timestamp({ precision: 3, mode: 'date' }),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("ManualContribution_campaignId_status_idx").using("btree", table.campaignId.asc().nullsLast(), table.status.asc().nullsLast()),
 	index("ManualContribution_programId_status_idx").using("btree", table.programId.asc().nullsLast(), table.status.asc().nullsLast()),
@@ -927,7 +932,7 @@ export const manualContribution = pgTable("ManualContribution", {
 ]);
 
 export const campaignAuditMarker = pgTable("CampaignAuditMarker", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	cumulativeGross: integer().notNull(),
 	threshold: integer().notNull(),
@@ -942,7 +947,7 @@ export const campaignAuditMarker = pgTable("CampaignAuditMarker", {
 ]);
 
 export const donationReviewMarker = pgTable("DonationReviewMarker", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	donationId: text().notNull(),
 	campaignId: text().notNull(),
 	amount: integer().notNull(),
@@ -964,7 +969,7 @@ export const donationReviewMarker = pgTable("DonationReviewMarker", {
 ]);
 
 export const providerWithdrawal = pgTable("ProviderWithdrawal", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	provider: text().notNull(),
 	reference: text().notNull(),
 	amount: integer().notNull(),
@@ -992,7 +997,7 @@ export const providerWithdrawal = pgTable("ProviderWithdrawal", {
 ]);
 
 export const abuseThreshold = pgTable("AbuseThreshold", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	kind: abuseThresholdKind().notNull(),
 	value: integer().notNull(),
 	setById: text().notNull(),
@@ -1007,7 +1012,7 @@ export const abuseThreshold = pgTable("AbuseThreshold", {
 ]);
 
 export const bankAccountVerificationRequest = pgTable("BankAccountVerificationRequest", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	bankAccountId: text().notNull(),
 	outcome: verificationOutcome().default('PENDING').notNull(),
 	checkedBankCode: text(),
@@ -1039,7 +1044,7 @@ export const bankAccountVerificationRequest = pgTable("BankAccountVerificationRe
 ]);
 
 export const verificationRequest = pgTable("VerificationRequest", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	submittedById: text(),
 	submittedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -1080,7 +1085,7 @@ export const verificationRequest = pgTable("VerificationRequest", {
 ]);
 
 export const partnershipInquiryStatusChange = pgTable("PartnershipInquiryStatusChange", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	inquiryId: text().notNull(),
 	fromStatus: partnershipInquiryStatus().notNull(),
 	toStatus: partnershipInquiryStatus().notNull(),
@@ -1115,7 +1120,7 @@ export const partnershipInquiryStatusChange = pgTable("PartnershipInquiryStatusC
 ]);
 
 export const assignmentGrantRequest = pgTable("AssignmentGrantRequest", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	outcome: grantRequestOutcome().default('PENDING').notNull(),
 	proposedById: text().notNull(),
@@ -1146,7 +1151,7 @@ export const assignmentGrantRequest = pgTable("AssignmentGrantRequest", {
 ]);
 
 export const emailVerificationToken = pgTable("EmailVerificationToken", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	tokenHash: text().notNull(),
 	emailHmac: text().notNull(),
@@ -1164,7 +1169,7 @@ export const emailVerificationToken = pgTable("EmailVerificationToken", {
 ]);
 
 export const payoutBalanceCheck = pgTable("PayoutBalanceCheck", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	payoutId: text().notNull(),
 	checkedById: text().notNull(),
 	provider: text().notNull(),
@@ -1185,7 +1190,7 @@ export const payoutBalanceCheck = pgTable("PayoutBalanceCheck", {
 ]);
 
 export const bankAccountRevocation = pgTable("BankAccountRevocation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	bankAccountId: text().notNull(),
 	action: bankAccountRevocationAction().notNull(),
 	reason: text().notNull(),
@@ -1206,7 +1211,7 @@ export const bankAccountRevocation = pgTable("BankAccountRevocation", {
 ]);
 
 export const chargeWriteFailure = pgTable("ChargeWriteFailure", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	provider: text().notNull(),
 	providerRef: text().notNull(),
 	subjectType: text().notNull(),
@@ -1222,7 +1227,7 @@ export const chargeWriteFailure = pgTable("ChargeWriteFailure", {
 ]);
 
 export const usageReport = pgTable("UsageReport", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	payoutId: text().notNull(),
 	narrative: text().notNull(),
 	lineItems: jsonb().notNull(),
@@ -1254,7 +1259,7 @@ export const usageReport = pgTable("UsageReport", {
 ]);
 
 export const volunteerCertificate = pgTable("VolunteerCertificate", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	registrationId: text().notNull(),
 	code: text().notNull(),
 	volunteerName: text().notNull(),
@@ -1275,7 +1280,7 @@ export const volunteerCertificate = pgTable("VolunteerCertificate", {
 ]);
 
 export const paymentProviderSetting = pgTable("PaymentProviderSetting", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	provider: text().notNull(),
 	methods: text().array(),
 	setById: text().notNull(),
@@ -1290,7 +1295,7 @@ export const paymentProviderSetting = pgTable("PaymentProviderSetting", {
 ]);
 
 export const campaignTransfer = pgTable("CampaignTransfer", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	sourceId: text().notNull(),
 	targetId: text().notNull(),
 	amount: integer().notNull(),
@@ -1301,7 +1306,7 @@ export const campaignTransfer = pgTable("CampaignTransfer", {
 	decidedAt: timestamp({ precision: 3, mode: 'date' }),
 	decisionReason: text(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("CampaignTransfer_sourceId_status_idx").using("btree", table.sourceId.asc().nullsLast(), table.status.asc().nullsLast()),
 	index("CampaignTransfer_status_createdAt_idx").using("btree", table.status.asc().nullsLast(), table.createdAt.asc().nullsLast()),
@@ -1329,7 +1334,7 @@ export const campaignTransfer = pgTable("CampaignTransfer", {
 ]);
 
 export const payoutAccountReveal = pgTable("PayoutAccountReveal", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	payoutId: text().notNull(),
 	revealedById: text().notNull(),
 	revealedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -1348,7 +1353,7 @@ export const payoutAccountReveal = pgTable("PayoutAccountReveal", {
 ]);
 
 export const escrowHoldSetting = pgTable("EscrowHoldSetting", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	scope: escrowHoldScope().notNull(),
 	category: text(),
 	days: integer().notNull(),
@@ -1369,7 +1374,7 @@ export const siteSetting = pgTable("SiteSetting", {
 	key: text().primaryKey().notNull(),
 	value: jsonb().notNull(),
 	updatedById: text().notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull().$onUpdate(() => new Date()),
 }, (table) => [
 	foreignKey({
 			columns: [table.updatedById],
@@ -1379,7 +1384,7 @@ export const siteSetting = pgTable("SiteSetting", {
 ]);
 
 export const document = pgTable("Document", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	uploadedById: text(),
 	campaignId: text(),
 	partnerOrganisationId: text(),
@@ -1432,7 +1437,7 @@ export const document = pgTable("Document", {
 ]);
 
 export const organisationMember = pgTable("OrganisationMember", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	partnerOrganisationId: text().notNull(),
 	userId: text().notNull(),
 	role: organisationMemberRole().default('VIEWER').notNull(),
@@ -1459,7 +1464,7 @@ export const organisationMember = pgTable("OrganisationMember", {
 ]);
 
 export const shortLink = pgTable("ShortLink", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	code: varchar({ length: 16 }).notNull(),
 	campaignId: text().notNull(),
 	source: varchar({ length: 40 }).notNull(),
@@ -1476,7 +1481,7 @@ export const shortLink = pgTable("ShortLink", {
 ]);
 
 export const organisationInvitation = pgTable("OrganisationInvitation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	partnerOrganisationId: text().notNull(),
 	invitedById: text().notNull(),
 	emailHmac: text().notNull(),
@@ -1511,18 +1516,18 @@ export const organisationInvitation = pgTable("OrganisationInvitation", {
 ]);
 
 export const company = pgTable("Company", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
 	emailDomain: text().notNull(),
 	anonymisedAt: timestamp({ precision: 3, mode: 'date' }),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	uniqueIndex("Company_emailDomain_key").using("btree", table.emailDomain.asc().nullsLast()),
 ]);
 
 export const companyMembership = pgTable("CompanyMembership", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	companyId: text().notNull(),
 	userId: text().notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -1542,7 +1547,7 @@ export const companyMembership = pgTable("CompanyMembership", {
 ]);
 
 export const loginCode = pgTable("LoginCode", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	codeHash: text().notNull(),
 	emailHmac: text().notNull(),
@@ -1560,7 +1565,7 @@ export const loginCode = pgTable("LoginCode", {
 ]);
 
 export const failedNotification = pgTable("FailedNotification", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	kind: text().notNull(),
 	context: text().notNull(),
 	recipientHmac: text().notNull(),
@@ -1576,7 +1581,7 @@ export const failedNotification = pgTable("FailedNotification", {
 	sentAt: timestamp({ precision: 3, mode: 'date' }),
 	lastRetriedById: text(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("FailedNotification_createdAt_idx").using("btree", table.createdAt.asc().nullsLast()),
 	index("FailedNotification_status_nextAttemptAt_idx").using("btree", table.status.asc().nullsLast(), table.nextAttemptAt.asc().nullsLast()),
@@ -1593,7 +1598,7 @@ export const adminAlertThrottle = pgTable("AdminAlertThrottle", {
 });
 
 export const userConsent = pgTable("UserConsent", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	userId: text().notNull(),
 	document: consentDocument().notNull(),
 	version: text().notNull(),
@@ -1609,7 +1614,7 @@ export const userConsent = pgTable("UserConsent", {
 ]);
 
 export const partnerOrganisation = pgTable("PartnerOrganisation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
 	fundraiserId: text().notNull(),
 	acceptsIndividualCampaigns: boolean().default(false).notNull(),
@@ -1635,7 +1640,7 @@ export const partnerOrganisation = pgTable("PartnerOrganisation", {
 ]);
 
 export const verificationChecklistItem = pgTable("VerificationChecklistItem", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	label: text().notNull(),
 	required: boolean().default(true).notNull(),
 	position: integer().notNull(),
@@ -1650,7 +1655,7 @@ export const verificationChecklistItem = pgTable("VerificationChecklistItem", {
 ]);
 
 export const campaign = pgTable("Campaign", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	slug: text().notNull(),
 	title: text().notNull(),
 	description: text().notNull(),
@@ -1663,7 +1668,7 @@ export const campaign = pgTable("Campaign", {
 	deadline: timestamp({ precision: 3, mode: 'date' }),
 	creatorId: text().notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	isDemo: boolean().default(false).notNull(),
 	lifecycleStatus: campaignStatus().default('DRAFT').notNull(),
 	kind: kind().default('DONATION').notNull(),
@@ -1705,7 +1710,7 @@ export const campaign = pgTable("Campaign", {
 ]);
 
 export const prayer = pgTable("Prayer", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	text: varchar({ length: 500 }).notNull(),
 	amiinCount: integer().default(0).notNull(),
 	donationId: text().notNull(),
@@ -1742,7 +1747,7 @@ export const prayer = pgTable("Prayer", {
 ]);
 
 export const payout = pgTable("Payout", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text(),
 	bankAccountId: text().notNull(),
 	amount: integer().notNull(),
@@ -1756,7 +1761,7 @@ export const payout = pgTable("Payout", {
 	providerRef: text(),
 	completedAt: timestamp({ precision: 3, mode: 'date' }),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	volunteerTripId: text(),
 	completedById: text(),
 	approvedProvider: text(),
@@ -1804,7 +1809,7 @@ export const payout = pgTable("Payout", {
 ]);
 
 export const aamiinMark = pgTable("AamiinMark", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	prayerId: text().notNull(),
 	marker: text().notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
@@ -1818,7 +1823,7 @@ export const aamiinMark = pgTable("AamiinMark", {
 ]);
 
 export const campaignFeature = pgTable("CampaignFeature", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	campaignId: text().notNull(),
 	kind: campaignFeatureKind().notNull(),
 	position: integer().default(0).notNull(),
@@ -1835,7 +1840,7 @@ export const campaignFeature = pgTable("CampaignFeature", {
 ]);
 
 export const prayerHighlight = pgTable("PrayerHighlight", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	prayerId: text().notNull(),
 	position: integer().default(0).notNull(),
 	markedById: text().notNull(),
@@ -1851,7 +1856,7 @@ export const prayerHighlight = pgTable("PrayerHighlight", {
 ]);
 
 export const recurringDonation = pgTable("RecurringDonation", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	donorId: text().notNull(),
 	campaignId: text().notNull(),
 	amount: integer().notNull(),
@@ -1860,7 +1865,7 @@ export const recurringDonation = pgTable("RecurringDonation", {
 	status: recurringDonationStatus().default('ACTIVE').notNull(),
 	stoppedAt: timestamp({ precision: 3, mode: 'date' }),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 }, (table) => [
 	index("RecurringDonation_campaignId_idx").using("btree", table.campaignId.asc().nullsLast()),
 	index("RecurringDonation_donorId_idx").using("btree", table.donorId.asc().nullsLast()),
@@ -1878,7 +1883,7 @@ export const recurringDonation = pgTable("RecurringDonation", {
 ]);
 
 export const recurringDonationCycle = pgTable("RecurringDonationCycle", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	recurringId: text().notNull(),
 	cycleIndex: integer().notNull(),
 	dueDate: timestamp({ precision: 3, mode: 'date' }).notNull(),
@@ -1900,14 +1905,14 @@ export const recurringDonationCycle = pgTable("RecurringDonationCycle", {
 ]);
 
 export const partnershipInquiry = pgTable("PartnershipInquiry", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	programId: text().notNull(),
 	companyName: text().notNull(),
 	contactName: text().notNull(),
 	needs: text().notNull(),
 	status: partnershipInquiryStatus().default('NEW').notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
-	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull(),
+	updatedAt: timestamp({ precision: 3, mode: 'date' }).notNull().$defaultFn(() => new Date()).$onUpdate(() => new Date()),
 	contactEmailHmac: text().notNull(),
 	contactEmailHmacKeyId: text().notNull(),
 	contactEmailCiphertext: text().notNull(),
@@ -1948,7 +1953,7 @@ export const partnershipInquiry = pgTable("PartnershipInquiry", {
 ]);
 
 export const zakatDistribution = pgTable("ZakatDistribution", {
-	id: text().primaryKey().notNull(),
+	id: text().primaryKey().notNull().$defaultFn(createId),
 	organisationId: text().notNull(),
 	amount: integer().notNull(),
 	asnaf: zakatAsnaf().notNull(),
