@@ -1,12 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Prisma, type PrismaClient } from '@/generated/prisma/client';
+import { and, asc, count, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign, organisationInvitation, organisationMember, partnerOrganisation, user } from '@/db/schema';
 import {
   readInvitationEmail,
   readUserEmail,
   sealInvitationEmail,
   lookupInvitationEmail,
-  SELECT_INVITATION_EMAIL,
-  SELECT_USER_EMAIL,
 } from './contact-fields';
 import { sendReportingFailure } from './mail';
 import { organisationInvitationEmail } from './mail/organisation-invitation';
@@ -131,35 +133,53 @@ export type OrganisationAccess = {
   access: 'OWNER' | 'MEMBER';
 };
 
-type Db = Pick<PrismaClient, 'partnerOrganisation' | 'organisationMember'>;
-
 /**
  * The organisation the caller belongs to and how, or null. The one place a
  * caller's organisation is found; everything below starts here.
  */
-export async function organisationAccessOf(db: Db, userId: string | null | undefined): Promise<OrganisationAccess | null> {
+export async function organisationAccessOf(db: DrizzleReader, userId: string | null | undefined): Promise<OrganisationAccess | null> {
   if (!userId) return null;
-  const owned = await db.partnerOrganisation.findUnique({
-    where: { fundraiserId: userId },
-    select: { id: true, name: true },
-  });
+  const [owned] = await db
+    .select({ id: partnerOrganisation.id, name: partnerOrganisation.name })
+    .from(partnerOrganisation)
+    .where(eq(partnerOrganisation.fundraiserId, userId))
+    .limit(1);
   if (owned) return { organisationId: owned.id, organisationName: owned.name, access: 'OWNER' };
-  const member = await db.organisationMember.findUnique({
-    where: { userId },
-    select: { partnerOrganisation: { select: { id: true, name: true } } },
-  });
+  const [member] = await db
+    .select({ id: partnerOrganisation.id, name: partnerOrganisation.name })
+    .from(organisationMember)
+    .innerJoin(partnerOrganisation, eq(partnerOrganisation.id, organisationMember.partnerOrganisationId))
+    .where(eq(organisationMember.userId, userId))
+    .limit(1);
   if (!member) return null;
-  return {
-    organisationId: member.partnerOrganisation.id,
-    organisationName: member.partnerOrganisation.name,
-    access: 'MEMBER',
-  };
+  return { organisationId: member.id, organisationName: member.name, access: 'MEMBER' };
 }
 
-async function requireOwner(db: Db, userId: string | null | undefined): Promise<OrganisationAccess> {
+async function requireOwner(db: DrizzleReader, userId: string | null | undefined): Promise<OrganisationAccess> {
   const access = await organisationAccessOf(db, userId);
   if (!access || access.access !== 'OWNER') throw new OrganisationTeamNotFoundError();
   return access;
+}
+
+/** The invitations to this address, by its lookup HMAC under every configured key (ADR 0012). */
+function invitedAddressIs(email: string) {
+  const condition = or(
+    ...lookupInvitationEmail(email).OR.map((branch) =>
+      and(eq(organisationInvitation.emailHmac, branch.emailHmac), eq(organisationInvitation.emailHmacKeyId, branch.emailHmacKeyId)),
+    ),
+  );
+  // `or()` of nothing is no condition at all, which would match every address.
+  if (!condition) throw new Error('lookupInvitationEmail gave no lookup branch');
+  return condition;
+}
+
+/** An invitation of this organisation that is neither accepted nor revoked. */
+function openInvitationOf(organisationId: string) {
+  return and(
+    eq(organisationInvitation.partnerOrganisationId, organisationId),
+    isNull(organisationInvitation.acceptedAt),
+    isNull(organisationInvitation.revokedAt),
+  );
 }
 
 // ==================== Inviting ====================
@@ -173,40 +193,44 @@ export type InvitationResult = { id: string; expiresAt: Date; delivered: boolean
  * `delivered: false`, so the owner can revoke it or invite again.
  */
 export async function inviteMember(
-  prisma: PrismaClient,
+  db: Database,
   userId: string | null | undefined,
   input: { email: unknown },
   now: Date = new Date(),
 ): Promise<InvitationResult> {
-  const { organisationId, organisationName } = await requireOwner(prisma, userId);
+  const { organisationId, organisationName } = await requireOwner(db, userId);
   const email = normaliseEmail(input.email);
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
   const expiresAt = new Date(now.getTime() + INVITATION_TTL_MS);
 
-  const invitation = await prisma.$transaction(async (tx) => {
+  const invitation = await db.transaction(async (tx) => {
     // The same lock the owner row gives every invite of this organisation, so
     // two invitations racing past the limit cannot both slip through.
-    await tx.$queryRaw`SELECT id FROM "PartnerOrganisation" WHERE id = ${organisationId} FOR UPDATE`;
-    await tx.organisationInvitation.updateMany({
-      where: { partnerOrganisationId: organisationId, ...lookupInvitationEmail(email), acceptedAt: null, revokedAt: null },
-      data: { revokedAt: now },
-    });
-    const pending = await tx.organisationInvitation.count({
-      where: { partnerOrganisationId: organisationId, acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },
-    });
+    await tx.execute(sql`SELECT id FROM "PartnerOrganisation" WHERE id = ${organisationId} FOR UPDATE`);
+    await tx
+      .update(organisationInvitation)
+      .set({ revokedAt: now })
+      .where(and(openInvitationOf(organisationId), invitedAddressIs(email)));
+    const [{ pending }] = await tx
+      .select({ pending: count() })
+      .from(organisationInvitation)
+      .where(and(openInvitationOf(organisationId), gt(organisationInvitation.expiresAt, now)));
     if (pending >= MAX_PENDING_INVITATIONS) {
       throw new TeamLimitError(`Maksimal ${MAX_PENDING_INVITATIONS} undangan yang masih menunggu. Cabut sebagian dulu.`);
     }
-    return tx.organisationInvitation.create({
-      data: {
+    const [created] = await tx
+      .insert(organisationInvitation)
+      .values({
         partnerOrganisationId: organisationId,
         invitedById: userId!,
         ...sealInvitationEmail(email),
         tokenHash: hashToken(token),
         expiresAt,
-      },
-      select: { id: true, expiresAt: true },
-    });
+        // Set here, as Prisma's client did, not left to the column default.
+        createdAt: new Date(),
+      })
+      .returning({ id: organisationInvitation.id, expiresAt: organisationInvitation.expiresAt });
+    return created!;
   });
 
   const delivered = await sendReportingFailure(
@@ -223,28 +247,28 @@ export async function inviteMember(
 
 /** The owner withdraws a pending invitation of their own organisation. Another organisation's is a 404. */
 export async function revokeInvitation(
-  prisma: PrismaClient,
+  db: Database,
   userId: string | null | undefined,
   invitationId: string,
   now: Date = new Date(),
 ): Promise<void> {
-  const { organisationId } = await requireOwner(prisma, userId);
-  const revoked = await prisma.organisationInvitation.updateMany({
-    where: { id: invitationId, partnerOrganisationId: organisationId, acceptedAt: null, revokedAt: null },
-    data: { revokedAt: now },
-  });
-  if (revoked.count !== 1) throw new OrganisationTeamNotFoundError();
+  const { organisationId } = await requireOwner(db, userId);
+  const revoked = await db
+    .update(organisationInvitation)
+    .set({ revokedAt: now })
+    .where(and(eq(organisationInvitation.id, invitationId), openInvitationOf(organisationId)))
+    .returning({ id: organisationInvitation.id });
+  if (revoked.length !== 1) throw new OrganisationTeamNotFoundError();
 }
 
 /** The owner removes a member of their own organisation; their access ends with the row. */
-export async function removeMember(
-  prisma: PrismaClient,
-  userId: string | null | undefined,
-  memberId: string,
-): Promise<void> {
-  const { organisationId } = await requireOwner(prisma, userId);
-  const removed = await prisma.organisationMember.deleteMany({ where: { id: memberId, partnerOrganisationId: organisationId } });
-  if (removed.count !== 1) throw new OrganisationTeamNotFoundError();
+export async function removeMember(db: Database, userId: string | null | undefined, memberId: string): Promise<void> {
+  const { organisationId } = await requireOwner(db, userId);
+  const removed = await db
+    .delete(organisationMember)
+    .where(and(eq(organisationMember.id, memberId), eq(organisationMember.partnerOrganisationId, organisationId)))
+    .returning({ id: organisationMember.id });
+  if (removed.length !== 1) throw new OrganisationTeamNotFoundError();
 }
 
 // ==================== Reading the team ====================
@@ -256,30 +280,40 @@ export type TeamView = {
 };
 
 /** The owner's view of the team: members, and invitations still waiting (or lapsed). */
-export async function listTeam(
-  prisma: PrismaClient,
-  userId: string | null | undefined,
-  now: Date = new Date(),
-): Promise<TeamView> {
-  const { organisationId, organisationName } = await requireOwner(prisma, userId);
+export async function listTeam(db: Database, userId: string | null | undefined, now: Date = new Date()): Promise<TeamView> {
+  const { organisationId, organisationName } = await requireOwner(db, userId);
   const [members, invitations] = await Promise.all([
-    prisma.organisationMember.findMany({
-      where: { partnerOrganisationId: organisationId },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, role: true, createdAt: true, user: { select: { name: true, ...SELECT_USER_EMAIL } } },
-    }),
-    prisma.organisationInvitation.findMany({
-      where: { partnerOrganisationId: organisationId, acceptedAt: null, revokedAt: null },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, expiresAt: true, createdAt: true, ...SELECT_INVITATION_EMAIL },
-    }),
+    db
+      .select({
+        id: organisationMember.id,
+        role: organisationMember.role,
+        createdAt: organisationMember.createdAt,
+        name: user.name,
+        emailCiphertext: user.emailCiphertext,
+        emailKeyId: user.emailKeyId,
+      })
+      .from(organisationMember)
+      .innerJoin(user, eq(user.id, organisationMember.userId))
+      .where(eq(organisationMember.partnerOrganisationId, organisationId))
+      .orderBy(asc(organisationMember.createdAt)),
+    db
+      .select({
+        id: organisationInvitation.id,
+        expiresAt: organisationInvitation.expiresAt,
+        createdAt: organisationInvitation.createdAt,
+        emailCiphertext: organisationInvitation.emailCiphertext,
+        emailKeyId: organisationInvitation.emailKeyId,
+      })
+      .from(organisationInvitation)
+      .where(openInvitationOf(organisationId))
+      .orderBy(desc(organisationInvitation.createdAt)),
   ]);
   return {
     organisationName,
     members: members.map((m) => ({
       id: m.id,
-      name: m.user.name,
-      email: readUserEmail(m.user),
+      name: m.name,
+      email: readUserEmail(m),
       role: m.role,
       since: m.createdAt,
     })),
@@ -306,7 +340,7 @@ class AcceptRefused extends Error {}
  * verifying the email is what is missing.
  */
 export async function acceptInvitation(
-  prisma: PrismaClient,
+  db: Database,
   userId: string,
   token: unknown,
   now: Date = new Date(),
@@ -314,31 +348,35 @@ export async function acceptInvitation(
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) throw new OrganisationTeamNotFoundError();
 
   try {
-    return await prisma.$transaction(async (tx) => {
-      const invitation = await tx.organisationInvitation.findUnique({
-        where: { tokenHash: hashToken(token) },
-        select: {
-          id: true,
-          partnerOrganisationId: true,
-          invitedById: true,
-          role: true,
-          acceptedAt: true,
-          revokedAt: true,
-          expiresAt: true,
-          ...SELECT_INVITATION_EMAIL,
-          partnerOrganisation: { select: { name: true } },
-        },
-      });
+    return await db.transaction(async (tx) => {
+      const [invitation] = await tx
+        .select({
+          id: organisationInvitation.id,
+          partnerOrganisationId: organisationInvitation.partnerOrganisationId,
+          invitedById: organisationInvitation.invitedById,
+          role: organisationInvitation.role,
+          acceptedAt: organisationInvitation.acceptedAt,
+          revokedAt: organisationInvitation.revokedAt,
+          expiresAt: organisationInvitation.expiresAt,
+          emailCiphertext: organisationInvitation.emailCiphertext,
+          emailKeyId: organisationInvitation.emailKeyId,
+          organisationName: partnerOrganisation.name,
+        })
+        .from(organisationInvitation)
+        .innerJoin(partnerOrganisation, eq(partnerOrganisation.id, organisationInvitation.partnerOrganisationId))
+        .where(eq(organisationInvitation.tokenHash, hashToken(token)))
+        .limit(1);
       if (!invitation || invitation.acceptedAt || invitation.revokedAt || invitation.expiresAt.getTime() <= now.getTime()) {
         throw new AcceptRefused();
       }
 
       // Same lock the money commands take before they read membership (./organisation-member-guard.ts).
-      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
-      const account = await tx.user.findUnique({
-        where: { id: userId },
-        select: { emailVerifiedAt: true, ...SELECT_USER_EMAIL },
-      });
+      await tx.execute(sql`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`);
+      const [account] = await tx
+        .select({ emailVerifiedAt: user.emailVerifiedAt, emailCiphertext: user.emailCiphertext, emailKeyId: user.emailKeyId })
+        .from(user)
+        .where(eq(user.id, userId))
+        .limit(1);
       const accountEmail = account ? readUserEmail(account) : null;
       const invitedEmail = readInvitationEmail(invitation);
       if (!account || accountEmail === null || invitedEmail === null || accountEmail.trim().toLowerCase() !== invitedEmail) {
@@ -346,38 +384,54 @@ export async function acceptInvitation(
       }
       if (account.emailVerifiedAt === null) throw new InvitationEmailNotVerifiedError();
 
-      if (
-        (await tx.partnerOrganisation.findUnique({ where: { fundraiserId: userId }, select: { id: true } })) ||
-        (await tx.organisationMember.findUnique({ where: { userId }, select: { id: true } }))
-      ) {
+      const [ownsOne] = await tx
+        .select({ id: partnerOrganisation.id })
+        .from(partnerOrganisation)
+        .where(eq(partnerOrganisation.fundraiserId, userId))
+        .limit(1);
+      const [onTeam] = ownsOne
+        ? []
+        : await tx.select({ id: organisationMember.id }).from(organisationMember).where(eq(organisationMember.userId, userId)).limit(1);
+      if (ownsOne || onTeam) {
         throw new AlreadyOnTeamError();
       }
-      await tx.$queryRaw`SELECT id FROM "PartnerOrganisation" WHERE id = ${invitation.partnerOrganisationId} FOR UPDATE`;
-      if ((await tx.organisationMember.count({ where: { partnerOrganisationId: invitation.partnerOrganisationId } })) >= MAX_TEAM_MEMBERS) {
+      await tx.execute(sql`SELECT id FROM "PartnerOrganisation" WHERE id = ${invitation.partnerOrganisationId} FOR UPDATE`);
+      const [{ members }] = await tx
+        .select({ members: count() })
+        .from(organisationMember)
+        .where(eq(organisationMember.partnerOrganisationId, invitation.partnerOrganisationId));
+      if (members >= MAX_TEAM_MEMBERS) {
         throw new TeamLimitError('Tim organisasi ini sudah penuh.');
       }
 
       // The guard is in the where: of two opens of one link exactly one updates a row.
-      const spent = await tx.organisationInvitation.updateMany({
-        where: { id: invitation.id, acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },
-        data: { acceptedAt: now, acceptedById: userId },
-      });
-      if (spent.count !== 1) throw new AcceptRefused();
+      const spent = await tx
+        .update(organisationInvitation)
+        .set({ acceptedAt: now, acceptedById: userId })
+        .where(
+          and(
+            eq(organisationInvitation.id, invitation.id),
+            isNull(organisationInvitation.acceptedAt),
+            isNull(organisationInvitation.revokedAt),
+            gt(organisationInvitation.expiresAt, now),
+          ),
+        )
+        .returning({ id: organisationInvitation.id });
+      if (spent.length !== 1) throw new AcceptRefused();
 
-      await tx.organisationMember.create({
-        data: {
-          partnerOrganisationId: invitation.partnerOrganisationId,
-          userId,
-          role: invitation.role,
-          addedById: invitation.invitedById,
-        },
+      await tx.insert(organisationMember).values({
+        partnerOrganisationId: invitation.partnerOrganisationId,
+        userId,
+        role: invitation.role,
+        addedById: invitation.invitedById,
+        createdAt: new Date(),
       });
-      return { organisationName: invitation.partnerOrganisation.name };
+      return { organisationName: invitation.organisationName };
     });
   } catch (error) {
     if (error instanceof AcceptRefused) throw new OrganisationTeamNotFoundError();
     // Two accepts by one person racing: the unique userId keeps the first.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new AlreadyOnTeamError();
+    if (isUniqueViolation(error)) throw new AlreadyOnTeamError();
     throw error;
   }
 }
@@ -403,21 +457,28 @@ export type OrganisationDashboard = OrganisationAccess & { campaigns: Organisati
  * Payouts or Bank Accounts: a member has no money access, so the dashboard
  * does not show money either.
  */
-export async function listOrganisationCampaigns(
-  prisma: PrismaClient,
-  userId: string | null | undefined,
-): Promise<OrganisationDashboard> {
-  const access = await organisationAccessOf(prisma, userId);
+export async function listOrganisationCampaigns(db: Database, userId: string | null | undefined): Promise<OrganisationDashboard> {
+  const access = await organisationAccessOf(db, userId);
   if (!access) throw new OrganisationTeamNotFoundError();
-  const organisation = await prisma.partnerOrganisation.findUniqueOrThrow({
-    where: { id: access.organisationId },
-    select: { fundraiserId: true },
-  });
-  const campaigns = await prisma.campaign.findMany({
-    where: { creatorId: organisation.fundraiserId },
-    orderBy: { createdAt: 'desc' },
-    take: 200,
-    select: { id: true, slug: true, title: true, kind: true, lifecycleStatus: true, deadline: true, createdAt: true },
-  });
+  const [organisation] = await db
+    .select({ fundraiserId: partnerOrganisation.fundraiserId })
+    .from(partnerOrganisation)
+    .where(eq(partnerOrganisation.id, access.organisationId))
+    .limit(1);
+  if (!organisation) throw new Error(`Partner Organisation ${access.organisationId} disappeared while being read`);
+  const campaigns = await db
+    .select({
+      id: campaign.id,
+      slug: campaign.slug,
+      title: campaign.title,
+      kind: campaign.kind,
+      lifecycleStatus: campaign.lifecycleStatus,
+      deadline: campaign.deadline,
+      createdAt: campaign.createdAt,
+    })
+    .from(campaign)
+    .where(eq(campaign.creatorId, organisation.fundraiserId))
+    .orderBy(desc(campaign.createdAt))
+    .limit(200);
   return { ...access, campaigns };
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { partnerOrganisationRoute } from "@/lib/partner-organisation-route";
 import { toRegisterView, updatePartnerOrganisation } from "@/lib/partner-organisations";
 
@@ -9,7 +9,7 @@ import { toRegisterView, updatePartnerOrganisation } from "@/lib/partner-organis
  * responsible (PKS pasal 3.2).
  */
 export const PATCH = partnerOrganisationRoute(async ({ actorId, params, body }) => {
-  const organisation = await updatePartnerOrganisation(prisma, {
+  const organisation = await updatePartnerOrganisation(db, {
     actorId,
     organisationId: params.id,
     changes: {

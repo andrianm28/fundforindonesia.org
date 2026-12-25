@@ -1,7 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { DrizzleReader } from "@/db/reader";
-import { campaign, fundraisingPermit, partnerOrganisation } from "@/db/schema";
-import type { Kind } from "@/generated/prisma/client";
+import { campaign, fundraisingPermit, partnerOrganisation, type kind } from "@/db/schema";
 import { listableCampaignWhere } from "./subject-guard";
 
 /**
@@ -15,6 +14,8 @@ import { listableCampaignWhere } from "./subject-guard";
  * Permits are shown exactly as stored. A lapsed or not-yet-valid permit is
  * labelled, never hidden or dressed up.
  */
+
+type Kind = (typeof kind.enumValues)[number];
 
 export type PermitState = "valid" | "expired" | "not_yet_valid";
 

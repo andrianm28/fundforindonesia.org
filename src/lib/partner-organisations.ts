@@ -1,12 +1,18 @@
-import { Prisma } from "@/generated/prisma/client";
-import type {
-  FundraisingPermit,
-  Kind,
-  KindAuthorisation,
-  PartnerOrganisation,
-  PartnerOrganisationAuditAction,
-  PrismaClient,
-} from "@/generated/prisma/client";
+import { asc, eq, sql } from "drizzle-orm";
+import type { Database } from "@/db";
+import { whereLookup } from "@/db/contact-writes";
+import { isUniqueViolation } from "@/db/errors";
+import type { DrizzleReader } from "@/db/reader";
+import {
+  fundraisingPermit,
+  kindAuthorisation,
+  organisationMember,
+  partnerOrganisation,
+  partnerOrganisationAuditEntry,
+  user,
+  type kind as kindEnum,
+  type partnerOrganisationAuditAction,
+} from "@/db/schema";
 import { DomainError, type PartnerOrganisationErrorCode } from "./domain-errors";
 import { parseRecordableKind } from "./campaign-kind";
 import { requiresKindAuthorisation } from "./collecting-entity";
@@ -103,7 +109,18 @@ export class OwnPartnerOrganisationError extends PartnerOrganisationError {
 
 const MAX_TEXT_LENGTH = 300;
 
-type Tx = Prisma.TransactionClient;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+type Kind = (typeof kindEnum.enumValues)[number];
+type PartnerOrganisationAuditAction = (typeof partnerOrganisationAuditAction.enumValues)[number];
+type PartnerOrganisation = typeof partnerOrganisation.$inferSelect;
+type KindAuthorisation = typeof kindAuthorisation.$inferSelect;
+type FundraisingPermit = Omit<typeof fundraisingPermit.$inferSelect, "kinds"> & { kinds: Kind[] };
+
+/** `kinds` is nullable in Postgres; a permit that names no Kind covers none, as Prisma read it. */
+function toPermit(row: typeof fundraisingPermit.$inferSelect): FundraisingPermit {
+  return { ...row, kinds: row.kinds ?? [] };
+}
 
 function cleanText(raw: unknown, label: string, field: string): string {
   const text = typeof raw === "string" ? raw.trim() : "";
@@ -238,17 +255,15 @@ async function audit(
     now: Date;
   }
 ): Promise<void> {
-  await tx.partnerOrganisationAuditEntry.create({
-    data: {
-      partnerOrganisationId: entry.organisationId,
-      permitId: entry.permitId ?? null,
-      kindAuthorisationId: entry.kindAuthorisationId ?? null,
-      action: entry.action,
-      before: entry.before ?? undefined,
-      after: entry.after,
-      actedById: entry.actorId,
-      actedAt: entry.now,
-    },
+  await tx.insert(partnerOrganisationAuditEntry).values({
+    partnerOrganisationId: entry.organisationId,
+    permitId: entry.permitId ?? null,
+    kindAuthorisationId: entry.kindAuthorisationId ?? null,
+    action: entry.action,
+    before: entry.before ?? undefined,
+    after: entry.after,
+    actedById: entry.actorId,
+    actedAt: entry.now,
   });
 }
 
@@ -261,8 +276,8 @@ function same(a: object, b: object): boolean {
  * change replaces and a permit is never recorded against one being edited.
  */
 async function lockOrganisation(tx: Tx, organisationId: string, actorId: string): Promise<PartnerOrganisation> {
-  await tx.$queryRaw`SELECT id FROM "PartnerOrganisation" WHERE id = ${organisationId} FOR UPDATE`;
-  const organisation = await tx.partnerOrganisation.findUnique({ where: { id: organisationId } });
+  await tx.execute(sql`SELECT id FROM "PartnerOrganisation" WHERE id = ${organisationId} FOR UPDATE`);
+  const [organisation] = await tx.select().from(partnerOrganisation).where(eq(partnerOrganisation.id, organisationId)).limit(1);
   if (!organisation) throw new PartnerOrganisationNotFoundError();
   if (organisation.fundraiserId === actorId) throw new OwnPartnerOrganisationError();
   return organisation;
@@ -293,7 +308,7 @@ export function toRegisterView<
  * `fundraiserEmail`, which must not already act for another one.
  */
 export async function registerPartnerOrganisation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     name: unknown;
@@ -321,23 +336,34 @@ export async function registerPartnerOrganisation(
   const now = params.now ?? new Date();
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await db.transaction(async (tx) => {
       // Through the lookup HMAC, so the Verifier's address finds the account
       // however they typed it, and no account's address is decrypted to be
       // compared (ADR 0012).
-      const account = await tx.user.findFirst({ where: lookupUserEmail(email), select: { id: true } });
+      const [account] = await tx
+        .select({ id: user.id })
+        .from(user)
+        .where(whereLookup("user", lookupUserEmail(email)))
+        .limit(1);
       if (!account) {
         throw new InvalidPartnerOrganisationError("Tidak ada akun dengan email itu.", "fundraiserEmail");
       }
       if (account.id === params.actorId) throw new OwnPartnerOrganisationError();
-      if (await tx.partnerOrganisation.findUnique({ where: { fundraiserId: account.id } })) {
-        throw new FundraiserAlreadyLinkedError();
-      }
-      if (await tx.organisationMember.findUnique({ where: { userId: account.id }, select: { id: true } })) {
-        throw new FundraiserOnOrganisationTeamError();
-      }
-      const organisation = await tx.partnerOrganisation.create({
-        data: {
+      const [linked] = await tx
+        .select({ id: partnerOrganisation.id })
+        .from(partnerOrganisation)
+        .where(eq(partnerOrganisation.fundraiserId, account.id))
+        .limit(1);
+      if (linked) throw new FundraiserAlreadyLinkedError();
+      const [onTeam] = await tx
+        .select({ id: organisationMember.id })
+        .from(organisationMember)
+        .where(eq(organisationMember.userId, account.id))
+        .limit(1);
+      if (onTeam) throw new FundraiserOnOrganisationTeamError();
+      const [organisation] = await tx
+        .insert(partnerOrganisation)
+        .values({
           name,
           fundraiserId: account.id,
           acceptsIndividualCampaigns,
@@ -347,21 +373,21 @@ export async function registerPartnerOrganisation(
           responsiblePersonName,
           responsiblePersonTitle,
           ...sealResponsiblePersonPhone(responsiblePersonPhone),
-        },
-      });
+        })
+        .returning();
       await audit(tx, {
-        organisationId: organisation.id,
+        organisationId: organisation!.id,
         action: "REGISTERED",
         before: null,
-        after: organisationState(organisation),
+        after: organisationState(organisation!),
         actorId: params.actorId,
         now,
       });
-      return organisation;
+      return organisation!;
     });
   } catch (error) {
     // Two registrations of one account racing: the unique fundraiserId keeps the first.
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+    if (isUniqueViolation(error)) {
       throw new FundraiserAlreadyLinkedError();
     }
     throw error;
@@ -376,7 +402,7 @@ export async function registerPartnerOrganisation(
  * still to be approved is judged against the new setting.
  */
 export async function updatePartnerOrganisation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     organisationId: string;
@@ -420,31 +446,32 @@ export async function updatePartnerOrganisation(
   }
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const current = await lockOrganisation(tx, params.organisationId, params.actorId);
     const before = organisationState(current);
     // The same number typed again is no change: no re-seal, no audit entry.
     const phone = typedPhone !== undefined && typedPhone !== readResponsiblePersonPhone(current) ? typedPhone : undefined;
     if (phone === undefined && same(before, { ...before, ...data })) return current;
-    const organisation = await tx.partnerOrganisation.update({
-      where: { id: current.id },
-      data: { ...data, ...(phone !== undefined && sealResponsiblePersonPhone(phone)) },
-    });
+    const [organisation] = await tx
+      .update(partnerOrganisation)
+      .set({ ...data, ...(phone !== undefined && sealResponsiblePersonPhone(phone)) })
+      .where(eq(partnerOrganisation.id, current.id))
+      .returning();
     await audit(tx, {
       organisationId: current.id,
       action: "UPDATED",
       before,
-      after: { ...organisationState(organisation), ...(phone !== undefined && { responsiblePersonPhoneChanged: true as const }) },
+      after: { ...organisationState(organisation!), ...(phone !== undefined && { responsiblePersonPhoneChanged: true as const }) },
       actorId: params.actorId,
       now,
     });
-    return organisation;
+    return organisation!;
   });
 }
 
 /** Records a Fundraising Permit the organisation holds. */
 export async function recordFundraisingPermit(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     organisationId: string;
@@ -464,10 +491,11 @@ export async function recordFundraisingPermit(
   requireWindow(validFrom, validTo);
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const organisation = await lockOrganisation(tx, params.organisationId, params.actorId);
-    const permit = await tx.fundraisingPermit.create({
-      data: {
+    const [row] = await tx
+      .insert(fundraisingPermit)
+      .values({
         partnerOrganisationId: organisation.id,
         number,
         issuer,
@@ -476,8 +504,9 @@ export async function recordFundraisingPermit(
         validTo,
         recordedById: params.actorId,
         recordedAt: now,
-      },
-    });
+      })
+      .returning();
+    const permit = toPermit(row!);
     await audit(tx, {
       organisationId: organisation.id,
       permitId: permit.id,
@@ -498,7 +527,7 @@ export async function recordFundraisingPermit(
  * window from the next read, since accepting Donations is computed lazily.
  */
 export async function updateFundraisingPermit(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     organisationId: string;
@@ -519,15 +548,17 @@ export async function updateFundraisingPermit(
   }
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const organisation = await lockOrganisation(tx, params.organisationId, params.actorId);
-    const current = await tx.fundraisingPermit.findUnique({ where: { id: params.permitId } });
-    if (!current || current.partnerOrganisationId !== organisation.id) throw new FundraisingPermitNotFoundError();
+    const [found] = await tx.select().from(fundraisingPermit).where(eq(fundraisingPermit.id, params.permitId)).limit(1);
+    if (!found || found.partnerOrganisationId !== organisation.id) throw new FundraisingPermitNotFoundError();
+    const current = toPermit(found);
     const next = { ...current, ...data };
     requireWindow(next.validFrom, next.validTo);
     const before = permitState(current);
     if (same(before, permitState(next))) return current;
-    const permit = await tx.fundraisingPermit.update({ where: { id: current.id }, data });
+    const [row] = await tx.update(fundraisingPermit).set(data).where(eq(fundraisingPermit.id, current.id)).returning();
+    const permit = toPermit(row!);
     await audit(tx, {
       organisationId: organisation.id,
       permitId: permit.id,
@@ -546,7 +577,7 @@ export async function updateFundraisingPermit(
  * Kind (prd-compliance 11; CONTEXT.md, Kind Authorisation).
  */
 export async function grantKindAuthorisation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     organisationId: string;
@@ -564,10 +595,11 @@ export async function grantKindAuthorisation(
   requireWindow(validFrom, validTo);
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const organisation = await lockOrganisation(tx, params.organisationId, params.actorId);
-    const authorisation = await tx.kindAuthorisation.create({
-      data: {
+    const [authorisation] = await tx
+      .insert(kindAuthorisation)
+      .values({
         partnerOrganisationId: organisation.id,
         kind,
         documentReference,
@@ -575,18 +607,18 @@ export async function grantKindAuthorisation(
         validTo,
         grantedById: params.actorId,
         grantedAt: now,
-      },
-    });
+      })
+      .returning();
     await audit(tx, {
       organisationId: organisation.id,
-      kindAuthorisationId: authorisation.id,
+      kindAuthorisationId: authorisation!.id,
       action: "KIND_AUTHORISATION_GRANTED",
       before: null,
-      after: kindAuthorisationState(authorisation),
+      after: kindAuthorisationState(authorisation!),
       actorId: params.actorId,
       now,
     });
-    return authorisation;
+    return authorisation!;
   });
 }
 
@@ -597,7 +629,7 @@ export async function grantKindAuthorisation(
  * since accepting Donations is computed lazily.
  */
 export async function updateKindAuthorisation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     organisationId: string;
@@ -619,25 +651,29 @@ export async function updateKindAuthorisation(
   }
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const organisation = await lockOrganisation(tx, params.organisationId, params.actorId);
-    const current = await tx.kindAuthorisation.findUnique({ where: { id: params.kindAuthorisationId } });
+    const [current] = await tx
+      .select()
+      .from(kindAuthorisation)
+      .where(eq(kindAuthorisation.id, params.kindAuthorisationId))
+      .limit(1);
     if (!current || current.partnerOrganisationId !== organisation.id) throw new KindAuthorisationNotFoundError();
     const next = { ...current, ...data };
     requireWindow(next.validFrom, next.validTo);
     const before = kindAuthorisationState(current);
     if (same(before, kindAuthorisationState(next))) return current;
-    const authorisation = await tx.kindAuthorisation.update({ where: { id: current.id }, data });
+    const [authorisation] = await tx.update(kindAuthorisation).set(data).where(eq(kindAuthorisation.id, current.id)).returning();
     await audit(tx, {
       organisationId: organisation.id,
-      kindAuthorisationId: authorisation.id,
+      kindAuthorisationId: authorisation!.id,
       action: "KIND_AUTHORISATION_UPDATED",
       before,
-      after: kindAuthorisationState(authorisation),
+      after: kindAuthorisationState(authorisation!),
       actorId: params.actorId,
       now,
     });
-    return authorisation;
+    return authorisation!;
   });
 }
 
@@ -652,14 +688,16 @@ export type SponsorOption = { id: string; name: string };
  * Campaigns, by name.
  */
 export async function sponsorOptionsFor(
-  prisma: Pick<PrismaClient, "partnerOrganisation">,
+  db: DrizzleReader,
   userId: string
 ): Promise<{ own: SponsorOption | null; sponsors: SponsorOption[] }> {
-  const own = await prisma.partnerOrganisation.findUnique({ where: { fundraiserId: userId } });
-  if (own) return { own: { id: own.id, name: own.name }, sponsors: [] };
-  const sponsors = await prisma.partnerOrganisation.findMany({
-    where: { acceptsIndividualCampaigns: true },
-    orderBy: { name: "asc" },
-  });
-  return { own: null, sponsors: sponsors.map((o) => ({ id: o.id, name: o.name })) };
+  const columns = { id: partnerOrganisation.id, name: partnerOrganisation.name };
+  const [own] = await db.select(columns).from(partnerOrganisation).where(eq(partnerOrganisation.fundraiserId, userId)).limit(1);
+  if (own) return { own, sponsors: [] };
+  const sponsors = await db
+    .select(columns)
+    .from(partnerOrganisation)
+    .where(eq(partnerOrganisation.acceptsIndividualCampaigns, true))
+    .orderBy(asc(partnerOrganisation.name));
+  return { own: null, sponsors };
 }

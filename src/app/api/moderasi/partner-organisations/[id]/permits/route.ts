@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { partnerOrganisationRoute } from "@/lib/partner-organisation-route";
 import { recordFundraisingPermit } from "@/lib/partner-organisations";
 
@@ -8,7 +8,7 @@ import { recordFundraisingPermit } from "@/lib/partner-organisations";
  * `{ number, issuer, kinds, validFrom, validTo }`, the dates as ISO instants.
  */
 export const POST = partnerOrganisationRoute(async ({ actorId, params, body }) => {
-  const permit = await recordFundraisingPermit(prisma, {
+  const permit = await recordFundraisingPermit(db, {
     actorId,
     organisationId: params.id,
     number: body.number,

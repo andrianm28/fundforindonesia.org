@@ -1,6 +1,8 @@
+import { asc, desc } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { readUserEmail, SELECT_USER_EMAIL } from "@/lib/contact-fields";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
+import { document, fundraisingPermit, kindAuthorisation, partnerOrganisation } from "@/db/schema";
 import { partnerOrganisationRoute } from "@/lib/partner-organisation-route";
 import { registerPartnerOrganisation, toRegisterView } from "@/lib/partner-organisations";
 
@@ -11,16 +13,16 @@ import { registerPartnerOrganisation, toRegisterView } from "@/lib/partner-organ
  */
 export const GET = partnerOrganisationRoute(
   async () => {
-    const organisations = await prisma.partnerOrganisation.findMany({
-      orderBy: { name: "asc" },
-      include: {
-        fundraiser: { select: { name: true, ...SELECT_USER_EMAIL } },
-        permits: { orderBy: { validTo: "desc" } },
-        kindAuthorisations: { orderBy: { validTo: "desc" } },
+    const organisations = await db.query.partnerOrganisation.findMany({
+      orderBy: asc(partnerOrganisation.name),
+      with: {
+        user_fundraiserId: { columns: { name: true, ...SELECT_USER_EMAIL } },
+        fundraisingPermits: { orderBy: desc(fundraisingPermit.validTo) },
+        kindAuthorisations: { orderBy: desc(kindAuthorisation.validTo) },
         // Never the storage path: a document is opened through its ACL route.
         documents: {
-          orderBy: { uploadedAt: "asc" },
-          select: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
+          orderBy: asc(document.uploadedAt),
+          columns: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
         },
       },
     });
@@ -28,8 +30,10 @@ export const GET = partnerOrganisationRoute(
     // they registered the organisation with (ADR 0012; the ciphertext is what is
     // stored, not what is shown).
     return NextResponse.json({
-      organisations: organisations.map(({ fundraiser, ...organisation }) => ({
+      organisations: organisations.map(({ user_fundraiserId: fundraiser, fundraisingPermits, ...organisation }) => ({
         ...toRegisterView(organisation),
+        // A nullable column: a permit that names no Kind covers none.
+        permits: fundraisingPermits.map((permit) => ({ ...permit, kinds: permit.kinds ?? [] })),
         fundraiser: { name: fundraiser.name, email: readUserEmail(fundraiser) },
       })),
     });
@@ -43,7 +47,7 @@ export const GET = partnerOrganisationRoute(
  * responsiblePersonName, responsiblePersonTitle, responsiblePersonPhone }`.
  */
 export const POST = partnerOrganisationRoute(async ({ actorId, body }) => {
-  const organisation = await registerPartnerOrganisation(prisma, {
+  const organisation = await registerPartnerOrganisation(db, {
     actorId,
     name: body.name,
     fundraiserEmail: body.fundraiserEmail,

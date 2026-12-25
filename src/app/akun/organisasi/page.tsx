@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { TeamManager } from "@/components/organisation/TeamManager";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { listOrganisationCampaigns, listTeam, OrganisationTeamNotFoundError } from "@/lib/organisation-team";
 
 export const dynamic = "force-dynamic";
@@ -18,12 +18,12 @@ export default async function OrganisasiPage() {
   const userId = session?.user?.id;
   let dashboard;
   try {
-    dashboard = await listOrganisationCampaigns(prisma, userId);
+    dashboard = await listOrganisationCampaigns(db, userId);
   } catch (error) {
     if (error instanceof OrganisationTeamNotFoundError) notFound();
     throw error;
   }
-  const team = dashboard.access === "OWNER" ? await listTeam(prisma, userId) : null;
+  const team = dashboard.access === "OWNER" ? await listTeam(db, userId) : null;
 
   return (
     <div className="mx-auto max-w-3xl space-y-8 px-4 py-8">
