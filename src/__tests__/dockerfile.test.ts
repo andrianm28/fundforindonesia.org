@@ -95,6 +95,25 @@ describe("Dockerfile", () => {
     }
   });
 
+  // cd.yml keeps image layers between runs, so `apk upgrade` alone would be
+  // answered from the cache for as long as the lines above it stay the same,
+  // and the patches it brought in would be weeks old. The date makes it run again.
+  it("runs the Alpine upgrade again each day, in every image cd.yml builds", () => {
+    for (const name of ["runner", "migrate"]) {
+      const lines = stage(name);
+      const arg = lines.findIndex((l) => l.startsWith("ARG ALPINE_PATCH_DATE"));
+      expect(arg, name).toBeGreaterThanOrEqual(0);
+      expect(lines.findIndex((l) => l.includes("apk upgrade")), name).toBeGreaterThan(arg);
+    }
+    const cd = readFileSync(resolve(".github/workflows/cd.yml"), "utf8");
+    const builds = cd.split(/^      - (?=name:|uses:)/m).filter((step) => step.includes("docker/build-push-action@"));
+    expect(builds).toHaveLength(5);
+    for (const step of builds) {
+      const args = step.includes("build-args: *build-args") ? cd.slice(cd.indexOf("&build-args")).split("cache-from")[0] : step;
+      expect(args, step.split("\n")[0]).toContain("ALPINE_PATCH_DATE=${{ steps.patch-date.outputs.date }}");
+    }
+  });
+
   // next/image needs sharp in a standalone build. It is installed on its own,
   // at an exact version, for the image's own platform (alpine/musl), and Next
   // loads it from there through NEXT_SHARP_PATH (next/dist/server/image-optimizer).
