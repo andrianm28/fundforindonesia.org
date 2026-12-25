@@ -4,8 +4,11 @@ import { withCountedCollectedAmount } from "@/lib/money/counted-payment";
 import Link from "next/link";
 import { effectiveStatus } from "@/lib/campaign-lifecycle";
 import { CampaignStatusBadge } from "@/components/campaign/CampaignStatusBadge";
+import { Assignment } from "@/generated/prisma/client";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function AdminCampaignsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const stored = await prisma.campaign.findMany({
     take: 50,
     orderBy: { createdAt: "desc" },

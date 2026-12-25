@@ -21,6 +21,8 @@ const adapter = buildAuthAdapter(db);
 
 /** Login attempts per window. */
 const LOGIN_WINDOW_SECONDS = 15 * 60;
+// Below LOGIN_CODE_MAX_ATTEMPTS (src/lib/login-code.ts), so one client alone
+// does not use up an account's code within a window.
 const LOGIN_PER_ACCOUNT_LIMIT = 10;
 const LOGIN_PER_CLIENT_LIMIT = 50;
 

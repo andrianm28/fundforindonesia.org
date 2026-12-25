@@ -4,6 +4,8 @@ import { prisma } from '@/lib/prisma';
 import { formatRupiah } from '@/lib/utils/currency';
 import { loadPayoutSubjects, payoutSubjectKey, type PayoutSubjectInfo } from '@/lib/payout-subject-lookup';
 import type { Payout, PayoutStatus } from '@/generated/prisma/client';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 /**
  * The Admin queue a Payout raised through the product has nowhere else to
@@ -124,6 +126,7 @@ function QueueTable({
 }
 
 export default async function AdminPayoutsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const payoutRows = await prisma.payout.findMany({
     where: { status: { in: QUEUE_STATUSES } },
     orderBy: { createdAt: 'asc' },

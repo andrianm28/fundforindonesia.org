@@ -2,6 +2,8 @@ import { prisma } from '@/lib/prisma';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminRefundCreateForm } from '@/components/admin/AdminRefundCreateForm';
 import type { Kind } from '@/generated/prisma/client';
+import { Assignment } from "@/generated/prisma/client";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';
 
@@ -77,6 +79,7 @@ async function resolveDonation(query: string): Promise<ResolvedDonation | 'no-pa
 }
 
 export default async function AdminNewRefundPage({ searchParams }: RouteContext) {
+  await requireAssignmentPage(Assignment.ADMIN);
   const { q } = await searchParams;
   const resolved = q ? await resolveDonation(q) : undefined;
 

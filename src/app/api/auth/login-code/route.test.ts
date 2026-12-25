@@ -73,14 +73,28 @@ describe('POST /api/auth/login-code', () => {
     expect(issue).not.toHaveBeenCalled();
   });
 
-  it('counts per client and per address before issuing', async () => {
+  it('counts per client, and per client and address, before issuing', async () => {
     await POST(request({ email: 'Sari@Example.test' }));
 
     const scopes = consume.mock.calls.map((c) => [c[1].scope, c[1].subject]);
     expect(scopes).toEqual([
       ['login-code-request', '203.0.113.7'],
-      ['login-code-request-email', currentEmailHmac('Sari@Example.test')],
+      ['login-code-request-email', `203.0.113.7|${currentEmailHmac('Sari@Example.test')}`],
     ]);
+  });
+
+  it("does not let one client's requests for an address use up another's", async () => {
+    const counts = new Map<string, number>();
+    consume.mockImplementation(async (_db, { scope, subject, limit }) => {
+      const count = (counts.get(`${scope} ${subject}`) ?? 0) + 1;
+      counts.set(`${scope} ${subject}`, count);
+      return { allowed: count <= limit, count, retryAfterSeconds: 60 };
+    });
+    const ask = async (ip: string) => (await POST(request({ email: 'admin@example.test' }, ip))).status;
+
+    for (let i = 0; i < 5; i++) expect(await ask('198.51.100.1')).toBe(200);
+    expect(await ask('198.51.100.1')).toBe(429);
+    expect(await ask('203.0.113.7')).toBe(200);
   });
 
   it('refuses with 429 once limited, without issuing', async () => {

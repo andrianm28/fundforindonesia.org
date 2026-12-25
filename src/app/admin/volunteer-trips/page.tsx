@@ -1,8 +1,7 @@
-import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
-import { VolunteerTripStatus, VolunteerTripStatusChangeAction } from '@/generated/prisma/client';
+import { Assignment, VolunteerTripStatus, VolunteerTripStatusChangeAction } from '@/generated/prisma/client';
 import { AdminTripSuspensionAction } from '@/components/admin/AdminTripSuspensionAction';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: Trips are suspended and lifted by other Admins.
 export const dynamic = 'force-dynamic';
@@ -15,9 +14,6 @@ export const dynamic = 'force-dynamic';
  * src/lib/volunteer/trip.ts and are re-checked there on every submit; what
  * this page reads (`fundraiserId`, the latest SUSPENDED log row's actor) is
  * only so the control can say why it is not offered.
- *
- * Access is the /admin layout's (the ADMIN assignment); the session is read
- * here only for the signed-in Admin's id.
  */
 
 type TripRow = { id: string; slug: string; title: string; fundraiserId: string };
@@ -73,9 +69,8 @@ function TripTable({
 }
 
 export default async function AdminVolunteerTripsPage() {
-  const session = await getServerSession();
-  if (!session?.user) notFound();
-  const actorId = session.user.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const select = { id: true, slug: true, title: true, fundraiserId: true } as const;
   const [active, suspended] = await Promise.all([

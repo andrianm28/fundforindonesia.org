@@ -1,18 +1,12 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { expiringWindows } from "@/lib/collecting-entity";
 import { KIND_LABEL } from "@/lib/campaign-kind";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function ModerasiPage() {
-  const session = await getServerSession();
-
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.VERIFIER)) {
-    notFound();
-  }
+  await requireAssignmentPage(Assignment.VERIFIER);
 
   // What waits for a Verifier is an open Verification Request (CONTEXT.md).
   const pendingRequestsCount = await prisma.verificationRequest.count({

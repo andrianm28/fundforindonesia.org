@@ -1,6 +1,8 @@
 import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
+// The page checks the assignment itself (operator-pages-check-assignment.test.ts).
+vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
 const stored = vi.hoisted(() => ({ rows: [] as unknown[] }));
 // The text visitors see is read through Drizzle, who changed it last through Prisma.
 vi.mock('@/db', () => ({ db: { query: { siteSetting: { findMany: async () => stored.rows } } } }));

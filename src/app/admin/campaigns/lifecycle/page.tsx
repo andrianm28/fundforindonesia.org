@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
-import { CampaignStatus, CancellationRequestStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatus, CancellationRequestStatus } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: Flags, Suspensions and Cancellation requests change.
 export const dynamic = 'force-dynamic';
@@ -81,6 +82,7 @@ function ReviewLink({ slug }: { slug: string }) {
 }
 
 export default async function AdminCampaignLifecycleQueuePage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const [flagged, suspended, cancellationRequests] = await Promise.all([
     prisma.campaign.findMany({
       where: { flags: { some: { resolution: null } } },

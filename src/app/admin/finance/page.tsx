@@ -9,6 +9,8 @@ import {
   type FinanceRecap,
 } from '@/lib/money/finance-recap';
 import { FINANCE_RECAP_HEADERS, NO_CAMPAIGN_LABEL } from '@/lib/money/finance-recap-csv';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: it reads the ledger, which changes with every Payment.
 export const dynamic = 'force-dynamic';
@@ -24,6 +26,7 @@ const TH = 'px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase trac
  * the CSV export has the same columns. Read-only, real money only.
  */
 export default async function AdminFinancePage({ searchParams }: RouteContext) {
+  await requireAssignmentPage(Assignment.ADMIN);
   const params = await searchParams;
   const current = wibMonthOf(new Date());
   const from = params.from ?? current;

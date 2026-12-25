@@ -8,6 +8,8 @@ import { PAYMENT_PROVIDER_NAMES } from '@/lib/payments/provider-names';
 import { paymentProviderProductionRefusal } from '@/lib/payments/production-readiness';
 import { providerSupportedMethods, resolveActivePaymentProvider } from '@/lib/payments/active-provider';
 import type { PaymentMethod } from '@/lib/payments';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,6 +33,7 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
 };
 
 export default async function AdminPaymentProvidersPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   let activeName: string | null = null;
   let activeMethods: readonly PaymentMethod[] = [];
   let activeProblem: string | null = null;

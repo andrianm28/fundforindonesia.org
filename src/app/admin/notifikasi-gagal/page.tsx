@@ -1,10 +1,8 @@
-import { notFound } from 'next/navigation';
-import { getServerSession } from '@/lib/auth';
-import { hasAssignment } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
 import { listFailedNotifications } from '@/lib/failed-notifications';
 import { MAX_NOTIFICATION_ATTEMPTS } from '@/lib/mail/failed-queue';
 import { AdminResendNotificationButton } from '@/components/admin/AdminResendNotificationButton';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,8 +59,7 @@ function attemptsText(attempts: number): string {
 }
 
 export default async function AdminFailedNotificationsPage() {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.ADMIN)) notFound();
+  await requireAssignmentPage(Assignment.ADMIN);
 
   const { rows, counts } = await listFailedNotifications();
 
