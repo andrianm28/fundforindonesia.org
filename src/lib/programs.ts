@@ -1,3 +1,4 @@
+import type { DrizzleReader } from "@/db/reader";
 import type { PrismaClient, Program } from "@/generated/prisma/client";
 
 /**
@@ -238,11 +239,6 @@ type ProgramDelegate = {
     where: Record<string, unknown>;
     select?: Record<string, boolean>;
   }): Promise<Program | null>;
-  findMany(args: {
-    where: Record<string, unknown>;
-    select: Record<string, boolean>;
-    orderBy: Record<string, 'asc' | 'desc'>;
-  }): Promise<Program[]>;
   create(args: { data: Record<string, unknown> }): Promise<Program>;
   update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<Program>;
 };
@@ -380,7 +376,7 @@ export type ProgramDetail = ProgramSummary & {
   impactReport: string | null;
 };
 
-const SUMMARY_SELECT = {
+const SUMMARY_COLUMNS = {
   slug: true,
   title: true,
   sector: true,
@@ -398,7 +394,7 @@ const SUMMARY_SELECT = {
  * database returned.
  */
 export async function listProgramPortfolio(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   options: { sector?: unknown } = {},
 ): Promise<ProgramPortfolio> {
   const asked = options.sector;
@@ -409,11 +405,11 @@ export async function listProgramPortfolio(
   const sector = narrowed ? parseSector(asked) : null;
   if (narrowed && sector === null) throw new InvalidProgramInputError('Sektor Program tidak dikenal.');
 
-  const rows = (await delegateOf(prisma).findMany({
-    where: sector === null ? {} : { sector },
-    select: SUMMARY_SELECT,
-    orderBy: { title: 'asc' },
-  })) as ProgramSummary[];
+  const rows = await db.query.program.findMany({
+    where: sector === null ? undefined : (row, { eq }) => eq(row.sector, sector),
+    columns: SUMMARY_COLUMNS,
+    orderBy: (row, { asc }) => asc(row.title),
+  });
 
   return {
     sectors: SECTORS.map((code) => ({
@@ -431,11 +427,11 @@ export async function listProgramPortfolio(
  * with 404 -- the same answer as a Program that never existed, since every
  * Program is public and there is nothing to keep private here.
  */
-export async function readProgram(prisma: PrismaClient, slug: string): Promise<ProgramDetail> {
-  const row = (await delegateOf(prisma).findUnique({
-    where: { slug },
-    select: {
-      ...SUMMARY_SELECT,
+export async function readProgram(db: DrizzleReader, slug: string): Promise<ProgramDetail> {
+  const row = await db.query.program.findFirst({
+    where: (row, { eq }) => eq(row.slug, slug),
+    columns: {
+      ...SUMMARY_COLUMNS,
       id: true,
       problem: true,
       beneficiaries: true,
@@ -444,7 +440,8 @@ export async function readProgram(prisma: PrismaClient, slug: string): Promise<P
       documentation: true,
       impactReport: true,
     },
-  })) as ProgramDetail | null;
+  });
   if (!row) throw new ProgramNotFoundError();
-  return row;
+  // Both columns are nullable in Postgres; an absent list reads as an empty one.
+  return { ...row, kpis: row.kpis ?? [], documentation: row.documentation ?? [] };
 }

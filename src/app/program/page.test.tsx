@@ -16,8 +16,12 @@ const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../tests/support/in-memory-program-db').makeProgramDb>,
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
+vi.mock('@/db', () => ({
+  db: {
+    get query() {
+      return holder.db.db.query;
+    },
+  },
 }));
 
 import ProgramPortfolioPage from './page';

@@ -7,22 +7,20 @@ const holder = vi.hoisted(() => ({ operations: null as unknown }));
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    campaign: { findUnique: vi.fn(), update: vi.fn() },
-    payment: { findMany: vi.fn().mockResolvedValue([]) },
     platformFeeRule: { findFirst: vi.fn().mockResolvedValue(null) },
     platformFeeThreshold: { findFirst: vi.fn().mockResolvedValue(null) },
     escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-    siteSetting: {
-      findUnique: vi.fn(async () =>
-        holder.operations ? { key: 'operations', value: holder.operations, updatedAt: new Date(1) } : null,
-      ),
-    },
   },
+}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/public-db-stub')).publicDbStub(holder) }));
+vi.mock('@/db/campaign-detail', async (original) => ({
+  ...(await original<typeof import('@/db/campaign-detail')>()),
+  campaignDetail: vi.fn(),
 }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn().mockResolvedValue(null) }));
 
 import { GET } from './route';
-import { prisma } from '@/lib/prisma';
+import { campaignDetail } from '@/db/campaign-detail';
 
 const campaign = {
   id: 'campaign-1',
@@ -44,7 +42,7 @@ const campaign = {
   updatedAt: new Date('2026-09-01T00:00:00Z'),
   creator: { id: 'user-1', name: 'Yayasan', avatar: null },
   collectingEntity: null,
-  _count: { donations: 0 },
+  donationCount: 0,
 };
 
 const get = () =>
@@ -54,7 +52,7 @@ const get = () =>
 
 beforeEach(() => {
   holder.operations = null;
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(campaign as never);
+  vi.mocked(campaignDetail).mockResolvedValue(campaign as never);
 });
 
 describe('GET /api/campaigns/[slug] for a zakat Campaign', () => {

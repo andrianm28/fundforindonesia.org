@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withAssignmentCheck } from "@/lib/withAssignmentCheck";
+import { db } from "@/db";
 import { prisma } from "@/lib/prisma";
 import { createProgram, listProgramPortfolio, programErrorToHttp, type ProgramCreateInput } from "@/lib/programs";
 
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
   const sector = new URL(req.url).searchParams.get("sector") ?? undefined;
 
   try {
-    const portfolio = await listProgramPortfolio(prisma, { sector });
+    const portfolio = await listProgramPortfolio(db, { sector });
     const response = NextResponse.json(portfolio);
 
     // The same shared cache the Campaign list uses: a Program edit is a

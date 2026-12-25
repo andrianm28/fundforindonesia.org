@@ -2,15 +2,11 @@ import type { Sector } from '@/generated/prisma/client';
 import { ledgerGroupBy, valueOf } from './ledger-group-by';
 
 /**
- * In-memory stand-in for the slice of PrismaClient that the public Program
- * readers touch, in the style of the Campaign one: the real route and page
- * modules run against it, and the tests assert on which Programs come back
- * rather than on how the query was built.
- *
- * A Program has no lifecycle, so there is nothing to decide about visibility
- * here: the only `where` the portfolio asks for is the Sector it was given,
- * and equality that means something different in the database than in memory
- * (a number written as a string) matches nothing rather than everything.
+ * In-memory stand-in for what the Program pages and routes read: the public
+ * catalog through Drizzle (`db`), and the ledger and the Admin edit through
+ * Prisma (`prisma`) until those move too. The real route and page modules run
+ * against it, and the tests assert on which Programs come back rather than on
+ * how the query was built.
  *
  * Lives outside src/ so the static guards that scan src/ never mistake it for
  * application code.
@@ -63,37 +59,9 @@ export function programRow(overrides: Partial<ProgramRow> = {}): ProgramRow {
 
 type Where = Record<string, unknown>;
 
-/**
- * Evaluates the slice of a Prisma `where` the Program readers use: plain
- * equality (null included) with AND / OR / NOT.
- */
+/** Plain equality, the only `where` the Prisma side is asked for. */
 function matches(row: Record<string, unknown>, where: Where): boolean {
-  return Object.entries(where).every(([key, value]) => {
-    if (value === undefined) return true;
-    if (key === 'AND') return asList(value).every((w) => matches(row, w));
-    if (key === 'OR') return asList(value).some((w) => matches(row, w));
-    if (key === 'NOT') return !asList(value).some((w) => matches(row, w));
-    return row[key] === value;
-  });
-}
-
-function asList(value: unknown): Where[] {
-  return (Array.isArray(value) ? value : [value]) as Where[];
-}
-
-/** Sorts rows by a single-field Prisma `orderBy`, keeping insertion order for ties. */
-function ordered<T>(rows: T[], orderBy?: Record<string, 'asc' | 'desc'>): T[] {
-  if (!orderBy) return rows;
-  const [[field, direction]] = Object.entries(orderBy);
-  const sign = direction === 'desc' ? -1 : 1;
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => {
-      const x = (a.row as Record<string, unknown>)[field] as string;
-      const y = (b.row as Record<string, unknown>)[field] as string;
-      return (x < y ? -sign : x > y ? sign : 0) || a.index - b.index;
-    })
-    .map(({ row }) => row);
+  return Object.entries(where).every(([key, value]) => value === undefined || row[key] === value);
 }
 
 /** Applies a Prisma `select` to a Program row. */
@@ -149,12 +117,6 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
       }),
     },
     program: {
-      findMany: async ({
-        where = {},
-        orderBy,
-        select,
-      }: { where?: Where; orderBy?: Record<string, 'asc' | 'desc'>; select?: Record<string, boolean> } = {}) =>
-        ordered(rows.filter((p) => matches(p, where)), orderBy).map((row) => shape(row, select)),
       findUnique: async ({ where, select }: { where: Where; select?: Record<string, boolean> }) => {
         const row = rows.find((p) => matches(p, where));
         return row ? shape(row, select) : null;
@@ -169,8 +131,31 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
     },
   };
 
+  // The public readers' side (src/lib/programs.ts reads through `db.query`).
+  // Their `where` callback runs against the row itself, with an `eq` that
+  // answers in memory. The list always comes back by title: the order asked for
+  // is proven on Postgres, in src/lib/programs.public.test.ts.
+  type Callback = (row: ProgramRow, operators: { eq: (a: unknown, b: unknown) => boolean }) => boolean;
+  const equal = { eq: (a: unknown, b: unknown) => a === b };
+  const db = {
+    query: {
+      program: {
+        findMany: async ({ where, columns }: { where?: Callback; columns: Record<string, boolean> }) =>
+          rows
+            .filter((row) => !where || where(row, equal))
+            .sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0))
+            .map((row) => shape(row, columns)),
+        findFirst: async ({ where, columns }: { where: Callback; columns: Record<string, boolean> }) => {
+          const row = rows.find((candidate) => where(candidate, equal));
+          return row && shape(row, columns);
+        },
+      },
+    },
+  };
+
   return {
     prisma,
+    db,
     get ledgerEntries() {
       return ledgerEntries;
     },

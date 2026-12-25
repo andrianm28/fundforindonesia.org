@@ -12,18 +12,14 @@ import { useDonationPresets } from '@/components/donation/DonationPresetsContext
 const holder = vi.hoisted(() => {
   const h = {
     row: null as { key: string; value: unknown } | null,
-    findUnique: null as unknown as ReturnType<typeof vi.fn>,
+    findFirst: null as unknown as ReturnType<typeof vi.fn>,
     kind: 'DONATION',
   };
-  h.findUnique = vi.fn(async () => h.row);
+  h.findFirst = vi.fn(async () => h.row ?? undefined);
   return h;
 });
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    siteSetting: { findUnique: holder.findUnique },
-    campaign: { findUnique: vi.fn(async () => ({ kind: holder.kind })) },
-  },
-}));
+vi.mock('@/db', () => ({ db: { select: vi.fn(), query: { siteSetting: { findFirst: holder.findFirst } } } }));
+vi.mock('@/db/campaign-detail', () => ({ campaignHeadline: vi.fn(async () => ({ kind: holder.kind })) }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND');
@@ -46,7 +42,7 @@ async function render(): Promise<string> {
 beforeEach(() => {
   holder.kind = 'DONATION';
   holder.row = null;
-  holder.findUnique.mockClear();
+  holder.findFirst.mockClear();
 });
 
 describe('donate layout for a zakat Campaign (ADR 0028)', () => {
@@ -110,6 +106,6 @@ describe('donate layout', () => {
 
   it('reads the operations row once per request, for the switch and the presets together', async () => {
     await render();
-    expect(holder.findUnique).toHaveBeenCalledTimes(1);
+    expect(holder.findFirst).toHaveBeenCalledTimes(1);
   });
 });

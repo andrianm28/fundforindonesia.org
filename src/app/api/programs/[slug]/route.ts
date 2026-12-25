@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withAssignmentCheck } from "@/lib/withAssignmentCheck";
+import { db } from "@/db";
 import { prisma } from "@/lib/prisma";
 import { ProgramNotFoundError, programErrorToHttp, readProgram, updateProgram } from "@/lib/programs";
 
@@ -22,7 +23,7 @@ export async function GET(_req: NextRequest, context: { params: Promise<Record<s
   const params = (await context?.params) ?? {};
 
   try {
-    const program = await readProgram(prisma, params.slug);
+    const program = await readProgram(db, params.slug);
     const response = NextResponse.json({ program });
 
     // Every visitor gets the same answer, so this one may be shared; see the

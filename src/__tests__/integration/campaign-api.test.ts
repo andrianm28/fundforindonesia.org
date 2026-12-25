@@ -18,11 +18,6 @@ vi.mock('@/lib/prisma', () => ({
       findMany: vi.fn(),
       count: vi.fn(),
     },
-    // Public progress asks for the beta Gross to take back out of the counter
-    // (counted-payment.ts); none is seeded here.
-    payment: {
-      findMany: vi.fn().mockResolvedValue([]),
-    },
     payout: {
       findMany: vi.fn(),
     },
@@ -49,11 +44,19 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+// The reads behind GET /api/campaigns/[slug]; their SQL is proven in src/db/campaign-detail.test.ts.
+vi.mock('@/db', async () => ({ db: (await import('../../../tests/support/public-db-stub')).publicDbStub({ operations: null }) }));
+vi.mock('@/db/campaign-detail', async (original) => ({
+  ...(await original<typeof import('@/db/campaign-detail')>()),
+  campaignDetail: vi.fn(),
+}));
+
 // Mock auth
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
+import { campaignDetail } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
@@ -65,6 +68,7 @@ import { GET as getCampaignDonations } from '@/app/api/campaigns/[slug]/donation
 import { GET as getCampaignDisbursements } from '@/app/api/campaigns/[slug]/disbursements/route';
 
 // Typed mocks
+const mockCampaignDetail = vi.mocked(campaignDetail);
 const mockFindUnique = vi.mocked(prisma.campaign.findUnique);
 const mockCreate = vi.mocked(prisma.campaign.create);
 const mockGetServerSession = vi.mocked(getServerSession);
@@ -149,10 +153,10 @@ describe('Campaign API Integration Tests', () => {
           name: 'Creator',
           avatar: 'https://example.com/avatar.jpg',
         },
-        _count: { donations: 15 },
+        donationCount: 15,
       };
 
-      mockFindUnique.mockResolvedValue(campaignWithCount as never);
+      mockCampaignDetail.mockResolvedValue(campaignWithCount as never);
 
       const request = createGetRequest('/api/campaigns/bantuan-banjir-abc123');
       const response = await getCampaignDetail(request, {
@@ -166,13 +170,10 @@ describe('Campaign API Integration Tests', () => {
       expect(data.campaign.title).toBe('Bantuan untuk Korban Banjir');
       expect(data.campaign.donationCount).toBe(15);
       expect(data.campaign.creator.name).toBe('Creator');
-      // No self-claimed verification is read, so none can be sent
-      // (retire-role-hierarchy).
-      expect((mockFindUnique.mock.calls[0][0] as any).include.creator.select).toEqual({ id: true, name: true, avatar: true });
     });
 
     it('returns 404 for non-existent campaign slug', async () => {
-      mockFindUnique.mockResolvedValue(null);
+      mockCampaignDetail.mockResolvedValue(null);
 
       const request = createGetRequest('/api/campaigns/non-existent-slug');
       const response = await getCampaignDetail(request, {
@@ -193,10 +194,10 @@ describe('Campaign API Integration Tests', () => {
           name: 'Creator',
           avatar: null,
         },
-        _count: { donations: 5 },
+        donationCount: 5,
       };
 
-      mockFindUnique.mockResolvedValue(campaignWithCount as never);
+      mockCampaignDetail.mockResolvedValue(campaignWithCount as never);
 
       const request = createGetRequest('/api/campaigns/bantuan-banjir-abc123');
       const response = await getCampaignDetail(request, {
@@ -552,10 +553,10 @@ describe('Campaign API Integration Tests', () => {
           name: 'Creator',
           avatar: null,
         },
-        _count: { donations: 0 },
+        donationCount: 0,
       };
 
-      mockFindUnique.mockResolvedValue(detailCampaign as never);
+      mockCampaignDetail.mockResolvedValue(detailCampaign as never);
 
       const detailRequest = createGetRequest('/api/campaigns/bantuan-gempa-cianjur-a1b2c3');
       const detailResponse = await getCampaignDetail(detailRequest, {

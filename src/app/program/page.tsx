@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { listProgramPortfolio, sectorAnchor } from '@/lib/programs';
 import { formatRupiah } from '@/lib/utils/currency';
 
@@ -30,7 +30,7 @@ export const metadata: Metadata = {
 };
 
 export default async function ProgramPortfolioPage() {
-  const portfolio = await listProgramPortfolio(prisma);
+  const portfolio = await listProgramPortfolio(db);
 
   return (
     <article className="max-w-5xl mx-auto px-4 py-8 md:py-12">
