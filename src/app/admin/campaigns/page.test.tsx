@@ -2,6 +2,8 @@ import { render, screen, cleanup, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { CampaignStatus } from '@/generated/prisma/client';
 
+// The page checks the assignment itself (operator-pages-check-assignment.test.ts).
+vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     campaign: {

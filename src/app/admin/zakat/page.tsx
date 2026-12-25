@@ -11,6 +11,8 @@ import {
 } from '@/lib/money/finance-recap';
 import { listZakatDistributions, zakatPosition, ZAKAT_ASNAF_LABEL } from '@/lib/zakat-distributions';
 import { AdminZakatDistributionForm } from '@/components/admin/AdminZakatDistributionForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,6 +27,7 @@ type RouteContext = { searchParams: Promise<{ from?: string; to?: string }> };
  * with the same 404 as a missing page.
  */
 export default async function AdminZakatPage({ searchParams }: RouteContext) {
+  await requireAssignmentPage(Assignment.ADMIN);
   const { zakat } = await resolveOperationsOrDefaults(prisma);
   if (!zakat.enabled) notFound();
 

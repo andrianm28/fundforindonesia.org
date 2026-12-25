@@ -2,6 +2,8 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import type { CampaignStatus } from '@/generated/prisma/client';
 
+// The page checks the assignment itself (operator-pages-check-assignment.test.ts).
+vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['VERIFIER'] } }) }));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },

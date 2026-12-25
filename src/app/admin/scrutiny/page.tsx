@@ -1,11 +1,9 @@
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
 import { Assignment, type PaymentStatus } from '@/generated/prisma/client';
-import { getServerSession } from '@/lib/auth';
-import { hasAssignment } from '@/lib/assignment';
 import { prisma } from '@/lib/prisma';
 import { countedPaymentWhere, withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { formatRupiah } from '@/lib/utils/currency';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -79,8 +77,7 @@ function CampaignLink({ campaign }: { campaign: { title: string; slug: string } 
 }
 
 export default async function AdminScrutinyPage() {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.ADMIN)) notFound();
+  await requireAssignmentPage(Assignment.ADMIN);
 
   const [auditRows, donationMarkers] = await Promise.all([
     prisma.campaignAuditMarker.findMany({

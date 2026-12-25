@@ -1,4 +1,8 @@
-export default function ReportsPage() {
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
+
+export default async function ReportsPage() {
+  await requireAssignmentPage(Assignment.VERIFIER);
   return (
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
       {/* Icon */}

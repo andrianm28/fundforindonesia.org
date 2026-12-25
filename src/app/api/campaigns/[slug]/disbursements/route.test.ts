@@ -65,10 +65,31 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
     );
   });
 
+  it('never sends the bank reference and the Admin note on the transfer', async () => {
+    const stored: Record<string, unknown> = {
+      id: 'payout-1',
+      amount: 300_000,
+      description: 'Sembako',
+      proofImage: 'TRX-001 — ditransfer ke rekening penerima',
+      createdAt: new Date('2026-09-01'),
+      sandbox: false,
+      usageReport: null,
+    };
+    mockPayoutFindMany.mockImplementation(async ({ select }: { select: Record<string, unknown> }) => [
+      Object.fromEntries(Object.keys(select).map((key) => [key, stored[key]])),
+    ]);
+
+    const body = await (await GET(request(), routeContext())).text();
+
+    expect(body).toContain('Sembako');
+    expect(body).not.toContain('TRX-001');
+    expect(body).not.toContain('proofImage');
+  });
+
   it('shows simulated disbursements too while the beta marker is on, each flagged sandbox so the page marks it UJI (ticket 94)', async () => {
     vi.stubEnv('BETA_SANDBOX', 'true');
     mockPayoutFindMany.mockResolvedValue([
-      { id: 'payout-sim', amount: 100_000, description: 'simulasi', proofImage: null, createdAt: new Date('2026-09-01'), sandbox: true, usageReport: null },
+      { id: 'payout-sim', amount: 100_000, description: 'simulasi', createdAt: new Date('2026-09-01'), sandbox: true, usageReport: null },
     ]);
 
     const response = await GET(request(), routeContext());
@@ -83,7 +104,7 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
 
   it('includes usageReport: null for a Payout with no Usage Report yet', async () => {
     mockPayoutFindMany.mockResolvedValue([
-      { id: 'payout-1', amount: 300_000, description: 'x', proofImage: 'ref - note', createdAt: new Date('2026-09-01'), usageReport: null },
+      { id: 'payout-1', amount: 300_000, description: 'x', createdAt: new Date('2026-09-01'), usageReport: null },
     ]);
 
     const response = await GET(request(), routeContext());
@@ -98,7 +119,7 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
         id: 'payout-1',
         amount: 300_000,
         description: 'x',
-        proofImage: 'ref - note',
+       
         createdAt: new Date('2026-09-01'),
         usageReport: {
           id: 'ur-1',

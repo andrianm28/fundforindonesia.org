@@ -7,6 +7,8 @@ import type { Refund } from '@/generated/prisma/client';
 import { lateSettlementWorklistPage } from '@/lib/money/campaign-refund-proposals';
 import { isDonorInitiatedRefund } from '@/lib/money/donor-refunds';
 import { AdminLateSettlementRefundButton } from '@/components/admin/AdminLateSettlementRefundButton';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -114,6 +116,7 @@ function QueueTable({
 }
 
 export default async function AdminRefundsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const refunds = (await prisma.refund.findMany({
     where: { status: { in: QUEUE_STATUSES } },
     orderBy: { createdAt: 'asc' },

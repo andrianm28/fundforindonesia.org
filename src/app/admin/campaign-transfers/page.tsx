@@ -1,7 +1,8 @@
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminCampaignTransferDecisionForm } from '@/components/admin/AdminCampaignTransferDecisionForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,8 +14,8 @@ export const dynamic = 'force-dynamic';
  *
  * The screen only displays the rules; campaign-transfers.ts owns them (C14,
  * owner 2026-10-04: hibah has no category limit until the sharia review), and
- * the API's refusals are shown by the decision form. The /admin layout owns
- * the literal 404 for anyone who is not an Admin.
+ * the API's refusals are shown by the decision form. The page answers
+ * anyone who is not an Admin with a literal 404.
  */
 
 const HISTORY_LIMIT = 20;
@@ -72,8 +73,8 @@ function Party({ title, kind }: { title: string; kind: string }) {
 }
 
 export default async function AdminCampaignTransfersPage() {
-  const session = await getServerSession();
-  const actorId = session?.user?.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const pending = (await prisma.campaignTransfer.findMany({
     where: { status: 'PENDING' },

@@ -1,12 +1,13 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from '@/lib/auth';
 import { formatRupiah } from '@/lib/utils/currency';
 import { PAYOUT_STATUS_LABEL } from '@/lib/payout-status-label';
 import { loadPayoutSubject } from '@/lib/payout-subject-lookup';
 import { AdminPayoutActionForm } from '@/components/admin/AdminPayoutActionForm';
 import { AdminUsageReportPanel } from '@/components/admin/AdminUsageReportPanel';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -64,8 +65,8 @@ function formatWib(date: Date): string {
 export default async function AdminPayoutDetailPage({ params }: RouteContext) {
   const { id } = await params;
 
-  const session = await getServerSession();
-  const actorId = session!.user!.id as string;
+  const user = await requireAssignmentPage(Assignment.ADMIN);
+  const actorId = user.id;
 
   const payout = await prisma.payout.findUnique({
     where: { id },

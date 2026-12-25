@@ -1,6 +1,3 @@
-import { notFound } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { readBankAccountNumber } from "@/lib/contact-fields";
@@ -13,6 +10,7 @@ import {
 } from "@/lib/bank-account-verification";
 import { DecidePanel } from "./DecidePanel";
 import { RevocationPanel } from "./RevocationPanel";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Reads the database with no request data of its own (session and DB only):
 // force-dynamic so the queue, the verified list and the revoked list are
@@ -33,10 +31,7 @@ export const dynamic = "force-dynamic";
  * the payout's. That is a stated cost of decision 6, not an oversight.
  */
 export default async function ModerasiRekeningPage() {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.VERIFIER)) {
-    notFound();
-  }
+  await requireAssignmentPage(Assignment.VERIFIER);
 
   const [requests, verified, revoked] = await Promise.all([
     pendingBankAccountVerifications(prisma),

@@ -1,10 +1,9 @@
 import { notFound } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatRupiah } from "@/lib/utils/currency";
 import { TripDecisionPanel } from "./TripDecisionPanel";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Reads the database: never served stale from a cache.
 export const dynamic = "force-dynamic";
@@ -23,10 +22,7 @@ const formatDate = (date: Date) =>
  * decideTripSubmission enforces the rule.
  */
 export default async function ModerasiVolunteerTripPage({ params }: PageProps) {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.VERIFIER)) {
-    notFound();
-  }
+  const user = await requireAssignmentPage(Assignment.VERIFIER);
 
   const { id } = await params;
   const trip = await prisma.volunteerTrip.findUnique({
@@ -39,7 +35,7 @@ export default async function ModerasiVolunteerTripPage({ params }: PageProps) {
   if (!trip) notFound();
 
   const isSubmitted = trip.status === "SUBMITTED";
-  const isOwn = trip.fundraiserId === session.user.id;
+  const isOwn = trip.fundraiserId === user.id;
 
   return (
     <div className="space-y-6 max-w-3xl">

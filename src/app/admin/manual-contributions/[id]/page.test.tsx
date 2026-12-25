@@ -51,7 +51,7 @@ const baseContribution = {
 describe('AdminManualContributionDetailPage', () => {
   it('shows the subject, amount, proof and note', async () => {
     vi.mocked(prisma.manualContribution.findUnique).mockResolvedValue(baseContribution as never);
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
 
     render(await AdminManualContributionDetailPage({ params: Promise.resolve({ id: 'mc-1' }) }));
 
@@ -63,7 +63,7 @@ describe('AdminManualContributionDetailPage', () => {
 
   it('renders the decision form for a PENDING record', async () => {
     vi.mocked(prisma.manualContribution.findUnique).mockResolvedValue(baseContribution as never);
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
 
     render(await AdminManualContributionDetailPage({ params: Promise.resolve({ id: 'mc-1' }) }));
 
@@ -72,7 +72,7 @@ describe('AdminManualContributionDetailPage', () => {
 
   it('404s when the record does not exist', async () => {
     vi.mocked(prisma.manualContribution.findUnique).mockResolvedValue(null);
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
 
     await expect(
       AdminManualContributionDetailPage({ params: Promise.resolve({ id: 'missing' }) }),
@@ -85,7 +85,7 @@ describe('AdminManualContributionDetailPage', () => {
       campaign: null,
       program: { title: 'Program Pendidikan' },
     } as never);
-    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2' } } as never);
+    vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
 
     render(await AdminManualContributionDetailPage({ params: Promise.resolve({ id: 'mc-1' }) }));
 

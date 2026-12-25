@@ -600,7 +600,6 @@ describe('CampaignDetailView -- Pencairan Dana tab (ticket 22)', () => {
                 id: 'payout-1',
                 amount: 300_000,
                 description: 'Pencairan pertama',
-                proofImage: null,
                 createdAt: '2026-09-01T00:00:00.000Z',
                 usageReport: {
                   id: 'ur-1',
@@ -644,7 +643,6 @@ describe('CampaignDetailView -- Pencairan Dana tab (ticket 22)', () => {
                 id: 'payout-1',
                 amount: 300_000,
                 description: 'Pencairan pertama',
-                proofImage: null,
                 createdAt: '2026-09-01T00:00:00.000Z',
                 usageReport: {
                   id: 'ur-1',
@@ -685,7 +683,6 @@ describe('CampaignDetailView -- Pencairan Dana tab (ticket 22)', () => {
                 id: 'payout-1',
                 amount: 300_000,
                 description: 'Pencairan pertama',
-                proofImage: null,
                 createdAt: '2026-09-01T00:00:00.000Z',
                 usageReport: {
                   id: 'ur-1',
@@ -722,7 +719,6 @@ describe('CampaignDetailView -- Pencairan Dana tab (ticket 22)', () => {
                 id: 'payout-1',
                 amount: 300_000,
                 description: 'Pencairan pertama',
-                proofImage: null,
                 createdAt: '2026-09-01T00:00:00.000Z',
                 usageReport: null,
               },

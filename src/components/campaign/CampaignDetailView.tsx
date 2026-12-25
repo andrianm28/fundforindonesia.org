@@ -94,7 +94,6 @@ interface DisbursementRow {
   id: string;
   amount: number;
   description: string;
-  proofImage: string | null;
   createdAt: string;
   /** Test money from the beta (ticket 94): shown with the UJI mark, never as a real disbursement. */
   sandbox?: boolean;
