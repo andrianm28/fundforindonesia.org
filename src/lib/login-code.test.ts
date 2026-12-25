@@ -187,8 +187,11 @@ describe.skipIf(!TEST_DATABASE_URL)('login codes -- against real Postgres', () =
   });
 
   describe('verifyLoginCode', () => {
+    /** A stored value to tell apart afterwards; nobody can sign in with it. */
+    const storedHash = (label: string) => `hash:${label}`;
+
     it('signs in with the right code, spends it, and marks the address verified', async () => {
-      await db.update(userTable).set({ password: 'set-by-a-stranger' }).where(eq(userTable.id, 'user-1'));
+      await db.update(userTable).set({ password: storedHash('stranger') }).where(eq(userTable.id, 'user-1'));
       await seedCode('code-1', '123456');
       await seedCode('code-2', '222222');
 
@@ -204,12 +207,12 @@ describe.skipIf(!TEST_DATABASE_URL)('login codes -- against real Postgres', () =
 
     it('leaves the password and the confirmation time of an already verified account', async () => {
       const earlier = at(-1000);
-      await updateWithContact(db, 'user', eq(userTable.id, 'user-1'), { emailVerifiedAt: earlier, password: 'kept' });
+      await updateWithContact(db, 'user', eq(userTable.id, 'user-1'), { emailVerifiedAt: earlier, password: storedHash('kept') });
       await seedCode('code-1', '123456');
 
       expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).not.toBeNull();
 
-      expect(await account()).toMatchObject({ emailVerifiedAt: earlier, password: 'kept' });
+      expect(await account()).toMatchObject({ emailVerifiedAt: earlier, password: storedHash('kept') });
     });
 
     it('accepts the code with surrounding spaces', async () => {

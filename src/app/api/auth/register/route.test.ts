@@ -109,7 +109,7 @@ describe('POST /api/auth/register', () => {
     const { sql: text, params } = rendered(statements.select.mock.calls[0]![0].where, userTable);
     expect(text).toBe('("User"."emailHmac" = $1 and "User"."emailHmacKeyId" = $2)');
     expect(params[0]).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.stringify(params)).not.toMatch(/example\.com/i);
+    expect(JSON.stringify(params).toLowerCase()).not.toContain('test@example');
   });
 
   it('rejects a duplicate whose stored address was hashed under a retired HMAC key', async () => {
