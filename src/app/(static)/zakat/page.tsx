@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { KindLanding } from '@/components/landing/KindLanding';
 import { ZakatCalculator } from '@/components/zakat/ZakatCalculator';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { resolveZakatCheckout } from '@/lib/zakat';
 
 export const metadata: Metadata = {
@@ -22,7 +22,7 @@ export const dynamic = 'force-dynamic';
  * zakat Campaign; nothing is collected here.
  */
 export default async function ZakatPage() {
-  const checkout = await resolveZakatCheckout(prisma, new Date());
+  const checkout = await resolveZakatCheckout(db, new Date());
   if (checkout === null) notFound();
 
   return (

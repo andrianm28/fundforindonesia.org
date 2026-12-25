@@ -1,3 +1,5 @@
+import { db } from '@/db';
+import { campaignDetail, campaignHeadline } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import { testDonationAmountForCampaign, withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { notFound } from 'next/navigation';
@@ -30,16 +32,7 @@ interface CampaignDetailPageProps {
 export async function generateMetadata({ params }: CampaignDetailPageProps): Promise<Metadata> {
   const { slug } = await params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: {
-      title: true,
-      description: true,
-      coverImage: true,
-      lifecycleStatus: true,
-      deadline: true,
-    },
-  });
+  const campaign = await campaignHeadline(db, slug);
 
   if (!campaign || !isPubliclyViewable(effectiveStatus(campaign, new Date()))) {
     return { title: 'Campaign Tidak Ditemukan' };
@@ -72,32 +65,11 @@ export async function generateMetadata({ params }: CampaignDetailPageProps): Pro
 export default async function CampaignDetailPage({ params }: CampaignDetailPageProps) {
   const { slug } = await params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    include: {
-      creator: {
-        select: {
-          id: true,
-          name: true,
-          avatar: true,
-        },
-      },
-      // Who collects the money, with a link to its public profile (PKS
-      // Pasal 12(5)). Id and name only: this payload is serialized into the
-      // page for every visitor.
-      collectingEntity: { select: { id: true, name: true } },
-      _count: {
-        select: {
-          // Real Donations only (ticket 94): one paid with a beta (sandbox) Payment is a test.
-          donations: { where: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } } },
-        },
-      },
-    },
-  });
+  const campaign = await campaignDetail(db, slug);
 
   if (!campaign) notFound();
   // A zakat Campaign is public only while the zakat module is on (ADR 0028).
-  if (await zakatCampaignHidden(prisma, campaign.kind)) notFound();
+  if (await zakatCampaignHidden(db, campaign.kind)) notFound();
 
   const lifecycleStatus = effectiveStatus(campaign, new Date());
   if (!isPubliclyViewable(lifecycleStatus)) notFound();
@@ -117,10 +89,10 @@ export default async function CampaignDetailPage({ params }: CampaignDetailPageP
 
   // Progress as the public may see it (counted-payment.ts): sandbox (beta)
   // Payments are taken back out of the stored counter.
-  const [{ collectedAmount: collectedAmountForPublic }] = await withCountedCollectedAmount(prisma, [campaign]);
+  const [{ collectedAmount: collectedAmountForPublic }] = await withCountedCollectedAmount(db, [campaign]);
 
   // "Donasi uji": only while the beta marker is on; null otherwise.
-  const testDonationAmount = await testDonationAmountForCampaign(prisma, campaign.id);
+  const testDonationAmount = await testDonationAmountForCampaign(db, campaign.id);
 
   // Transform the data for the client component
   const campaignData = {
@@ -151,10 +123,13 @@ export default async function CampaignDetailPage({ params }: CampaignDetailPageP
     deadline: campaign.deadline ? campaign.deadline.toISOString() : null,
     createdAt: campaign.createdAt.toISOString(),
     creator: campaign.creator,
+    // Who collects the money, with a link to its public profile (PKS
+    // Pasal 12(5)). Id and name only: this payload is serialized into the
+    // page for every visitor.
     collectingEntity: campaign.collectingEntity
       ? { id: campaign.collectingEntity.id, name: campaign.collectingEntity.name }
       : null,
-    donationCount: campaign._count.donations,
+    donationCount: campaign.donationCount,
     platformFeePercentBps,
     escrowHoldDays,
   };

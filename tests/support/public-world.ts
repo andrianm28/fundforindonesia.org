@@ -33,6 +33,7 @@ export type WorldSeed = {
   users?: Array<{ id: string; name: string; avatar?: string | null }>;
   organisations?: Array<Partial<Insert<typeof schema.partnerOrganisation>> & { id: string }>;
   permits?: Array<Partial<Insert<typeof schema.fundraisingPermit>> & { id: string; partnerOrganisationId: string }>;
+  kindAuthorisations?: Array<Partial<Insert<typeof schema.kindAuthorisation>> & { partnerOrganisationId: string }>;
   campaigns?: CampaignSeed[];
   categories?: Array<{ slug: string; name: string; order?: number }>;
   features?: Array<{ kind: 'PILIHAN' | 'UNGGULAN_KATEGORI'; campaignId: string; position: number }>;
@@ -85,6 +86,18 @@ async function insertAll(db: Database, seed: WorldSeed): Promise<void> {
         validTo: new Date('2026-12-31T00:00:00Z'),
         recordedById: FUNDRAISER,
         ...p,
+      })),
+    );
+  }
+  if (seed.kindAuthorisations?.length) {
+    await db.insert(schema.kindAuthorisation).values(
+      seed.kindAuthorisations.map((k) => ({
+        kind: 'ZAKAT' as const,
+        documentReference: 'SK-Z',
+        validFrom: new Date('2026-01-01T00:00:00Z'),
+        validTo: new Date('2026-12-31T00:00:00Z'),
+        grantedById: FUNDRAISER,
+        ...k,
       })),
     );
   }

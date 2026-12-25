@@ -1,6 +1,8 @@
-import type { PrismaClient } from "@/generated/prisma/client";
-import { resolveOperations, zakatSwitchedOn } from "@/lib/operations";
-import { COLLECTING_ENTITY_SELECT } from "@/lib/collecting-entity";
+import { and, desc, eq } from "drizzle-orm";
+import { COLLECTING_ENTITY_WITH, toCollectingEntity } from "@/db/campaign-detail";
+import type { DrizzleReader } from "@/db/reader";
+import { campaign, partnerOrganisation } from "@/db/schema";
+import { resolveOperations, zakatSwitchedOn, type OperationsDb } from "@/lib/operations";
 import { campaignAcceptsDonations } from "@/lib/campaign-lifecycle";
 
 /**
@@ -9,8 +11,6 @@ import { campaignAcceptsDonations } from "@/lib/campaign-lifecycle";
  * POST /api/donations and its retry. This file holds the rule both apply, and
  * what the public zakat page needs to find the Campaign to pay into.
  */
-
-type Db = Pick<PrismaClient, "siteSetting">;
 
 export const ZAKAT_NOT_FOUND_MESSAGE = "Campaign tidak ditemukan";
 export const ZAKAT_WRONG_RECIPIENT_MESSAGE =
@@ -27,7 +27,7 @@ export type ZakatRefusal = { status: 404 | 403; error: string };
  * setting refuses like OFF (the default is off).
  */
 export async function zakatCheckoutRefusal(
-  db: Db,
+  db: OperationsDb,
   campaign: { kind: string; collectingEntity: { id: string } | null },
 ): Promise<ZakatRefusal | null> {
   if (campaign.kind !== "ZAKAT") return null;
@@ -50,12 +50,10 @@ export async function zakatCheckoutRefusal(
  * public Campaign page, its detail API and the donate page answer it with the
  * same 404 as a Campaign that does not exist.
  */
-export async function zakatCampaignHidden(db: Db, kind: string): Promise<boolean> {
+export async function zakatCampaignHidden(db: OperationsDb, kind: string): Promise<boolean> {
   if (kind !== "ZAKAT") return false;
   return !(await zakatSwitchedOn(db));
 }
-
-type CheckoutDb =Db & Pick<PrismaClient, "campaign" | "partnerOrganisation">;
 
 export type ZakatCheckout = {
   nisabAmount: number;
@@ -71,7 +69,7 @@ export type ZakatCheckout = {
  * same judgement the donation route applies at checkout, so the page never
  * offers a button the route would refuse.
  */
-export async function resolveZakatCheckout(db: CheckoutDb, now: Date): Promise<ZakatCheckout | null> {
+export async function resolveZakatCheckout(db: DrizzleReader, now: Date): Promise<ZakatCheckout | null> {
   let zakat;
   try {
     zakat = (await resolveOperations(db)).zakat;
@@ -80,28 +78,29 @@ export async function resolveZakatCheckout(db: CheckoutDb, now: Date): Promise<Z
   }
   if (!zakat.enabled || zakat.recipientOrganisationId === null) return null;
 
-  const candidates = await db.campaign.findMany({
-    where: {
-      kind: "ZAKAT",
-      collectingEntityId: zakat.recipientOrganisationId,
-      lifecycleStatus: "ACTIVE",
-      isDemo: false,
-    },
-    select: {
-      slug: true,
-      title: true,
-      lifecycleStatus: true,
-      deadline: true,
-      kind: true,
-      ...COLLECTING_ENTITY_SELECT,
-    },
-    orderBy: { createdAt: "desc" },
-    take: 10,
+  const candidates = await db.query.campaign.findMany({
+    where: and(
+      eq(campaign.kind, "ZAKAT"),
+      eq(campaign.collectingEntityId, zakat.recipientOrganisationId),
+      eq(campaign.lifecycleStatus, "ACTIVE"),
+      eq(campaign.isDemo, false),
+    ),
+    columns: { slug: true, title: true, lifecycleStatus: true, deadline: true, kind: true },
+    with: COLLECTING_ENTITY_WITH,
+    orderBy: desc(campaign.createdAt),
+    limit: 10,
   });
-  const open = candidates.find((c) => campaignAcceptsDonations(c, now));
+  const open = candidates.find((c) =>
+    campaignAcceptsDonations({ ...c, collectingEntity: toCollectingEntity(c.partnerOrganisation) }, now),
+  );
   const recipientName =
-    open?.collectingEntity?.name ??
-    (await db.partnerOrganisation.findUnique({ where: { id: zakat.recipientOrganisationId }, select: { name: true } }))?.name ??
+    open?.partnerOrganisation?.name ??
+    (
+      await db.query.partnerOrganisation.findFirst({
+        where: eq(partnerOrganisation.id, zakat.recipientOrganisationId),
+        columns: { name: true },
+      })
+    )?.name ??
     "";
   return {
     nisabAmount: zakat.nisabAmount,
