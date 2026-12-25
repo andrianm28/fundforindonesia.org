@@ -6,7 +6,6 @@ import type { Database } from '@/db';
 import { insertWithContact } from '@/db/contact-writes';
 import {
   campaign,
-  identityVerification,
   notification,
   user,
   userAssignment,
@@ -238,31 +237,17 @@ describe.skipIf(!TEST_DATABASE_URL)('sign-in and account -- against real Postgre
     expect(await (await unread.GET()).json()).toEqual({ count: 1 });
   });
 
-  it('keeps the Prisma and Drizzle twins of identity verification and consent in agreement', async () => {
+  it('keeps the Prisma and Drizzle twins of consent in agreement', async () => {
     const { PrismaClient } = await import('@/generated/prisma/client');
-    const { recordIdentityVerification, recordIdentityVerificationDrizzle } = await import('@/lib/identity-verification');
     const { recordConsent, recordConsentDrizzle } = await import('@/lib/consent');
     const prisma = new PrismaClient({ adapter: new PrismaPg(real.pool) });
     const at = new Date('2026-07-01T00:00:00Z');
-    const written = async (userId: string) =>
-      db
-        .select({ verifierId: identityVerification.verifierId, verifiedAt: identityVerification.verifiedAt, note: identityVerification.note })
-        .from(identityVerification)
-        .where(eq(identityVerification.userId, userId));
     const consents = async (userId: string) =>
       db
         .select({ document: userConsent.document, version: userConsent.version, acceptedAt: userConsent.acceptedAt })
         .from(userConsent)
         .where(eq(userConsent.userId, userId))
         .orderBy(userConsent.document);
-
-    const params = { verifierId: 'u1', verifiedAt: at };
-    expect(await prisma.$transaction((tx) => recordIdentityVerification(tx, { ...params, userId: 'u1' }))).toBe(true);
-    expect(await db.transaction((tx) => recordIdentityVerificationDrizzle(tx, { ...params, userId: 'u2' }))).toBe(true);
-    expect(await written('u2')).toEqual(await written('u1'));
-    // A later approval is a no-op for either, whichever wrote first.
-    expect(await db.transaction((tx) => recordIdentityVerificationDrizzle(tx, { ...params, userId: 'u1' }))).toBe(false);
-    expect(await prisma.$transaction((tx) => recordIdentityVerification(tx, { ...params, userId: 'u2' }))).toBe(false);
 
     await recordConsent(prisma, 'u1', at);
     await recordConsentDrizzle(db, 'u2', at);

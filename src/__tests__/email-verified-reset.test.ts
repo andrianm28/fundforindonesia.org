@@ -63,13 +63,28 @@ function userRepositoryUpdates(source: string): string[] {
     .filter((arg) => /^\(\s*[\w.]+\s*,\s*['"]user['"]/.test(arg));
 }
 
-/** A `email:`/`emailHmac:` entry, or the shorthand `{ email }`; `userTable.emailHmac` in a where is a read. */
+/** The arguments of a call's bracketed text, split at the commas that are not nested. */
+function splitArgs(call: string): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let start = 1;
+  for (let i = 1; i < call.length - 1; i++) {
+    if ('([{'.includes(call[i])) depth++;
+    else if (')]}'.includes(call[i])) depth--;
+    else if (call[i] === ',' && depth === 0) {
+      args.push(call.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return [...args, call.slice(start, -1)];
+}
+
+/** Only the `values` argument (the fourth) is a write; the where and the returned columns are reads. */
 function offendingRepositoryUpdates(source: string): string[] {
-  return userRepositoryUpdates(source).filter(
-    (arg) =>
-      (/\b(?:email|emailHmac)\s*:(?!\s*\w+\.(?:email|emailHmac)\b)/.test(arg) || /\{[^{}()]*(?<![.\w])email\s*[,}]/.test(arg)) &&
-      !/\bemailVerifiedAt\b/.test(arg),
-  );
+  return userRepositoryUpdates(source).filter((call) => {
+    const values = splitArgs(call)[3] ?? '';
+    return /(?<![.\w])(?:email|emailHmac)\s*[:,}]/.test(values) && !/(?<![.\w])emailVerifiedAt\s*[:,}]/.test(values);
+  });
 }
 
 describe('ADR 0020: a write that changes a User email resets emailVerifiedAt', () => {
@@ -92,6 +107,9 @@ describe('ADR 0020: a write that changes a User email resets emailVerifiedAt', (
       `await updateWithContact(db, 'user', eq(userTable.id, id), { email: next })`,
       `await updateWithContactReturning(tx, "user", eq(userTable.id, id), { email }, { id: userTable.id })`,
       `updateWithContact(exec, 'user', where, {\n  name,\n  emailHmac: h,\n})`,
+      `updateWithContact(db, 'user', w, { email: body.email })`,
+      `updateWithContact(db, 'user', w, { emailHmac: sealed.emailHmac })`,
+      `updateWithContact(db, 'user', isNull(userTable.emailVerifiedAt), { email: next })`,
     ])('flags the repository write %s', (source) => {
       expect(offendingRepositoryUpdates(source)).toHaveLength(1);
     });

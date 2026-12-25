@@ -56,7 +56,7 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
 
         mockedGetServerSession.mockResolvedValue(mockAuthSession());
 
-        // Simulate prisma.user.update returning the updated user with the new
+        // Simulate the User update returning the updated user with the new
         // name. The address is sealed, as a row holds it (ADR 0012); the route
         // decrypts it to answer.
         statements.update.mockResolvedValue([{
@@ -86,7 +86,7 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         expect(body.user).toBeDefined();
         expect(body.user.name).toBe(name);
 
-        // prisma.user.update must have been called with the correct name, and
+        // The User update must have run once with the correct name, and
         // asked for the two columns the address is read from rather than for a
         // plaintext email column that no longer exists (ADR 0012).
         expect(statements.update).toHaveBeenCalledTimes(1);

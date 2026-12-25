@@ -1,5 +1,3 @@
-import type { Database } from '@/db';
-import { identityVerification } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 
 /**
@@ -26,28 +24,4 @@ export async function recordIdentityVerification(
     skipDuplicates: true,
   });
   return created.count > 0;
-}
-
-/**
- * The Drizzle twin of recordIdentityVerification, for a caller whose
- * transaction is a Drizzle one. The Prisma one above stays for the two that
- * run inside a Prisma transaction (campaign-lifecycle and volunteer/trip) and
- * is removed when the last of them moves, at the latest by drizzle-migration
- * ticket 09.
- */
-export async function recordIdentityVerificationDrizzle(
-  tx: Pick<Database, 'insert'>,
-  params: { userId: string; verifierId: string; verifiedAt: Date; note?: string | null },
-): Promise<boolean> {
-  const created = await tx
-    .insert(identityVerification)
-    .values({
-      userId: params.userId,
-      verifierId: params.verifierId,
-      verifiedAt: params.verifiedAt,
-      note: params.note ?? null,
-    })
-    .onConflictDoNothing()
-    .returning({ id: identityVerification.id });
-  return created.length > 0;
 }
