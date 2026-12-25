@@ -66,17 +66,25 @@ function checkAuthUrl(raw: string | undefined, problems: string[]): void {
  * it: send a test email before a deploy that changes it.
  */
 function checkMail(problems: string[]): void {
-  // Staging and the beta may run without a relay; so do the CI e2e job and the
-  // image smoke test, which mark themselves the same way as for the auth URL.
-  if (isBetaSandbox() || process.env.ALLOW_LOCAL_AUTH_URL === '1') return;
+  // The CI e2e job and the image smoke test run without a relay, and mark
+  // themselves the same way as for the auth URL.
+  if (process.env.ALLOW_LOCAL_AUTH_URL === '1') return;
+  const problem = mailProblem();
+  if (!problem) return;
+  // Staging may run without a relay, so there it is said loudly, not refused.
+  if (isBetaSandbox()) console.warn(`mail_not_configured: ${problem}`);
+  else problems.push(problem);
+}
+
+function mailProblem(): string | null {
   if (requestedMailProvider().toLowerCase() !== 'smtp') {
-    problems.push('MAIL_PROVIDER must be smtp or unset: login codes are sent by email');
-    return;
+    return 'MAIL_PROVIDER must be smtp or unset: login codes are sent by email';
   }
   try {
     smtpConfigFromEnv();
+    return null;
   } catch (e) {
-    problems.push(`login codes are sent by email, but ${e instanceof Error ? e.message : 'SMTP is not configured'}`);
+    return `login codes are sent by email, but ${e instanceof Error ? e.message : 'SMTP is not configured'}`;
   }
 }
 

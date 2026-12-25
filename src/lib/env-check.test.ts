@@ -80,13 +80,20 @@ describe('assertProductionEnv', () => {
       }
     });
 
-    it.each([
-      ['the beta and staging, where nobody real signs in', { BETA_SANDBOX: 'true' }],
-      ['CI and the image smoke test on localhost', { ALLOW_LOCAL_AUTH_URL: '1' }],
-    ])('is not demanded of %s', (_label, marker) => {
-      env({ SMTP_HOST: '', SMTP_USER: '', SMTP_PASSWORD: '', MAIL_FROM: '', ...marker });
+    const NO_RELAY = { SMTP_HOST: '', SMTP_USER: '', SMTP_PASSWORD: '', MAIL_FROM: '' };
+
+    it('is not demanded of CI and the image smoke test on localhost', () => {
+      env({ ...NO_RELAY, ALLOW_LOCAL_AUTH_URL: '1' });
+      expect(() => assertProductionEnv()).not.toThrow();
+    });
+
+    it('is a warning, not a refusal, while BETA_SANDBOX is on (staging may run without a relay)', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      env({ ...NO_RELAY, BETA_SANDBOX: 'true' });
       // The beta has requirements of its own; none of them may be email.
-      expect(() => assertProductionEnv()).not.toThrow(/login codes|MAIL_PROVIDER/);
+      expect(() => assertProductionEnv()).not.toThrow(/login codes/);
+      expect(warn.mock.calls.flat().join('\n')).toMatch(/mail_not_configured.*SMTP_HOST/);
+      warn.mockRestore();
     });
   });
 

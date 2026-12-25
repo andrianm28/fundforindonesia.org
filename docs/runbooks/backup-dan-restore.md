@@ -72,17 +72,20 @@ Tujuan: satu salinan di luar host dan di luar akun/disk yang sama. Alat dan tuju
 
    | Volume di compose | Isi | Nama volume di host |
    | --- | --- | --- |
-   | `uploads` (`/app/public/uploads`) | gambar publik Campaign dan lembaga | lihat `docker-compose.prod.yml` |
+   | `uploads` (`/app/public/uploads`) | gambar publik Campaign dan lembaga | `kibi-clone_uploads` |
    | `private_documents` (`/app/private-documents`) | KTP, akta, dan dokumen verifikasi atau pencairan | `ffi_private_documents` |
 
    Arsipkan masing-masing dengan `tar` lewat container sementara yang memasang volume itu read-only, lalu enkripsi dan salin dengan cara yang sama:
 
    ```bash
-   umask 077
-   for v in <nama-volume-uploads> ffi_private_documents; do
-     docker volume inspect "$v" > /dev/null || exit 1   # tanpa ini, nama yang salah ketik membuat volume kosong baru
-     docker run --rm -v "$v":/data:ro -v "$OUT":/out alpine tar czf "/out/$(date -u +%Y%m%d)-$v.tgz" -C /data .
+   # Di skrip backup, sebelum baris echo "ok ..." ($OUT dan KEEP_DAYS dari sana).
+   for v in kibi-clone_uploads ffi_private_documents; do
+     # Tanpa pemeriksaan ini, nama yang salah ketik membuat volume kosong baru.
+     if ! docker volume inspect "$v" > /dev/null; then echo "VOLUME TIDAK ADA: $v" >&2; continue; fi
+     docker run --rm -v "$v":/data:ro -v "$OUT":/out alpine \
+       sh -c 'umask 077 && tar czf "/out/$1" -C /data .' sh "$(date -u +%Y%m%d)-$v.tgz" || echo "ARSIP GAGAL: $v" >&2
    done
+   find "$OUT" -maxdepth 1 -name '*.tgz' -mtime +"$KEEP_DAYS" -delete
    ```
 
    `private_documents` berisi dokumen identitas: arsipnya **wajib** terenkripsi sebelum keluar dari host, dan salinan yang belum terenkripsi dihapus dari host setelah salinan offsite terverifikasi. Bila volume ini hilang, baris `Document` tetap ada tetapi berkasnya tidak bisa dibuka lagi.

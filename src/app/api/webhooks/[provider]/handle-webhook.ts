@@ -197,6 +197,18 @@ export async function handleProviderWebhook(
       }
 
       webhookEventId = existing.id;
+
+      // An Admin closed it while it was unfinished. It is live again, so what
+      // it ends as must be able to reach the queue; the closing is kept here.
+      if (existing.resolvedAt) {
+        console.warn(
+          `[webhooks/${providerParam}] event ${event.providerEventId} reopened by a redelivery: closed ${existing.resolvedAt.toISOString()} by ${existing.resolvedById}`,
+        );
+        await prisma.webhookEvent.update({
+          where: { id: webhookEventId },
+          data: { resolvedAt: null, resolvedById: null, resolutionNote: null },
+        });
+      }
     }
 
     // 5. Find the Payment this event is about. Payment.providerRef is the
