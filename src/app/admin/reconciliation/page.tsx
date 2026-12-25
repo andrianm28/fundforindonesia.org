@@ -5,6 +5,8 @@ import { buildReconciliationReport } from '@/lib/money/reconciliation-report';
 import { listReconciliationQueue, WEBHOOK_OUTCOME } from '@/lib/money/payment-reconciliation';
 import { PAYMENT_PROVIDER_NAMES } from '@/lib/payments/provider-names';
 import { formatRupiah } from '@/lib/utils/currency';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -82,6 +84,7 @@ function RowsTable({ rows }: { rows: object[] }) {
 }
 
 export default async function AdminReconciliationPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const [report, queue, collectingEntities] = await Promise.all([
     prisma.$transaction((tx) => buildReconciliationReport(tx)),
     listReconciliationQueue(prisma),

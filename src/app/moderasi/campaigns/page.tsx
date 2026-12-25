@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { SELECT_USER_EMAIL } from "@/lib/contact-fields";
 import { prisma } from "@/lib/prisma";
-import { VerificationOutcome } from "@/generated/prisma/client";
+import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function ModerasiCampaignsPage() {
+  await requireAssignmentPage(Assignment.VERIFIER);
   // The queue is the open Verification Requests (CONTEXT.md, Verification
   // Request), oldest submission first.
   const requests = await prisma.verificationRequest.findMany({

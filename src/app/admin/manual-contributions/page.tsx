@@ -2,6 +2,8 @@ import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
 import { formatRupiah } from '@/lib/utils/currency';
 import type { ManualContribution } from '@/generated/prisma/client';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,6 +42,7 @@ function formatDate(date: Date): string {
 }
 
 export default async function AdminManualContributionsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const contributions = (await prisma.manualContribution.findMany({
     where: { status: 'PENDING' },
     orderBy: { createdAt: 'asc' },

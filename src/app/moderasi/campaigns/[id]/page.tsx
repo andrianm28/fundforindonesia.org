@@ -22,6 +22,8 @@ import {
   resolveDuplicateSimilarityThreshold,
   type DuplicateHintReason,
 } from "@/lib/duplicate-hints";
+import { Assignment } from "@/generated/prisma/client";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Rendered per request: the open Verification Request and the Campaign's
 // status change under the Verifier.
@@ -64,6 +66,7 @@ function hintReasonLabel(reason: DuplicateHintReason, titleSimilarity: number): 
 }
 
 export default async function ModerasiCampaignDetailPage({ params }: PageProps) {
+  await requireAssignmentPage(Assignment.VERIFIER);
   const { id } = await params;
 
   const campaign = await prisma.campaign.findUnique({

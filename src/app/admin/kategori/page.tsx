@@ -1,5 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { AdminCategoryManager } from '@/components/admin/AdminCategoryManager';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +13,7 @@ export const dynamic = 'force-dynamic';
  * still uses cannot be deleted.
  */
 export default async function AdminKategoriPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const [rows, counts] = await Promise.all([
     prisma.category.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
     prisma.campaign.groupBy({ by: ['category'], _count: { _all: true } }),

@@ -2,11 +2,14 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { AdminProgramForm } from '@/components/admin/AdminProgramForm';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
 /** Ubah Program: the edit form (ticket 78). An id no Program has is a 404. */
 export default async function AdminEditProgramPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireAssignmentPage(Assignment.ADMIN);
   const { id } = await params;
   const program = await prisma.program.findUnique({ where: { id } });
   if (!program) notFound();

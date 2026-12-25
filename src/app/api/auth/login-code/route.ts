@@ -13,16 +13,18 @@ import { LOGIN_CODE_REQUESTED_MESSAGE } from '@/lib/login-code-copy';
  * - **No enumeration.** A known and an unknown address, a cooldown and a failed
  *   send all get the same status and body. The issue is not awaited, so the
  *   response does not take longer for an address that has an account.
- * - **Counted first.** Per client and per email lookup key, before any lookup
- *   or mail; the per-address bucket counts the same whether or not an account
- *   exists, so a stranger cannot flood one person's inbox.
+ * - **Counted first.** Per client, and per client and address together, before
+ *   any lookup or mail, and the same whether or not an account exists. There is
+ *   no limit on the address alone: anybody could spend it and so keep its owner
+ *   out. What bounds the mail one inbox gets is the cooldown per account
+ *   (src/lib/login-code.ts), which is shorter than a code's life.
  * - **Fails closed.** This path sends email (src/lib/rate-limit-guard.ts).
  */
 const requestSchema = z.object({ email: z.string().trim().max(254).email() });
 
 /** Per client per hour. */
 const CLIENT_LIMIT = 10;
-/** Per address per hour. */
+/** Per client for one address, per hour. */
 const EMAIL_LIMIT = 5;
 const WINDOW_SECONDS = 60 * 60;
 
@@ -32,10 +34,11 @@ export async function POST(request: NextRequest) {
   const invalid = 'Format email tidak valid';
 
   try {
+    const client = clientAddress(request.headers);
     const clientRefused = await guardRoute(
       {
         scope: 'login-code-request',
-        subject: clientAddress(request.headers),
+        subject: client,
         limit: CLIENT_LIMIT,
         windowSeconds: WINDOW_SECONDS,
         onUnavailable: 'closed',
@@ -57,7 +60,7 @@ export async function POST(request: NextRequest) {
     const emailRefused = await guardRoute(
       {
         scope: 'login-code-request-email',
-        subject: currentEmailHmac(email),
+        subject: `${client}|${currentEmailHmac(email)}`,
         limit: EMAIL_LIMIT,
         windowSeconds: WINDOW_SECONDS,
         onUnavailable: 'closed',

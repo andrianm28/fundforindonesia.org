@@ -2,6 +2,8 @@ import { prisma } from '@/lib/prisma';
 import { resolveAbuseThresholds } from '@/lib/abuse-thresholds';
 import { AdminAbuseThresholdForm } from '@/components/admin/AdminAbuseThresholdForm';
 import type { AbuseThresholdKind } from '@/generated/prisma/client';
+import { Assignment } from '@/generated/prisma/client';
+import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,6 +54,7 @@ const ROWS: { kind: AbuseThresholdKind; label: string; unit: 'rupiah' | 'count';
 ];
 
 export default async function AdminAbuseThresholdsPage() {
+  await requireAssignmentPage(Assignment.ADMIN);
   const thresholds = await resolveAbuseThresholds(prisma);
 
   // Each row is append-only, so the newest row of a kind is the one in force

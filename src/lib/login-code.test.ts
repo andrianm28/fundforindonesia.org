@@ -3,13 +3,16 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 /**
  * Login OTP: a 6-digit code mailed to an account's address. Stored only as a
  * keyed HMAC, one-use, short-lived, dead after too many wrong guesses, bound
- * to the address it was mailed to, and a newer code replaces older ones.
+ * to the address it was mailed to, and signing in ends the account's
+ * other codes. The limits themselves, and what several live codes do to them,
+ * are proven on a real Postgres in login-code-lockout-real-db.test.ts.
  */
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     user: { findFirst: vi.fn(), updateMany: vi.fn() },
-    loginCode: { findFirst: vi.fn(), create: vi.fn(), delete: vi.fn(), updateMany: vi.fn() },
+    loginCode: { findMany: vi.fn(), create: vi.fn(), delete: vi.fn(), updateMany: vi.fn(), updateManyAndReturn: vi.fn() },
+    $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   },
 }));
@@ -21,6 +24,8 @@ import {
   hashLoginCode,
   LOGIN_CODE_TTL_MS,
   LOGIN_CODE_COOLDOWN_MS,
+  LOGIN_CODE_SLOW_AFTER,
+  LOGIN_CODE_SLOW_COOLDOWN_MS,
   LOGIN_CODE_MAX_ATTEMPTS,
 } from './login-code';
 import { sealUserEmail } from './contact-fields';
@@ -28,7 +33,10 @@ import { prisma } from '@/lib/prisma';
 import { sendReportingFailure } from '@/lib/mail';
 
 const users = prisma.user as unknown as Record<'findFirst' | 'updateMany', Mock>;
-const codes = prisma.loginCode as unknown as Record<'findFirst' | 'create' | 'delete' | 'updateMany', Mock>;
+const codes = prisma.loginCode as unknown as Record<
+  'findMany' | 'create' | 'delete' | 'updateMany' | 'updateManyAndReturn',
+  Mock
+>;
 const transaction = prisma.$transaction as unknown as Mock;
 const send = sendReportingFailure as unknown as Mock;
 
@@ -58,7 +66,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   transaction.mockImplementation(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
   send.mockResolvedValue(true);
-  codes.findFirst.mockResolvedValue(null);
+  codes.findMany.mockResolvedValue([]);
+  codes.updateManyAndReturn.mockResolvedValue([]);
   codes.create.mockResolvedValue({ id: 'code-row' });
   codes.updateMany.mockResolvedValue({ count: 1 });
   users.updateMany.mockResolvedValue({ count: 1 });
@@ -82,15 +91,12 @@ describe('issueLoginCode', () => {
     expect(stored.expiresAt).toEqual(new Date(NOW.getTime() + LOGIN_CODE_TTL_MS));
   });
 
-  it('retires every older unused code of the account when a new one is issued', async () => {
+  it('leaves the older codes alive, so a stranger asking for one does not break the code just mailed', async () => {
     users.findFirst.mockResolvedValue(account());
 
     await issueLoginCode('sari@example.test', NOW, SECRET);
 
-    expect(codes.updateMany).toHaveBeenCalledWith({
-      where: { userId: 'user-1', usedAt: null },
-      data: { usedAt: NOW },
-    });
+    expect(codes.updateMany).not.toHaveBeenCalled();
   });
 
   it('sends nothing for an address with no account', async () => {
@@ -103,10 +109,19 @@ describe('issueLoginCode', () => {
 
   it('refuses a second code inside the cooldown', async () => {
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue({ createdAt: new Date(NOW.getTime() - LOGIN_CODE_COOLDOWN_MS + 1000) });
+    codes.findMany.mockResolvedValue([{ createdAt: new Date(NOW.getTime() - LOGIN_CODE_COOLDOWN_MS + 1000) }]);
 
     expect(await issueLoginCode('sari@example.test', NOW, SECRET)).toEqual({ status: 'too-soon' });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('waits longer between codes once many were mailed, but never as long as a code lives', async () => {
+    users.findFirst.mockResolvedValue(account());
+    const last = { createdAt: new Date(NOW.getTime() - LOGIN_CODE_COOLDOWN_MS) };
+    codes.findMany.mockResolvedValue(Array.from({ length: LOGIN_CODE_SLOW_AFTER }, () => last));
+
+    expect(await issueLoginCode('sari@example.test', NOW, SECRET)).toEqual({ status: 'too-soon' });
+    expect(LOGIN_CODE_SLOW_COOLDOWN_MS).toBeLessThan(LOGIN_CODE_TTL_MS);
   });
 
   it('removes the code again when the mail did not leave', async () => {
@@ -121,7 +136,7 @@ describe('issueLoginCode', () => {
 describe('verifyLoginCode', () => {
   it('signs in with the right code, spends it, and marks the address verified', async () => {
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456'));
+    codes.updateManyAndReturn.mockResolvedValue([liveCode('123456')]);
 
     const user = await verifyLoginCode('sari@example.test', '123456', NOW, SECRET);
 
@@ -138,58 +153,47 @@ describe('verifyLoginCode', () => {
 
   it('accepts the code with surrounding spaces', async () => {
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456'));
+    codes.updateManyAndReturn.mockResolvedValue([liveCode('123456')]);
 
     expect(await verifyLoginCode('sari@example.test', ' 123 456 ', NOW, SECRET)).not.toBeNull();
   });
 
-  it('claims an attempt atomically before comparing, and refuses a wrong code', async () => {
+  it('claims an attempt on every code that may still be used before comparing, and refuses a wrong one', async () => {
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456'));
+    codes.updateManyAndReturn.mockResolvedValue([liveCode('123456')]);
 
     expect(await verifyLoginCode('sari@example.test', '654321', NOW, SECRET)).toBeNull();
-    expect(codes.updateMany).toHaveBeenCalledTimes(1);
-    expect(codes.updateMany).toHaveBeenCalledWith({
-      where: { id: 'code-1', usedAt: null, expiresAt: { gt: NOW }, attempts: { lt: LOGIN_CODE_MAX_ATTEMPTS } },
-      data: { attempts: { increment: 1 } },
-    });
+    // Expired, spent, used up, or mailed to an address the account no longer
+    // has: none of those is claimed, so none can match.
+    expect(codes.updateManyAndReturn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: 'user-1',
+          emailHmac: account().emailHmac,
+          usedAt: null,
+          expiresAt: { gt: NOW },
+          attempts: { lt: LOGIN_CODE_MAX_ATTEMPTS },
+        },
+        data: { attempts: { increment: 1 } },
+      }),
+    );
+    expect(codes.updateMany).not.toHaveBeenCalled();
     expect(users.updateMany).not.toHaveBeenCalled();
   });
 
-  it('refuses without comparing when a concurrent guess took the last attempt', async () => {
+  it('tells the operator when the guesses on an account run out, without the address', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456', { attempts: LOGIN_CODE_MAX_ATTEMPTS - 1 }));
-    codes.updateMany.mockResolvedValueOnce({ count: 0 });
+    codes.updateManyAndReturn.mockResolvedValue([liveCode('123456', { attempts: LOGIN_CODE_MAX_ATTEMPTS })]);
 
-    expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
-  it('refuses even the right code once the attempts are used up', async () => {
-    users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456', { attempts: LOGIN_CODE_MAX_ATTEMPTS }));
-
-    expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
-  });
-
-  it('refuses an expired code', async () => {
-    users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456', { expiresAt: NOW }));
-
-    expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
-  });
-
-  it('refuses a code mailed to an address the account no longer has', async () => {
-    users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456', { emailHmac: 'old-address-hmac' }));
-
-    expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
+    expect(await verifyLoginCode('sari@example.test', '654321', NOW, SECRET)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(JSON.stringify({ event: 'login_code_guesses_exhausted', userId: 'user-1' }));
   });
 
   it('refuses when a concurrent request spent the code first', async () => {
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(liveCode('123456'));
-    codes.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    codes.updateManyAndReturn.mockResolvedValue([liveCode('123456')]);
+    codes.updateMany.mockResolvedValueOnce({ count: 0 });
 
     expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
   });
@@ -205,7 +209,7 @@ describe('verifyLoginCode', () => {
     expect(await verifyLoginCode('nobody@example.test', '123456', NOW, SECRET)).toBeNull();
 
     users.findFirst.mockResolvedValue(account());
-    codes.findFirst.mockResolvedValue(null);
+    codes.updateManyAndReturn.mockResolvedValue([]);
     expect(await verifyLoginCode('sari@example.test', '123456', NOW, SECRET)).toBeNull();
   });
 

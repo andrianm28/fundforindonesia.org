@@ -1,10 +1,8 @@
-import { notFound } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { kindAuthorisationsNeedingRenewal } from "@/lib/kind-authorisation-renewal";
 import { KIND_LABEL } from "@/lib/campaign-kind";
+import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Reads the database with no request data of its own (session and DB only):
 // force-dynamic so the list is never served stale from a cache.
@@ -25,10 +23,7 @@ const formatDate = (date: Date) =>
  * Kind stops receiving Donations (CONTEXT.md, Kind Authorisation; ticket 28).
  */
 export default async function KindAuthorisationsPage() {
-  const session = await getServerSession();
-  if (!session?.user || !hasAssignment(session.user.assignments, Assignment.VERIFIER)) {
-    notFound();
-  }
+  await requireAssignmentPage(Assignment.VERIFIER);
 
   const organisations = await prisma.partnerOrganisation.findMany({
     select: {

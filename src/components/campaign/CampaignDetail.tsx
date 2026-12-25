@@ -51,7 +51,6 @@ interface Disbursement {
   id: string;
   amount: number;
   description: string;
-  proofImage: string | null;
   createdAt: string;
 }
 
@@ -483,13 +482,6 @@ function CampaignDisbursements({
               <p className="text-xs text-text-secondary">{formattedDate}</p>
             </div>
             <p className="text-sm text-text-secondary">{record.description}</p>
-            {record.proofImage && (
-              <img
-                src={record.proofImage}
-                alt="Bukti pencairan"
-                className="mt-2 w-full max-h-40 object-cover rounded-lg"
-              />
-            )}
           </div>
         );
       })}
