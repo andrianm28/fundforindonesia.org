@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { revokeInvitation, teamErrorToHttp } from "@/lib/organisation-team";
 
 /**
@@ -12,7 +12,7 @@ export async function DELETE(_req: NextRequest, context: { params: Promise<{ id:
   const session = await getServerSession();
   const { id } = await context.params;
   try {
-    await revokeInvitation(prisma, session?.user?.id, id);
+    await revokeInvitation(db, session?.user?.id, id);
     return NextResponse.json({ ok: true });
   } catch (error) {
     const refusal = teamErrorToHttp(error);

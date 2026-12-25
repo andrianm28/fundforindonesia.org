@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { listOrganisationCampaigns, teamErrorToHttp } from "@/lib/organisation-team";
 
 /**
@@ -12,7 +12,7 @@ import { listOrganisationCampaigns, teamErrorToHttp } from "@/lib/organisation-t
 export async function GET() {
   const session = await getServerSession();
   try {
-    return NextResponse.json(await listOrganisationCampaigns(prisma, session?.user?.id));
+    return NextResponse.json(await listOrganisationCampaigns(db, session?.user?.id));
   } catch (error) {
     const refusal = teamErrorToHttp(error);
     if (refusal) return NextResponse.json({ error: refusal.error }, { status: refusal.status });

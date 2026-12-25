@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { partnerOrganisationRoute } from "@/lib/partner-organisation-route";
 import { grantKindAuthorisation } from "@/lib/partner-organisations";
 
@@ -9,7 +9,7 @@ import { grantKindAuthorisation } from "@/lib/partner-organisations";
  * dates as ISO instants (prd-compliance 11).
  */
 export const POST = partnerOrganisationRoute(async ({ actorId, params, body }) => {
-  const kindAuthorisation = await grantKindAuthorisation(prisma, {
+  const kindAuthorisation = await grantKindAuthorisation(db, {
     actorId,
     organisationId: params.id,
     kind: body.kind,

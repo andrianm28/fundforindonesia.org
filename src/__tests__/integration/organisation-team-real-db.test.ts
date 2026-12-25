@@ -2,9 +2,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Database } from '@/db';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
 
@@ -36,6 +40,8 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
 
   const databaseName = `org_team_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
+  let db: Database;
   let session: { user: { id: string; assignments: string[] } } | null = null;
   let lib: typeof import('@/lib/organisation-team');
   let payouts: typeof import('@/lib/money/payouts');
@@ -71,6 +77,11 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    // The team module reads and writes through Drizzle; money commands and the
+    // seeding here still go through Prisma, on the same database.
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+    vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
@@ -98,6 +109,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await pool?.end();
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -355,6 +367,110 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
     });
   });
 
+  describe('the limits and locks hold against concurrent writers', () => {
+    /** Holds the organisation's row, as another writer of the organisation would, while `attempts` start. */
+    async function whileRowLocked<T>(organisationId: string, attempts: () => Array<Promise<T>>): Promise<T[]> {
+      const holder = await pool.connect();
+      let settled = 0;
+      let running: Array<Promise<T>>;
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT id FROM "PartnerOrganisation" WHERE id = $1 FOR UPDATE', [organisationId]);
+        running = attempts().map((attempt) => attempt.finally(() => settled++));
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        expect(settled).toBe(0);
+        await holder.query('COMMIT');
+      } finally {
+        holder.release();
+      }
+      return Promise.all(running);
+    }
+
+    it('two invitations racing for the last pending slot: one is made, the other is refused', async () => {
+      const { fundraiserId, organisationId } = await makeOrganisation('Yayasan Slot');
+      for (let i = 0; i < lib.MAX_PENDING_INVITATIONS - 1; i++) {
+        await lib.inviteMember(db, fundraiserId, { email: `antre${i}@example.org` });
+      }
+      const results = await whileRowLocked(organisationId, () =>
+        ['satu@example.org', 'dua@example.org'].map((email) =>
+          lib.inviteMember(db, fundraiserId, { email }).then(
+            () => 'invited',
+            (error: Error) => error.name,
+          ),
+        ),
+      );
+      expect(results.sort()).toEqual(['TeamLimitError', 'invited']);
+      expect(await prisma.organisationInvitation.count({ where: { partnerOrganisationId: organisationId, revokedAt: null } })).toBe(
+        lib.MAX_PENDING_INVITATIONS,
+      );
+    });
+
+    it('two people racing for the last seat of a team: one joins, the other is refused', async () => {
+      const { fundraiserId, organisationId } = await makeOrganisation('Yayasan Kursi');
+      for (let i = 0; i < lib.MAX_TEAM_MEMBERS - 1; i++) {
+        const userId = await makeUser(`kursi${i}@example.org`);
+        await prisma.organisationMember.create({ data: { partnerOrganisationId: organisationId, userId, addedById: fundraiserId } });
+      }
+      const people: Array<{ userId: string; token: string }> = [];
+      for (const email of ['akhir1@example.org', 'akhir2@example.org']) {
+        const userId = await makeUser(email);
+        await invite(fundraiserId, email);
+        people.push({ userId, token: tokenFromLastMail() });
+      }
+      const results = await whileRowLocked(organisationId, () =>
+        people.map(({ userId, token }) =>
+          lib.acceptInvitation(db, userId, token).then(
+            () => 'joined',
+            (error: Error) => error.name,
+          ),
+        ),
+      );
+      expect(results.sort()).toEqual(['TeamLimitError', 'joined']);
+      expect(await prisma.organisationMember.count({ where: { partnerOrganisationId: organisationId } })).toBe(lib.MAX_TEAM_MEMBERS);
+    });
+
+    it('one person accepting two organisations\' invitations at once joins one of them', async () => {
+      const first = await makeOrganisation('Yayasan Ganda Satu');
+      const second = await makeOrganisation('Yayasan Ganda Dua');
+      const user = await makeUser('ganda@example.org');
+      await invite(first.fundraiserId, 'ganda@example.org');
+      const firstToken = tokenFromLastMail();
+      await invite(second.fundraiserId, 'ganda@example.org');
+      const secondToken = tokenFromLastMail();
+      as(user);
+      const results = await Promise.all([accept(user, firstToken), accept(user, secondToken)]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await prisma.organisationMember.count({ where: { userId: user } })).toBe(1);
+      expect(await prisma.organisationInvitation.count({ where: { acceptedById: user } })).toBe(1);
+    });
+
+    it('a membership committed while an accept is running is the same refusal, and the link is not spent', async () => {
+      const first = await makeOrganisation('Yayasan Sela Satu');
+      const second = await makeOrganisation('Yayasan Sela Dua');
+      const user = await makeUser('sela@example.org');
+      await invite(first.fundraiserId, 'sela@example.org');
+      const token = tokenFromLastMail();
+      // An uncommitted membership is invisible to the accept's own check, so
+      // only the unique userId can refuse it (Postgres 23505).
+      const writer = await pool.connect();
+      let pending: Promise<Response>;
+      try {
+        await writer.query('BEGIN');
+        await writer.query(
+          'INSERT INTO "OrganisationMember" (id, "partnerOrganisationId", "userId", "addedById") VALUES ($1, $2, $3, $4)',
+          [`sela-${process.pid}`, second.organisationId, user, second.fundraiserId],
+        );
+        pending = accept(user, token);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await writer.query('COMMIT');
+      } finally {
+        writer.release();
+      }
+      expect((await pending).status).toBe(409);
+      expect(await prisma.organisationInvitation.count({ where: { partnerOrganisationId: first.organisationId, acceptedAt: null } })).toBe(1);
+    });
+  });
+
   describe('the team', () => {
     it('the primary Fundraiser sees members and pending invitations, with addresses', async () => {
       const { fundraiserId } = await makeOrganisation('Yayasan Lima Belas');
@@ -609,7 +725,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
 
   it('exports the access judgement for pages', async () => {
     const mine = await makeOrganisation('Yayasan Tiga Puluh');
-    expect(await lib.organisationAccessOf(prisma, mine.fundraiserId)).toMatchObject({ access: 'OWNER', organisationName: 'Yayasan Tiga Puluh' });
-    expect(await lib.organisationAccessOf(prisma, undefined)).toBeNull();
+    expect(await lib.organisationAccessOf(db, mine.fundraiserId)).toMatchObject({ access: 'OWNER', organisationName: 'Yayasan Tiga Puluh' });
+    expect(await lib.organisationAccessOf(db, undefined)).toBeNull();
   });
 });

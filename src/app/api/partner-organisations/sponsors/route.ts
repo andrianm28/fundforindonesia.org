@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { sponsorOptionsFor } from "@/lib/partner-organisations";
 
 // Per signed-in user: never cached.
@@ -17,5 +17,5 @@ export async function GET() {
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return NextResponse.json(await sponsorOptionsFor(prisma, session.user.id));
+  return NextResponse.json(await sponsorOptionsFor(db, session.user.id));
 }

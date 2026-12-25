@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
-import { makeCampaignDb } from '../../../../../tests/support/in-memory-campaign-db';
+import type { Database } from '@/db';
+import { setUpRegisterDb, TEST_DATABASE_URL } from '../../../../../tests/support/register-world';
 
 /**
  * The Verifier's Partner Organisation register, through the real handler and
@@ -8,23 +9,26 @@ import { makeCampaignDb } from '../../../../../tests/support/in-memory-campaign-
  * (src/lib/partner-organisations.test.ts); this proves the VERIFIER gate and
  * that refusals answer with their code.
  */
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy(
-    {},
-    { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] },
-  ),
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { GET, POST } from './route';
 import { PATCH } from './[id]/route';
-import { sealResponsiblePersonPhone, sealUserEmail } from '@/lib/contact-fields';
-import { partnerOrganisationRow } from '../../../../../tests/support/in-memory-campaign-db';
+import { sealResponsiblePersonPhone } from '@/lib/contact-fields';
+import { fundraisingPermitRow, partnerOrganisationRow } from '../../../../../tests/support/in-memory-campaign-db';
+import { document, fundraisingPermit } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
+const register = setUpRegisterDb('route', holder as { db: Database });
+const describeDb = describe.skipIf(!TEST_DATABASE_URL);
+const YIEM = { name: 'YIEM', email: 'yiem@example.org' };
 const URL = 'http://localhost:3000/api/moderasi/partner-organisations';
 const BODY = {
   name: 'Yayasan Indonesia Emas Merdeka',
@@ -40,15 +44,10 @@ function post(body: unknown): Promise<Response> {
   return POST(new NextRequest(URL, { method: 'POST', body: JSON.stringify(body) }));
 }
 
-describe('POST /api/moderasi/partner-organisations', () => {
-  beforeEach(() => {
+describeDb('POST /api/moderasi/partner-organisations', () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    state.db = makeCampaignDb({
-      partnerOrganisations: [],
-      // Sealed, as a row holds an address (ADR 0012): the Verifier's typed
-      // address is matched against the lookup HMAC.
-      users: [{ id: 'yiem-account', name: 'YIEM', ...sealUserEmail('yiem@example.org') }],
-    });
+    await register.seed({ users: [{ id: 'yiem-account', ...YIEM }] });
     mockSession.mockResolvedValue({ user: { id: 'verifier-1', assignments: ['VERIFIER'] } });
   });
 
@@ -57,7 +56,7 @@ describe('POST /api/moderasi/partner-organisations', () => {
 
     expect(res.status).toBe(201);
     expect((await res.json()).organisation).toMatchObject({ name: BODY.name, fundraiserId: 'yiem-account' });
-    expect(state.db.partnerOrganisationAudits).toEqual([
+    expect(await register.audits()).toEqual([
       expect.objectContaining({ action: 'REGISTERED', actedById: 'verifier-1' }),
     ]);
   });
@@ -74,15 +73,15 @@ describe('POST /api/moderasi/partner-organisations', () => {
     });
     expect(JSON.stringify(organisation)).not.toMatch(/Ciphertext|KeyId/);
     expect(organisation.responsiblePersonPhone).toBe('081234567890');
-    expect(state.db.partnerOrganisations[0]).toMatchObject({ address: BODY.address, responsiblePersonName: 'Siti Rahma' });
-    expect(JSON.stringify(state.db.partnerOrganisations[0])).not.toContain('081234567890');
+    expect((await register.organisations())[0]).toMatchObject({ address: BODY.address, responsiblePersonName: 'Siti Rahma' });
+    expect(JSON.stringify((await register.organisations())[0])).not.toContain('081234567890');
   });
 
   it('refuses a registration without the person responsible with 400', async () => {
     const res = await post({ ...BODY, responsiblePersonName: undefined });
 
     expect(res.status).toBe(400);
-    expect(state.db.partnerOrganisations).toEqual([]);
+    expect(await register.organisations()).toEqual([]);
   });
 
   it('answers a refusal with its status and code', async () => {
@@ -101,11 +100,11 @@ describe('POST /api/moderasi/partner-organisations', () => {
     const res = await post(BODY);
 
     expect(res.status).toBe(status);
-    expect(state.db.partnerOrganisations).toEqual([]);
+    expect(await register.organisations()).toEqual([]);
   });
 });
 
-describe('what the register answers the Verifier with (ADR 0012)', () => {
+describeDb('what the register answers the Verifier with (ADR 0012)', () => {
   const sealed = () => ({
     address: 'Jl. Merdeka No. 17',
     responsiblePersonName: 'Siti Rahma',
@@ -113,35 +112,46 @@ describe('what the register answers the Verifier with (ADR 0012)', () => {
     ...sealResponsiblePersonPhone('081234567890'),
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    state.db = makeCampaignDb({
-      partnerOrganisations: [partnerOrganisationRow(sealed())],
-      users: [{ id: 'partner-fundraiser-1', name: 'YIEM', ...sealUserEmail('yiem@example.org') }],
+    await register.seed({
+      users: [{ id: 'partner-fundraiser-1', ...YIEM }],
+      organisations: [partnerOrganisationRow(sealed())],
     });
     mockSession.mockResolvedValue({ user: { id: 'verifier-1', assignments: ['VERIFIER'] } });
   });
 
   it('lists every organisation with the phone decrypted and no ciphertext or key id', async () => {
-    // The stand-in does not resolve `include`; hand back the row as the real
-    // query would, with its linked account.
-    const stored = state.db.partnerOrganisations[0];
-    vi.spyOn(state.db.prisma.partnerOrganisation, 'findMany').mockResolvedValue([
-      {
-        ...stored,
-        fundraiser: { name: 'YIEM', ...sealUserEmail('yiem@example.org') },
-        permits: [],
-        kindAuthorisations: [],
-        documents: [],
-      },
-    ] as never);
+    await (holder.db as Database).insert(document).values({
+      uploadedById: 'verifier-1',
+      partnerOrganisationId: 'partner-1',
+      label: 'Akta',
+      storagePath: 'rahasia/akta.pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 10,
+    });
+    await (holder.db as Database).insert(fundraisingPermit).values([
+      fundraisingPermitRow({ id: 'old', validTo: new Date('2025-12-31T00:00:00Z') }),
+      fundraisingPermitRow({ id: 'new', validTo: new Date('2027-12-31T00:00:00Z') }),
+    ]);
 
     const res = await GET(new NextRequest(URL));
 
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.organisations[0]).toMatchObject({ responsiblePersonPhone: '081234567890' });
-    expect(JSON.stringify(body)).not.toMatch(/Ciphertext|KeyId/);
+    expect(body.organisations[0]).toMatchObject({
+      responsiblePersonPhone: '081234567890',
+      registeredAt: '2026-01-01T00:00:00.000Z',
+      fundraiser: YIEM,
+      kindAuthorisations: [],
+    });
+    expect(body.organisations[0].permits.map((p: { id: string }) => p.id)).toEqual(['new', 'old']);
+    expect(body.organisations[0].permits[0]).toMatchObject({
+      kinds: ['DONATION', 'ZAKAT', 'WAKAF', 'HIBAH'],
+      validTo: '2027-12-31T00:00:00.000Z',
+    });
+    expect(Object.keys(body.organisations[0].documents[0]).sort()).toEqual(['contentType', 'id', 'label', 'sizeBytes', 'uploadedAt']);
+    expect(JSON.stringify(body)).not.toMatch(/Ciphertext|KeyId|rahasia/);
   });
 
   it('answers a PATCH with the phone decrypted and no ciphertext or key id', async () => {

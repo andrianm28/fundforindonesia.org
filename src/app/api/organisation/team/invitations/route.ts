@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { inviteMember, teamErrorToHttp } from "@/lib/organisation-team";
 
 /**
@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
   const parsed = await req.json().catch(() => undefined);
   const body = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   try {
-    const invitation = await inviteMember(prisma, session?.user?.id, { email: body?.email });
+    const invitation = await inviteMember(db, session?.user?.id, { email: body?.email });
     return NextResponse.json({ invitation }, { status: 201 });
   } catch (error) {
     const refusal = teamErrorToHttp(error);
