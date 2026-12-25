@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { RegistrationStatus, type Prisma, type PrismaClient } from '@/generated/prisma/client';
+import { eq } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { volunteerCertificate } from '@/db/schema';
+import { RegistrationStatus, type Prisma } from '@/generated/prisma/client';
 import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
 
 /**
@@ -47,24 +50,23 @@ export type PublicCertificate = {
  * email, phone or later profile change can reach the page. A malformed code
  * and an unknown code are the same null.
  */
-export async function getCertificateByCode(
-  prisma: Pick<PrismaClient, 'volunteerCertificate'>,
-  code: string,
-): Promise<PublicCertificate | null> {
+export async function getCertificateByCode(db: DrizzleReader, code: string): Promise<PublicCertificate | null> {
   if (!isWellFormedCertificateCode(code)) return null;
-  return prisma.volunteerCertificate.findUnique({
-    where: { code },
-    select: {
-      code: true,
-      volunteerName: true,
-      tripTitle: true,
-      destination: true,
-      batchStartDate: true,
-      batchEndDate: true,
-      organizerName: true,
-      issuedAt: true,
-    },
-  });
+  const [certificate] = await db
+    .select({
+      code: volunteerCertificate.code,
+      volunteerName: volunteerCertificate.volunteerName,
+      tripTitle: volunteerCertificate.tripTitle,
+      destination: volunteerCertificate.destination,
+      batchStartDate: volunteerCertificate.batchStartDate,
+      batchEndDate: volunteerCertificate.batchEndDate,
+      organizerName: volunteerCertificate.organizerName,
+      issuedAt: volunteerCertificate.issuedAt,
+    })
+    .from(volunteerCertificate)
+    .where(eq(volunteerCertificate.code, code))
+    .limit(1);
+  return certificate ?? null;
 }
 
 /**

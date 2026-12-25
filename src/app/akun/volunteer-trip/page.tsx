@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { listFundraiserTrips } from '@/lib/volunteer/fundraiser';
 import { TRIP_STATUS_LABELS } from '@/lib/volunteer/status-labels';
 
@@ -18,7 +18,7 @@ export default async function FundraiserTripsPage() {
   const session = await getServerSession();
   if (!session?.user) redirect('/login');
 
-  const trips = await listFundraiserTrips(prisma, session.user.id);
+  const trips = await listFundraiserTrips(db, session.user.id);
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 space-y-4">

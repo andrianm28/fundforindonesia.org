@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { listVolunteerRegistrations } from '@/lib/volunteer/registration-view';
 import { REGISTRATION_STATUS_LABELS, REFUND_STATUS_LABELS } from '@/lib/volunteer/status-labels';
@@ -24,7 +24,7 @@ export default async function VolunteerDashboardPage() {
   const session = await getServerSession();
   if (!session?.user) redirect(`/login?callbackUrl=${encodeURIComponent('/akun/volunteer')}`);
 
-  const { registrations, completed } = await listVolunteerRegistrations(prisma, {
+  const { registrations, completed } = await listVolunteerRegistrations(db, {
     userId: session.user.id as string,
     now: new Date(),
   });

@@ -10,18 +10,21 @@ vi.mock('next/navigation', () => ({
   }),
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }));
-vi.mock('@/lib/prisma', () => ({ prisma: { volunteerTrip: { findMany: vi.fn(), findUnique: vi.fn() } } }));
+vi.mock('@/db', () => ({ db: { query: { volunteerTrip: { findMany: vi.fn(), findFirst: vi.fn() } } } }));
 
 import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { db } from '@/db';
+import { volunteerTrip } from '@/db/schema';
 import FundraiserTripsPage, { dynamic as listDynamic } from './page';
 import FundraiserTripPage, { dynamic as detailDynamic } from './[slug]/page';
 import NewTripPage from './baru/page';
 
 const mockSession = getServerSession as unknown as Mock;
-const findMany = prisma.volunteerTrip.findMany as unknown as Mock;
-const findUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
+const findMany = db.query.volunteerTrip.findMany as unknown as Mock;
+const findUnique = db.query.volunteerTrip.findFirst as unknown as Mock;
 
 function record(overrides: Record<string, unknown> = {}) {
   return {
@@ -36,8 +39,8 @@ function record(overrides: Record<string, unknown> = {}) {
     tripFeeAmount: 1_500_000,
     status: 'DRAFT',
     fundraiserId: 'owner-1',
-    batches: [],
-    statusChanges: [],
+    volunteerBatches: [],
+    volunteerTripStatusChanges: [],
     ...overrides,
   };
 }
@@ -51,8 +54,8 @@ const batch = (overrides: Record<string, unknown> = {}) => ({
   minQuota: 2,
   status: 'OPEN',
   registrations: [
-    { id: 'r1', status: 'CONFIRMED', attended: false, volunteer: { name: 'Budi' } },
-    { id: 'r2', status: 'CONFIRMED', attended: false, volunteer: { name: 'Sari' } },
+    { id: 'r1', status: 'CONFIRMED', attended: false, user: { name: 'Budi' } },
+    { id: 'r2', status: 'CONFIRMED', attended: false, user: { name: 'Sari' } },
   ],
   ...overrides,
 });
@@ -80,17 +83,22 @@ describe('Fundraiser Trip screens (ticket 35)', () => {
 
   it('lists the caller\'s Trips with their status label, asking for no assignment', async () => {
     findMany.mockResolvedValue([
-      { slug: 'sumba', title: 'Mengajar di Sumba', destination: 'Sumba', status: 'REJECTED', _count: { batches: 1 } },
+      { slug: 'sumba', title: 'Mengajar di Sumba', destination: 'Sumba', status: 'REJECTED', volunteerBatches: [{ id: 'b1' }] },
     ]);
     render(await FundraiserTripsPage());
     expect(screen.getByText('Mengajar di Sumba')).toBeDefined();
     expect(screen.getByText('Ditolak')).toBeDefined();
-    expect(findMany.mock.calls[0][0].where).toEqual({ fundraiserId: 'owner-1' });
+    // Only the caller's own Trips: the filter the page hands the database.
+    const where = findMany.mock.calls[0][0].where(volunteerTrip, { eq });
+    expect(new PgDialect().sqlToQuery(where)).toMatchObject({
+      sql: '"VolunteerTrip"."fundraiserId" = $1',
+      params: ['owner-1'],
+    });
   });
 
   it('shows the rejection reason as plain text: markup in it is not interpreted', async () => {
     const reason = '<img src=x onerror=alert(1)><b>kurang</b>';
-    findUnique.mockResolvedValue(record({ status: 'REJECTED', statusChanges: [{ reason }] }));
+    findUnique.mockResolvedValue(record({ status: 'REJECTED', volunteerTripStatusChanges: [{ reason }] }));
     const { container } = await renderDetail();
     expect(screen.getByText(reason)).toBeDefined();
     expect(container.querySelector('img[src="x"]')).toBeNull();
@@ -118,7 +126,7 @@ describe('Fundraiser Trip screens (ticket 35)', () => {
   });
 
   it('offers cancel and complete on an OPEN Batch, every confirmed Volunteer ticked', async () => {
-    findUnique.mockResolvedValue(record({ status: 'ACTIVE', batches: [batch()] }));
+    findUnique.mockResolvedValue(record({ status: 'ACTIVE', volunteerBatches: [batch()] }));
     await renderDetail();
     expect(screen.getByRole('button', { name: 'Batalkan Batch' })).toBeDefined();
     const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
@@ -134,7 +142,7 @@ describe('Fundraiser Trip screens (ticket 35)', () => {
       findUnique.mockResolvedValue(
         record({
           status: 'ACTIVE',
-          batches: [
+          volunteerBatches: [
             batch({
               startDate: new Date('2026-11-19T17:00:00Z'),
               endDate: new Date('2026-11-24T16:59:59Z'),
@@ -157,12 +165,12 @@ describe('Fundraiser Trip screens (ticket 35)', () => {
     findUnique.mockResolvedValue(
       record({
         status: 'ACTIVE',
-        batches: [
+        volunteerBatches: [
           batch({
             status: 'COMPLETED',
             registrations: [
-              { id: 'r1', status: 'CONFIRMED', attended: true, volunteer: { name: 'Budi' } },
-              { id: 'r2', status: 'CONFIRMED', attended: false, volunteer: { name: 'Sari' } },
+              { id: 'r1', status: 'CONFIRMED', attended: true, user: { name: 'Budi' } },
+              { id: 'r2', status: 'CONFIRMED', attended: false, user: { name: 'Sari' } },
             ],
           }),
         ],

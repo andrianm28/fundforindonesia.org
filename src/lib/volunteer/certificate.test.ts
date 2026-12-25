@@ -1,4 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { volunteerCertificate } from '@/db/schema';
+import { setUpVolunteerReadDb, TEST_DATABASE_URL } from '../../../tests/support/volunteer-read-world';
 import { completeBatch } from './trip';
 import { issueCertificates } from './certificate';
 import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
@@ -7,6 +9,7 @@ import { generateCertificateCode, getCertificateByCode, isWellFormedCertificateC
 import { batchRow, makeTripDb, registrationRow, tripRow } from '../../../tests/support/in-memory-trip-db';
 
 const NOW = new Date('2026-09-26T10:00:00Z');
+const world = setUpVolunteerReadDb('volunteer_certificate');
 const fundraiser = { userId: 'fundraiser-1', assignments: [] };
 
 const seed = () =>
@@ -167,7 +170,7 @@ describe('issueCertificates defends itself (ticket 37 review)', () => {
   });
 });
 
-describe('getCertificateByCode', () => {
+describe.skipIf(!TEST_DATABASE_URL)('getCertificateByCode', () => {
   const stored = {
     code: 'abcdefghijklmnopqrstuv',
     volunteerName: 'Siti Aminah',
@@ -179,23 +182,31 @@ describe('getCertificateByCode', () => {
     issuedAt: new Date('2026-09-26T10:00:00Z'),
   };
 
+  /** The certificate and everything it was copied from, so a join would have something to find. */
+  async function seeded() {
+    await world.reset();
+    await world.trip();
+    await world.batch();
+    await world.registration({ id: 'r1' });
+    await world.db().insert(volunteerCertificate).values({ registrationId: 'r1', ...stored });
+    world.statements.length = 0;
+    return world.db();
+  }
+
   it('asks only for the frozen copy: never the Registration, the Volunteer or any contact', async () => {
-    const findUnique = vi.fn().mockResolvedValue(stored);
-    const found = await getCertificateByCode({ volunteerCertificate: { findUnique } } as never, stored.code);
+    const found = await getCertificateByCode(await seeded(), stored.code);
     expect(found).toEqual(stored);
-    const args = findUnique.mock.calls[0][0];
-    expect(args.where).toEqual({ code: stored.code });
-    expect(Object.keys(args.select).sort()).toEqual(Object.keys(stored).sort());
-    expect(args.include).toBeUndefined();
+    expect(world.statements).toHaveLength(1);
+    expect(world.statements[0]).toContain('from "VolunteerCertificate"');
+    expect(world.statements[0]).not.toMatch(/join|"User"|"Registration"/i);
   });
 
   it('is null for an unknown code and for a malformed one, without querying for the latter', async () => {
-    const findUnique = vi.fn().mockResolvedValue(null);
-    const db = { volunteerCertificate: { findUnique } } as never;
-    expect(await getCertificateByCode(db, stored.code)).toBeNull();
-    findUnique.mockClear();
+    const db = await seeded();
+    expect(await getCertificateByCode(db, 'zzzzzzzzzzzzzzzzzzzzzz')).toBeNull();
+    world.statements.length = 0;
     expect(await getCertificateByCode(db, "x'; DROP TABLE")).toBeNull();
-    expect(findUnique).not.toHaveBeenCalled();
+    expect(world.statements).toEqual([]);
   });
 });
 
