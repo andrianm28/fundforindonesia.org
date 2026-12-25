@@ -125,6 +125,28 @@ describeDb('the home page and a Demo Campaign', () => {
     // One Prayer: the hidden and the deleted one are left out as well.
     expect(campaignsOnPrayerWall(await HomePage())).toEqual(['active']);
   });
+
+  it('shows on the Prayer Wall only a settled, real Donation\'s Prayer, on a Campaign the public may be sent to', async () => {
+    await world.seed({
+      campaigns: [
+        campaign('active'),
+        campaign('expired', { lifecycleStatus: 'EXPIRED' }),
+        campaign('completed', { lifecycleStatus: 'COMPLETED' }),
+        campaign('suspended', { lifecycleStatus: 'SUSPENDED' }),
+        campaign('cancelled', { lifecycleStatus: 'CANCELLED' }),
+        campaign('zakat', { kind: 'ZAKAT' }),
+        campaign('unpaid'),
+        campaign('sandbox'),
+      ],
+      prayers: ['active', 'expired', 'completed', 'suspended', 'cancelled', 'zakat', 'unpaid', 'sandbox'].map((slug) => ({
+        id: `on-${slug}`,
+        campaignId: slug,
+        paymentStatus: slug === 'unpaid' ? 'pending' : 'confirmed',
+        sandbox: slug === 'sandbox',
+      })),
+    });
+    expect(campaignsOnPrayerWall(await HomePage())).toEqual(['active', 'completed', 'expired']);
+  });
 });
 
 describeDb('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => {
@@ -305,7 +327,7 @@ describeDb('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
   it('"Sorotan doa" shows the marked Prayers in order, read through the public Prayer rule and the Demo filter', async () => {
     await world.seed({
       users: [{ id: 'budi', name: 'Budi', avatar: '/budi.jpg' }],
-      campaigns: [campaign('a'), campaign('demo', { isDemo: true })],
+      campaigns: [campaign('a'), campaign('demo', { isDemo: true }), campaign('suspended', { lifecycleStatus: 'SUSPENDED' })],
       prayers: [
         { id: 'p1', campaignId: 'a', userId: 'budi', isAnonymous: true },
         { id: 'p2', campaignId: 'a', userId: 'budi' },
@@ -313,9 +335,12 @@ describeDb('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
         { id: 'hidden', campaignId: 'a', hidden: true },
         { id: 'deleted', campaignId: 'a', deletedAt: YESTERDAY },
         { id: 'on-demo', campaignId: 'demo' },
+        { id: 'unpaid', campaignId: 'a', paymentStatus: 'pending' },
+        { id: 'sandbox', campaignId: 'a', sandbox: true },
+        { id: 'on-suspended', campaignId: 'suspended' },
         { id: 'unmarked', campaignId: 'a' },
       ],
-      highlights: ['hidden', 'p2', 'deleted', 'p1', 'on-demo', 'guest'].map((prayerId, position) => ({ prayerId, position })),
+      highlights: ['hidden', 'p2', 'deleted', 'unpaid', 'p1', 'sandbox', 'on-demo', 'on-suspended', 'guest'].map((prayerId, position) => ({ prayerId, position })),
     });
 
     const [props] = elementsOf<{ prayers: Array<{ id: string; user: unknown }> }>(await HomePage(), PrayerHighlights);

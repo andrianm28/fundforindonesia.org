@@ -33,6 +33,7 @@ import { evaluateSettledDonationScrutiny } from '@/lib/scrutiny';
 import { withAkadWakaf } from '@/lib/mail/akad-wakaf';
 import { sendReportingFailure } from '@/lib/mail';
 import { publicUrl } from '@/lib/public-url';
+import { reportError } from '@/lib/error-monitoring/report';
 import { emailRegistrationConfirmed } from '@/lib/status-emails';
 import { receiptNeedsBetaNotice } from '@/lib/money/counted-payment';
 
@@ -196,6 +197,18 @@ export async function handleProviderWebhook(
       }
 
       webhookEventId = existing.id;
+
+      // An Admin closed it while it was unfinished. It is live again, so what
+      // it ends as must be able to reach the queue; the closing is kept here.
+      if (existing.resolvedAt) {
+        console.warn(
+          `[webhooks/${providerParam}] event ${event.providerEventId} reopened by a redelivery: closed ${existing.resolvedAt.toISOString()} by ${existing.resolvedById}`,
+        );
+        await prisma.webhookEvent.update({
+          where: { id: webhookEventId },
+          data: { resolvedAt: null, resolvedById: null, resolutionNote: null },
+        });
+      }
     }
 
     // 5. Find the Payment this event is about. Payment.providerRef is the
@@ -835,7 +848,16 @@ export async function handleProviderWebhook(
 
     return NextResponse.json({ received: true }, { status: 200 });
   } catch (error) {
-    console.error(`Error processing payment webhook: ${sanitizeError(error)}`);
+    const sanitized = sanitizeError(error);
+    console.error(`Error processing payment webhook: ${sanitized}`);
+    // Money may be at the provider with nothing booked. If the event was
+    // recorded, the reconciliation queue shows it once it is stale; when the
+    // database itself failed there is no row, and this report is the only trace.
+    reportError(new Error(sanitized), {
+      method: 'POST',
+      routePath: '/api/webhooks/[provider]',
+      tags: { event: 'payment_webhook_failed', provider: providerParam },
+    });
     return NextResponse.json({ error: 'Gagal memproses webhook' }, { status: 500 });
   }
 }

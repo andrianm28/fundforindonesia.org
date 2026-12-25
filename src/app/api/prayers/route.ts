@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, count, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign, donation, prayer, user } from '@/db/schema';
-import { catalogueDemoWhere } from '@/lib/subject-guard';
+import { feedCampaignWhere } from '@/lib/subject-guard';
 import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 export async function GET(request: NextRequest) {
@@ -22,13 +22,14 @@ export async function GET(request: NextRequest) {
     // Asked for one Campaign by slug, this answers about that Campaign alone,
     // Demo or not: its own page is still open, and the badge there says
     // plainly what it is. Asked for the whole platform, it names a Campaign
-    // to a visitor and links them to it, so it leaves out any Campaign no
-    // public list shows (CONTEXT.md, Demo Campaign; prd-compliance 26).
+    // to a visitor and links them to it, so it names only a Campaign they may
+    // be sent to (feedCampaignWhere).
     //
-    // Either way a hidden or deleted Prayer is never listed (moderation, PKS 3.7c).
+    // Either way a hidden or deleted Prayer, or one whose Donation has not
+    // settled, is never listed (publicPrayerCondition).
     const where = and(
       publicPrayerCondition(),
-      campaignSlug ? eq(campaign.slug, campaignSlug) : await catalogueDemoWhere(db, new Date()),
+      campaignSlug ? eq(campaign.slug, campaignSlug) : await feedCampaignWhere(db, new Date()),
     );
 
     const [prayers, [{ total }]] = await Promise.all([

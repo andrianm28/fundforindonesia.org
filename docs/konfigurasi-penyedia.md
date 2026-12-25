@@ -23,7 +23,7 @@ Endpoint webhook yang didaftarkan di dashboard Sumopod: `/api/webhooks/sumopod` 
 
 | Variabel | Fungsi |
 | --- | --- |
-| `MAIL_PROVIDER` | `mock` atau `smtp`. Kosong: mock di pengembangan dan tes, `smtp` di produksi |
+| `MAIL_PROVIDER` | `mock` atau `smtp`. Kosong: mock di pengembangan dan tes, `smtp` di produksi. Produksi menolak boot bila bukan `smtp` atau bila salah satu `SMTP_*`/`MAIL_FROM` di bawah kosong, karena kode masuk dikirim lewat email; staging dan beta (`BETA_SANDBOX=true`) dikecualikan |
 | `SMTP_HOST`, `SMTP_PORT` | Relay dan port (bawaan 465) |
 | `SMTP_SECURE` | `true` atau `false`; kosong berarti `true` di port 465, `false` di port lain |
 | `SMTP_USER`, `SMTP_PASSWORD` | Kredensial relay |

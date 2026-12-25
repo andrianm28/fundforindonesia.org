@@ -87,8 +87,8 @@ describe('public Campaign listings exclude Demo Campaigns through the guard', ()
  * a caller that forgets `await` and casts or spreads it into a condition gets
  * no filter at all: Drafts and Demo Campaigns in a public list. This pins every call in application code to an `await`.
  */
-const ASYNC_CATALOGUE_GUARDS = /\b(listableCampaignWhere|catalogueDemoWhere)\(/;
-const AWAITED_OR_DEFINED = /(?:\bawait\s+|\bfunction\s+)(?:listableCampaignWhere|catalogueDemoWhere)\(/;
+const ASYNC_CATALOGUE_GUARDS = /\b(listableCampaignWhere|catalogueDemoWhere|feedCampaignWhere)\(/;
+const AWAITED_OR_DEFINED = /(?:\bawait\s+|\bfunction\s+)(?:listableCampaignWhere|catalogueDemoWhere|feedCampaignWhere)\(/;
 
 function applicationFiles(dir = 'src'): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -140,7 +140,7 @@ const CATALOGUE_DECISION_READERS = [
   'src/lib/organisation-profile.ts',
   'src/lib/subject-guard.ts',
 ];
-const ASKS_THE_DECISION = /\b(showDemoCampaigns|catalogueDemoWhere|listableCampaignWhere|SHOW_DEMO_CAMPAIGNS)\b/;
+const ASKS_THE_DECISION = /\b(showDemoCampaigns|catalogueDemoWhere|feedCampaignWhere|listableCampaignWhere|SHOW_DEMO_CAMPAIGNS)\b/;
 
 describe('only the public catalogue follows SHOW_DEMO_CAMPAIGNS', () => {
   it('no other application file asks whether Demo Campaigns are shown', () => {

@@ -191,6 +191,7 @@ describe('AdminReconciliationPage', () => {
       emptyQueue({
         webhookEvents: [
           { id: 'e1', provider: 'sumopod', providerEventId: 'evt-77', outcome: 'AMOUNT_MISMATCH', receivedAt: AT, processedAt: AT },
+          { id: 'e2', provider: 'sumopod', providerEventId: 'evt-78', outcome: null, receivedAt: AT, processedAt: null },
         ],
         chargeWriteFailures: [
           { id: 'c1', provider: 'sumopod', providerRef: 'don-9', subjectType: 'donation', amount: 25_000, createdAt: AT },
@@ -204,11 +205,14 @@ describe('AdminReconciliationPage', () => {
     expect(event.textContent).toMatch(/nominal tidak cocok/i);
     expect(event.textContent).toContain('AMOUNT_MISMATCH');
     expect(event.textContent).toContain('29 Oktober 2026');
+    const unfinished = within(queue).getByText('evt-78').closest('tr')!;
+    expect(unfinished.textContent).toMatch(/gagal diproses, belum dibukukan/i);
+    expect(unfinished.textContent).not.toContain('()');
     // Closing a reviewed event is on the screen, with a note field (PKS pemenuhan 05).
     expect(within(event).getByLabelText('Catatan penyelesaian')).toBeInTheDocument();
     expect(within(event).getByRole('button', { name: 'Tandai selesai' })).toBeDisabled();
     expect(within(queue).getByText('don-9', { selector: 'td' }).closest('tr')!.textContent).toContain('Rp25.000');
-    expect(screen.getByRole('region', { name: /ringkasan/i })).toHaveTextContent(/2 temuan/i);
+    expect(screen.getByRole('region', { name: /ringkasan/i })).toHaveTextContent(/3 temuan/i);
   });
 
   it('shows each merchant account on its own, with a divergence of one never shown on the other (ADR 0027)', async () => {
