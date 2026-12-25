@@ -366,6 +366,26 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
     expect(events[0].processedAt).not.toBeNull();
   });
 
+  it('an unfinished event an Admin closed is back in the queue when its redelivery still needs review', async () => {
+    const { payment } = await pendingDonationPayment(false);
+    const eventId = `evt-closed-${process.pid}-${payment.providerRef}`;
+    await prisma.payment.update({ where: { id: payment.id }, data: { provider: 'sumopod' } });
+    await deliverSettlement(payment.providerRef, 100_000, eventId); // refused, so left unfinished
+    await prisma.webhookEvent.updateMany({
+      where: { providerEventId: eventId },
+      data: { resolvedAt: new Date(), resolutionNote: 'ditutup terlalu cepat' },
+    });
+    await prisma.payment.update({ where: { id: payment.id }, data: { provider: 'mock' } });
+
+    await deliverSettlement(payment.providerRef, 99_000, eventId); // wrong amount: nothing is booked
+
+    const { listReconciliationQueue } = await import('@/lib/money/payment-reconciliation');
+    const queue = await listReconciliationQueue(prisma);
+    expect(queue.webhookEvents.filter((e) => e.providerEventId === eventId).map((e) => e.outcome)).toEqual([
+      'AMOUNT_MISMATCH',
+    ]);
+  });
+
   // Idempotency: the provider retries. The same signed event delivered twice
   // answers 200 both times and changes nothing the second time.
   it.each([

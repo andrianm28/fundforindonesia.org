@@ -2227,9 +2227,9 @@ model WebhookEvent {
   /// provider and their event ids are not guaranteed distinct, so an id seen on
   /// one merchant must not make the same id on the other a "replay" that is
   /// dropped unprocessed. Rows from before the column existed are YAYASAN (the
-  /// only endpoint there was); the migration drops the default afterwards, so
-  /// the handler must name it.
-  merchantEntity  MerchantEntity
+  /// only endpoint there was). The handler always names it; the default is there
+  /// only for the previous release after a rollback (see LedgerEntry).
+  merchantEntity  MerchantEntity @default(YAYASAN)
   /// The provider's event id. The unique constraint IS the idempotency
   /// mechanism -- the insert fails on a replay, and the handler returns 200
   /// without touching anything else.
@@ -2999,14 +2999,17 @@ model LedgerEntry {
   /// an older row still carries keeps its own pot in providerBalances.
   provider String?
 
-  /// Which Merchant Account's money this entry is (ADR 0027). REQUIRED and with
-  /// no default, on purpose: a posting that forgot to say would otherwise be
-  /// silently booked to the yayasan. postTransaction takes it as a required
-  /// option, and a scan test pins that every call site names it. Rows from
+  /// Which Merchant Account's money this entry is (ADR 0027). Every posting
+  /// must name it: one that forgot would otherwise be silently booked to the
+  /// yayasan. postTransaction refuses a posting without it, and a scan test pins
+  /// that every call site names it. The default is not for this code: it lets the
+  /// previous release, which does not know the column, keep booking after a
+  /// rollback, and goes once that release can no longer be rolled back to
+  /// (20261225100000_merchant_entity_rollback_default). Rows from
   /// before the column existed were backfilled to YAYASAN by the migration,
   /// via ADD COLUMN DEFAULT then DROP DEFAULT (no UPDATE, so the append-only
   /// trigger is never switched off).
-  merchantEntity MerchantEntity
+  merchantEntity MerchantEntity @default(YAYASAN)
 
   /// The Partner Organisation that collects the money this entry is about,
   /// where the movement has one (the Campaign's Collecting Entity at

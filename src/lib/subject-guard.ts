@@ -128,10 +128,8 @@ function effectivelyActiveWhere(now: Date): Prisma.CampaignWhereInput {
  * Campaign's title, slug or id says nothing, so a newly seeded fiction is
  * hidden by being flagged, not by being recognised.
  *
- * Exported because a public feed that reaches a Campaign through another
- * record needs the same clause: a Prayer names the Campaign it was left on
- * and links to it, so the platform-wide Prayer feed excludes them the same
- * way (src/app/api/prayers/route.ts, src/app/page.tsx).
+ * A public feed that reaches a Campaign through another record excludes them
+ * the same way, through `feedCampaignWhere`.
  */
 export const NOT_A_DEMO_CAMPAIGN: Prisma.CampaignWhereInput = { isDemo: false };
 
@@ -244,8 +242,8 @@ export async function listableCampaignWhere(
   return { AND: [await catalogueDemoWhere(db, now, options), effectivelyActiveWhere(now), ...zakatHidden] };
 }
 
-/** The effective statuses whose Campaign pages the sitemap lists. */
-const SITEMAP_STATUSES: readonly CampaignStatus[] = [
+/** The effective statuses the public may be sent to: the sitemap and the Prayer feeds. */
+const LINKABLE_STATUSES: readonly CampaignStatus[] = [
   CampaignStatus.ACTIVE,
   CampaignStatus.EXPIRED,
   CampaignStatus.COMPLETED,
@@ -263,7 +261,26 @@ const SITEMAP_STATUSES: readonly CampaignStatus[] = [
  * Campaign; prd-compliance 26).
  */
 export function sitemapCampaignWhere(): Prisma.CampaignWhereInput {
-  return { ...NOT_A_DEMO_CAMPAIGN, lifecycleStatus: { in: [...SITEMAP_STATUSES] } };
+  return { ...NOT_A_DEMO_CAMPAIGN, lifecycleStatus: { in: [...LINKABLE_STATUSES] } };
+}
+
+/**
+ * The Campaigns a platform-wide feed may name when it reaches them through
+ * another record: a Prayer names the Campaign it was left on and links to it.
+ * An ended Campaign stays, as in the sitemap; a Suspended or Cancelled one is
+ * named nowhere, a zakat one only while the module is on (its page is a 404
+ * otherwise), and a Demo Campaign follows the catalogue.
+ */
+export async function feedCampaignWhere(
+  db: CatalogueDb & OperationsDb,
+  now: Date,
+  options: { includeDemo?: boolean } = {}
+): Promise<Prisma.CampaignWhereInput> {
+  return {
+    ...(await catalogueDemoWhere(db, now, options)),
+    lifecycleStatus: { in: [...LINKABLE_STATUSES] },
+    ...((await zakatSwitchedOn(db)) ? {} : { kind: { not: 'ZAKAT' } }),
+  };
 }
 
 /**

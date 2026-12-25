@@ -100,7 +100,7 @@ describe('lateSettlementOutcome and the review list', () => {
 });
 
 describe('listReconciliationQueue', () => {
-  it('lists only webhook events whose outcome needs an Admin, oldest first, without their payload', async () => {
+  it('lists only webhook events that need an Admin (by outcome, or unfinished for 15 minutes), oldest first, without their payload', async () => {
     const receivedAt = new Date('2026-10-20T03:00:00.000Z');
     const webhookEvent = {
       findMany: vi.fn().mockResolvedValue([
@@ -109,10 +109,16 @@ describe('listReconciliationQueue', () => {
     };
     const chargeWriteFailure = { findMany: vi.fn().mockResolvedValue([]) };
 
-    const queue = await listReconciliationQueue({ webhookEvent, chargeWriteFailure } as never);
+    const queue = await listReconciliationQueue({ webhookEvent, chargeWriteFailure } as never, new Date('2026-10-20T04:00:00.000Z'));
 
     const query = webhookEvent.findMany.mock.calls[0][0];
-    expect(query.where).toEqual({ outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] }, resolvedAt: null });
+    expect(query.where).toEqual({
+      resolvedAt: null,
+      OR: [
+        { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] } },
+        { processedAt: null, receivedAt: { lt: new Date('2026-10-20T03:45:00.000Z') } },
+      ],
+    });
     expect(query.orderBy).toEqual({ receivedAt: 'asc' });
     expect(query.select.payload).toBeUndefined();
     expect(queue.webhookEvents).toEqual([

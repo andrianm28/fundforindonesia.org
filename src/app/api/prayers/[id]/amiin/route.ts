@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isPublicPrayer, publicPrayerWhere } from '@/lib/prayer-moderation';
+import { publicPrayerWhere } from '@/lib/prayer-moderation';
 import { resolveAamiinVisitor, setAamiinCookie } from '@/lib/aamiin';
 import { clientAddress } from '@/lib/client-ip';
 import { guardRoute } from '@/lib/rate-limit-guard';
@@ -45,11 +45,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const { id } = await params;
 
-    const prayer = await prisma.prayer.findUnique({
-      where: { id },
-      select: { id: true, hidden: true, deletedAt: true },
+    const prayer = await prisma.prayer.findFirst({
+      where: { id, ...publicPrayerWhere() },
+      select: { id: true },
     });
-    if (!prayer || !isPublicPrayer(prayer)) {
+    if (!prayer) {
       return NextResponse.json({ error: 'Doa tidak ditemukan' }, { status: 404 });
     }
 

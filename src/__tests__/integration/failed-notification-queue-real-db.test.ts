@@ -567,6 +567,30 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
       expect(bodies).not.toContain('evt-');
     });
 
+    it('alerts the Admins about a webhook event that was received but never finished', async () => {
+      const event = await prisma.webhookEvent.create({
+        data: {
+          provider: 'sumopod',
+          merchantEntity: 'YAYASAN',
+          providerEventId: `evt-${process.pid}-stuck`,
+          payload: {},
+          receivedAt: T0,
+        },
+      });
+      const mailer = mailerThat(['ok']);
+      const at = (minutes: number) =>
+        queue.runNotificationQueuePhase(new Date(T0.getTime() + minutes * MINUTE), mailer, {
+          recipients: ['a@example.test'],
+        });
+
+      // Still being handled, or about to be redelivered: not yet an alarm.
+      expect((await at(5)).alertsSent).toEqual([]);
+      expect((await at(16)).alertsSent).toEqual(['webhook_review']);
+
+      await prisma.webhookEvent.update({ where: { id: event.id }, data: { processedAt: T0, outcome: 'SETTLED' } });
+      expect((await at(120)).alertsSent).toEqual([]);
+    });
+
     it('sends nothing when the queue and the webhook list are clean', async () => {
       const mailer = mailerThat(['ok']);
 
@@ -597,6 +621,30 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
     beforeAll(async () => {
       if (!DATABASE_URL) return;
       reconciliation = await import('@/lib/money/payment-reconciliation');
+    });
+
+    it('lists an unfinished event once it is stale, lets an Admin close it, and refuses to close a fresh one', async () => {
+      const event = await prisma.webhookEvent.create({
+        data: {
+          provider: 'sumopod',
+          merchantEntity: 'YAYASAN',
+          providerEventId: `evt-${process.pid}-unfinished`,
+          payload: {},
+          receivedAt: T0,
+        },
+      });
+      const soon = new Date(T0.getTime() + 5 * MINUTE);
+      const later = new Date(T0.getTime() + 16 * MINUTE);
+      const close = (now: Date) =>
+        reconciliation.resolveWebhookEvent(prisma, { eventId: event.id, actorId: adminId, note: 'dikirim ulang', now });
+
+      expect((await reconciliation.listReconciliationQueue(prisma, soon)).webhookEvents).toEqual([]);
+      await expect(close(soon)).rejects.toThrow();
+
+      const listed = (await reconciliation.listReconciliationQueue(prisma, later)).webhookEvents;
+      expect(listed.map((e) => [e.id, e.outcome])).toEqual([[event.id, null]]);
+      await close(later);
+      expect((await reconciliation.listReconciliationQueue(prisma, later)).webhookEvents).toEqual([]);
     });
 
     it('records who closed it, when, and the note, and takes it off the queue', async () => {

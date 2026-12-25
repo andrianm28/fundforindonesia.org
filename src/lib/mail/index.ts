@@ -1,26 +1,16 @@
 import { MockMailer } from './mock-mailer';
 import { SmtpMailer } from './smtp-mailer';
+import { assertMockAllowed, requestedMailProvider, smtpConfigFromEnv } from './config';
 import { recordFailedNotification } from './failed-queue';
 import { BlockedRecipientError } from './blocked-recipients';
 import type { Mailer, MailMessage } from './types';
 
+export { MailerNotConfiguredError } from './config';
 export { MockMailer } from './mock-mailer';
 export { SmtpMailer } from './smtp-mailer';
 export type { SmtpConfig, CreateTransport } from './smtp-mailer';
 export type { Mailer, MailMessage } from './types';
 export { BlockedRecipientError } from './blocked-recipients';
-
-/**
- * Raised when the Mailer cannot be built because it is not configured. Loud
- * on purpose: a platform that silently sends nothing tells a Fundraiser
- * nothing, and nobody notices until they ask.
- */
-export class MailerNotConfiguredError extends Error {
-  constructor(problem: string) {
-    super(`${problem}. The Mailer refuses to run unconfigured rather than send nothing.`);
-    this.name = 'MailerNotConfiguredError';
-  }
-}
 
 /** Raised for a MAIL_PROVIDER this build does not have; never falls back to another. */
 export class UnknownMailerError extends Error {
@@ -30,55 +20,12 @@ export class UnknownMailerError extends Error {
   }
 }
 
-/** An empty value counts as unset, as a key with no value in a .env file does. */
-function requireEnv(key: string): string {
-  const value = process.env[key];
-  if (!value) throw new MailerNotConfiguredError(`${key} is not set`);
-  return value;
-}
-
-function isProduction(): boolean {
-  return process.env.NODE_ENV === 'production';
-}
-
-function smtpPort(): number {
-  const raw = requireEnv('SMTP_PORT');
-  const port = Number(raw);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new MailerNotConfiguredError(`SMTP_PORT must be a port number, not ${JSON.stringify(raw)}`);
-  }
-  return port;
-}
-
-/** Exactly "true" or "false"; unset means TLS from the start on 465 (smtps) and STARTTLS elsewhere. */
-function smtpSecure(port: number): boolean {
-  const raw = process.env.SMTP_SECURE;
-  if (!raw) return port === 465;
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  throw new MailerNotConfiguredError(`SMTP_SECURE must be "true" or "false", not ${JSON.stringify(raw)}`);
-}
-
 const BUILDERS: Record<string, () => Mailer> = {
   mock: () => {
-    if (isProduction()) {
-      throw new MailerNotConfiguredError(
-        'MAIL_PROVIDER=mock is refused in production, where it would deliver nothing',
-      );
-    }
+    assertMockAllowed();
     return new MockMailer();
   },
-  smtp: () => {
-    const port = smtpPort();
-    return new SmtpMailer({
-      host: requireEnv('SMTP_HOST'),
-      port,
-      secure: smtpSecure(port),
-      user: requireEnv('SMTP_USER'),
-      password: requireEnv('SMTP_PASSWORD'),
-      from: requireEnv('MAIL_FROM'),
-    });
-  },
+  smtp: () => new SmtpMailer(smtpConfigFromEnv()),
 };
 
 export function errorText(error: unknown): string {
@@ -151,7 +98,7 @@ export async function sendReportingFailure(
  * the SMTP_* variables and MAIL_FROM it throws MailerNotConfiguredError.
  */
 export function getMailer(): Mailer {
-  const requested = process.env.MAIL_PROVIDER || (isProduction() ? 'smtp' : 'mock');
+  const requested = requestedMailProvider();
   const build = BUILDERS[requested.toLowerCase()];
   if (!build) throw new UnknownMailerError(requested);
   return build();

@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
-import { catalogueDemoWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
+import { feedCampaignWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import QuickActionTiles from '@/components/home/QuickActionTiles';
 import { UrgentCampaigns } from '@/components/home/UrgentCampaigns';
@@ -120,7 +120,7 @@ export default async function HomePage() {
   // most one read (subject-guard's showDemoCampaigns).
   const includeDemo = await showDemoCampaigns(prisma, now);
   const listable = await listableCampaignWhere(prisma, now, { includeDemo });
-  const prayerCampaign = await catalogueDemoWhere(prisma, now, { includeDemo });
+  const prayerCampaign = await feedCampaignWhere(prisma, now, { includeDemo });
   const [urgentCampaigns, newCampaigns, featuredCampaigns, recentPrayers] = await Promise.all([
     prisma.campaign.findMany({
       where: { ...listable, isUrgent: true },
