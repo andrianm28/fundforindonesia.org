@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
+import { isDrizzle, type DrizzleReader } from "@/db/reader";
 import { MAX_DONATION_AMOUNT, MIN_DONATION_AMOUNT } from "@/lib/donations";
 import { formatRupiah } from "@/lib/utils/currency";
 import { holdsValidKindAuthorisation, holdsValidPermit } from "@/lib/collecting-entity";
@@ -163,7 +164,16 @@ export class OperationsCorruptError extends Error {
   }
 }
 
-export type OperationsDb = Pick<PrismaClient, "siteSetting">;
+/** Drizzle for the public readers; Prisma for the routes and transactions tickets 05-07 still move. */
+export type OperationsDb = OperationsWriteDb | DrizzleReader;
+
+/** The Admin save; moves to Drizzle with ticket 05. */
+type OperationsWriteDb = Pick<PrismaClient, "siteSetting">;
+
+async function operationsRow(db: OperationsDb): Promise<{ value: unknown; updatedAt: Date } | null> {
+  if (!isDrizzle(db)) return db.siteSetting.findUnique({ where: { key: OPERATIONS_KEY } });
+  return (await db.query.siteSetting.findFirst({ where: (row, { eq }) => eq(row.key, OPERATIONS_KEY) })) ?? null;
+}
 
 /** The row as stored (null: never written) with what it parses to, and its version. */
 async function readOperations(db: OperationsDb): Promise<{
@@ -171,7 +181,7 @@ async function readOperations(db: OperationsDb): Promise<{
   version: Date | null;
   corrupt: boolean;
 }> {
-  const row = await db.siteSetting.findUnique({ where: { key: OPERATIONS_KEY } });
+  const row = await operationsRow(db);
   if (!row) return { operations: structuredClone(DEFAULT_OPERATIONS), version: null, corrupt: false };
   const parsed = operationsSchema.safeParse(row.value);
   return {
@@ -292,7 +302,7 @@ async function requireLicensedRecipient(
  * adds no history entry.
  */
 export async function setOperations(
-  db: OperationsDb & RecipientLookup,
+  db: OperationsWriteDb & RecipientLookup,
   params: { patch: unknown; actorId: string; actorName: string; now?: Date },
 ): Promise<Operations> {
   const parsed = patchSchema.safeParse(params.patch);

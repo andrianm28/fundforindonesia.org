@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, donation, prayer, user } from '@/db/schema';
 import { catalogueDemoWhere } from '@/lib/subject-guard';
-import { Prisma } from '@/generated/prisma/client';
-import { publicPrayerWhere } from '@/lib/prayer-moderation';
+import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 export async function GET(request: NextRequest) {
   try {
@@ -23,55 +24,50 @@ export async function GET(request: NextRequest) {
     // public list shows (CONTEXT.md, Demo Campaign; prd-compliance 26).
     //
     // Either way a hidden or deleted Prayer is never listed (moderation, PKS 3.7c).
-    const where: Prisma.PrayerWhereInput = {
-      ...publicPrayerWhere(),
-      ...(campaignSlug
-        ? { campaign: { slug: campaignSlug } }
-        : { campaign: await catalogueDemoWhere(prisma, new Date()) }),
-    };
+    const where = and(
+      publicPrayerCondition(),
+      campaignSlug ? eq(campaign.slug, campaignSlug) : await catalogueDemoWhere(db, new Date()),
+    );
 
-    const [prayers, total] = await Promise.all([
-      prisma.prayer.findMany({
-        where,
-        include: {
-          user: {
-            select: {
-              name: true,
-              avatar: true,
-            },
-          },
-          campaign: {
-            select: {
-              slug: true,
-              title: true,
-            },
-          },
-          donation: {
-            select: {
-              isAnonymous: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      prisma.prayer.count({ where }),
+    const [prayers, [{ total }]] = await Promise.all([
+      db
+        .select({
+          id: prayer.id,
+          text: prayer.text,
+          amiinCount: prayer.amiinCount,
+          createdAt: prayer.createdAt,
+          user: { name: user.name, avatar: user.avatar },
+          campaign: { slug: campaign.slug, title: campaign.title },
+          donation: { isAnonymous: donation.isAnonymous },
+        })
+        .from(prayer)
+        .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+        .innerJoin(donation, eq(donation.id, prayer.donationId))
+        .leftJoin(user, eq(user.id, prayer.userId))
+        .where(where)
+        .orderBy(desc(prayer.createdAt))
+        .limit(limit)
+        .offset(skip),
+      db
+        .select({ total: count() })
+        .from(prayer)
+        .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+        .where(where),
     ]);
 
-    const mappedPrayers = prayers.map((prayer) => ({
-      id: prayer.id,
-      text: prayer.text,
-      amiinCount: prayer.amiinCount,
-      createdAt: prayer.createdAt,
-      donorName: prayer.donation.isAnonymous
+    const mappedPrayers = prayers.map((row) => ({
+      id: row.id,
+      text: row.text,
+      amiinCount: row.amiinCount,
+      createdAt: row.createdAt,
+      donorName: row.donation.isAnonymous
         ? 'Anonim'
-        : prayer.user?.name || 'Anonim',
-      donorAvatar: prayer.donation.isAnonymous
+        : row.user?.name || 'Anonim',
+      donorAvatar: row.donation.isAnonymous
         ? null
-        : prayer.user?.avatar || null,
-      campaignSlug: prayer.campaign.slug,
-      campaignTitle: prayer.campaign.title,
+        : row.user?.avatar || null,
+      campaignSlug: row.campaign.slug,
+      campaignTitle: row.campaign.title,
     }));
 
     const totalPages = Math.ceil(total / limit);

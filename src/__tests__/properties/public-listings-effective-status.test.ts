@@ -27,10 +27,19 @@ const LEGACY_ACTIVE_FILTER = /\bstatus\s*:\s*['"`]active['"`]/;
 
 /**
  * A listing deciding for itself which Campaigns are Demo ones: a boolean, or
- * a filter object. Passing the field through to a card, as
- * `isDemo: campaign.isDemo` does, is not a decision and stays allowed.
+ * a filter object, or the column inside a Drizzle comparison. Passing the field
+ * through to a card, as `isDemo: campaign.isDemo` does, is not a decision and
+ * stays allowed.
  */
-const OWN_DEMO_EXCLUSION = /isDemo\s*:\s*(?:true|false|\{)/;
+const OWN_DEMO_EXCLUSION =
+  /isDemo\s*:\s*(?:true|false|\{)|\b(?:eq|ne|not|inArray|notInArray|isNull|isNotNull)\(\s*[\w.]*\bisDemo\b|\$\{\s*[\w.]*\bisDemo\b|"isDemo"/;
+
+/**
+ * The same for the status and the deadline: a listing comparing either column
+ * itself has a rule of its own for what Active means.
+ */
+const OWN_STATUS_RULE =
+  /\b(?:eq|ne|not|gt|gte|lt|lte|inArray|notInArray|isNull|isNotNull|between)\(\s*[\w.]*\b(?:lifecycleStatus|deadline)\b/;
 
 describe('public Campaign listings read the effective status', () => {
   it.each(Object.entries(PUBLIC_LISTINGS))('%s does not filter on the legacy status string', (file) => {
@@ -49,15 +58,32 @@ describe('public Campaign listings exclude Demo Campaigns through the guard', ()
       expect(readFileSync(file, 'utf8')).not.toMatch(OWN_DEMO_EXCLUSION);
     }
   );
+
+  it.each(Object.entries(PUBLIC_LISTINGS))('%s compares neither the status nor the deadline itself', (file) => {
+    expect(readFileSync(file, 'utf8')).not.toMatch(OWN_STATUS_RULE);
+  });
+
+  it.each(['isDemo: false', 'eq(campaign.isDemo, false)', 'not(campaignTable.isDemo)', 'sql`${campaign.isDemo} = false`'])(
+    'the scan sees an exclusion written as %s',
+    (source) => {
+      expect(source).toMatch(OWN_DEMO_EXCLUSION);
+    }
+  );
+
+  it('the scan sees a status rule written in Drizzle, and lets a listing order by deadline', () => {
+    expect("eq(campaign.lifecycleStatus, 'ACTIVE')").toMatch(OWN_STATUS_RULE);
+    expect('gte(campaignTable.deadline, now)').toMatch(OWN_STATUS_RULE);
+    expect('sql`${campaignTable.deadline} asc nulls last`').not.toMatch(OWN_STATUS_RULE);
+    expect('isDemo: campaign.isDemo').not.toMatch(OWN_DEMO_EXCLUSION);
+  });
 });
 
 /**
  * Whether a visitor sees Demo Campaigns can depend on the data: with
  * SHOW_DEMO_CAMPAIGNS=auto they go once a real Campaign is Active (rilis-1
  * 91), which takes a read. So the two catalogue guards return a Promise, and
- * a caller that forgets `await` and spreads it into a `where` gets no filter
- * at all: Drafts and Demo Campaigns in a public list, with TypeScript silent.
- * This pins every call in application code to an `await`.
+ * a caller that forgets `await` and casts or spreads it into a condition gets
+ * no filter at all: Drafts and Demo Campaigns in a public list. This pins every call in application code to an `await`.
  */
 const ASYNC_CATALOGUE_GUARDS = /\b(listableCampaignWhere|catalogueDemoWhere)\(/;
 const AWAITED_OR_DEFINED = /(?:\bawait\s+|\bfunction\s+)(?:listableCampaignWhere|catalogueDemoWhere)\(/;

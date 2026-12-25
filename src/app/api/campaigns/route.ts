@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { CampaignStatus, type Prisma } from '@/generated/prisma/client';
+import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, user } from '@/db/schema';
+import { CampaignStatus, type Kind } from '@/generated/prisma/client';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
 import { prisma } from '@/lib/prisma';
@@ -58,6 +61,47 @@ function generateSlug(title: string): string {
   return `${base}-${suffix}`;
 }
 
+// The columns the public list carries, named one by one so that a new column is
+// public only by being added here. What only the Verifier and the Fundraiser see
+// (PKS pasal 3.2, 3.4: beneficiaryRelationship, rejectionFinal) is not among them.
+const PUBLIC_COLUMNS = {
+  id: campaignTable.id,
+  slug: campaignTable.slug,
+  title: campaignTable.title,
+  description: campaignTable.description,
+  story: campaignTable.story,
+  coverImage: campaignTable.coverImage,
+  galleryImages: campaignTable.galleryImages,
+  targetAmount: campaignTable.targetAmount,
+  collectedAmount: campaignTable.collectedAmount,
+  category: campaignTable.category,
+  kind: campaignTable.kind,
+  lifecycleStatus: campaignTable.lifecycleStatus,
+  isUrgent: campaignTable.isUrgent,
+  isDemo: campaignTable.isDemo,
+  deadline: campaignTable.deadline,
+  deadlineReminderSentAt: campaignTable.deadlineReminderSentAt,
+  createdAt: campaignTable.createdAt,
+  updatedAt: campaignTable.updatedAt,
+  creatorId: campaignTable.creatorId,
+  collectingEntityId: campaignTable.collectingEntityId,
+  location: campaignTable.location,
+  province: campaignTable.province,
+  regency: campaignTable.regency,
+  beneficiaryName: campaignTable.beneficiaryName,
+  beneficiaryDescription: campaignTable.beneficiaryDescription,
+  beneficiaryCount: campaignTable.beneficiaryCount,
+};
+
+/** The public list's rows, every public column with the Fundraiser's name. Callers add filter, order and page. */
+function publicCampaigns() {
+  return db
+    .select({ ...PUBLIC_COLUMNS, creator: { name: user.name } })
+    .from(campaignTable)
+    .innerJoin(user, eq(user.id, campaignTable.creatorId))
+    .$dynamic();
+}
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -80,35 +124,26 @@ export async function GET(request: NextRequest) {
 
     // Only effectively Active Campaigns are listed (CONTEXT.md, Campaign
     // Status); a `?status=` in the query is ignored.
-    const where: Prisma.CampaignWhereInput = await listableCampaignWhere(prisma, new Date());
+    const listable = await listableCampaignWhere(db, new Date());
 
-    if (category) {
-      where.category = category;
-    }
-
+    let kind: Kind | null = null;
     if (kindParam) {
-      const kind = parseKind(kindParam);
+      kind = parseKind(kindParam);
       if (!kind) {
         return NextResponse.json({ error: 'Kind tidak dikenal' }, { status: 400 });
       }
-      where.kind = kind;
     }
 
-    if (urgent === 'true') {
-      where.isUrgent = true;
-    }
+    const where = and(
+      listable,
+      category ? eq(campaignTable.category, category) : undefined,
+      kind ? eq(campaignTable.kind, kind) : undefined,
+      urgent === 'true' ? eq(campaignTable.isUrgent, true) : undefined,
+      search
+        ? or(ilike(campaignTable.title, `%${search}%`), ilike(campaignTable.description, `%${search}%`))
+        : undefined,
+    );
 
-    if (search) {
-      where.OR = [
-        { title: { contains: search, mode: 'insensitive' } },
-        { description: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-
-    const withCreator = { creator: { select: { name: true } } };
-    // What only the Verifier and the Fundraiser see (PKS pasal 3.2, 3.4):
-    // the public list never carries it.
-    const hidden = { beneficiaryRelationship: true, rejectionFinal: true } as const;
     let campaigns;
     let total: number;
 
@@ -118,29 +153,38 @@ export async function GET(request: NextRequest) {
       // (counted-payment.ts) over a slim read of every listed Campaign, and
       // only the requested page is then read in full.
       const slim = await withCountedCollectedAmount(
-        prisma,
-        await prisma.campaign.findMany({
-          where,
-          select: { id: true, collectedAmount: true, targetAmount: true, createdAt: true },
-        }),
+        db,
+        await db
+          .select({
+            id: campaignTable.id,
+            collectedAmount: campaignTable.collectedAmount,
+            targetAmount: campaignTable.targetAmount,
+            createdAt: campaignTable.createdAt,
+          })
+          .from(campaignTable)
+          .where(where),
       );
       total = slim.length;
       const pageIds = rankByCountedProgress(slim, sort)
         .slice(skip, skip + limit)
         .map((c) => c.id);
-      const rows = await prisma.campaign.findMany({ where: { id: { in: pageIds } }, include: withCreator, omit: hidden });
+      const rows = await publicCampaigns().where(inArray(campaignTable.id, pageIds));
       const byId = new Map(rows.map((r) => [r.id, r]));
       campaigns = pageIds.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
     } else {
       // terbaru and segera-berakhir are plain column orders; the second reads
       // the existing (lifecycleStatus, deadline) index, wakaf (no deadline) last.
-      const orderBy: Prisma.CampaignOrderByWithRelationInput | Prisma.CampaignOrderByWithRelationInput[] =
+      const orderBy =
         sort === 'segera-berakhir'
-          ? [{ deadline: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }]
-          : { createdAt: 'desc' };
+          ? [sql`${campaignTable.deadline} asc nulls last`, desc(campaignTable.createdAt)]
+          : [desc(campaignTable.createdAt)];
       [campaigns, total] = await Promise.all([
-        prisma.campaign.findMany({ where, include: withCreator, omit: hidden, orderBy, skip, take: limit }),
-        prisma.campaign.count({ where }),
+        publicCampaigns()
+          .where(where)
+          .orderBy(...orderBy)
+          .limit(limit)
+          .offset(skip),
+        db.$count(campaignTable, where),
       ]);
     }
 
@@ -148,10 +192,11 @@ export async function GET(request: NextRequest) {
 
     // Progress as the public may see it: sandbox (beta) Payments
     // are taken back out of the stored counter (counted-payment.ts).
-    const publicCampaigns = await withCountedCollectedAmount(prisma, campaigns);
+    const counted = await withCountedCollectedAmount(db, campaigns);
 
     const response = NextResponse.json({
-      campaigns: publicCampaigns,
+      // A list column may be NULL in Postgres; Prisma read that as empty too.
+      campaigns: counted.map((c) => ({ ...c, galleryImages: c.galleryImages ?? [] })),
       total,
       page,
       limit,

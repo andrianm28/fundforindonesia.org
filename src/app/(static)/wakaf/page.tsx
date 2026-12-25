@@ -3,7 +3,7 @@ import { KindLanding } from '@/components/landing/KindLanding';
 import { IconCardGrid } from '@/components/landing/IconCardGrid';
 import { HealthIcon, MosqueIcon, PublicFacilityIcon, SchoolIcon } from '@/components/landing/LandingIcons';
 import { WakafTanahCta } from '@/components/landing/WakafTanahCta';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { resolveSiteSettingsOrDefaults } from '@/lib/site-settings';
 
 export const metadata: Metadata = {
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 export default async function WakafPage() {
-  const { contact } = await resolveSiteSettingsOrDefaults(prisma);
+  const { contact } = await resolveSiteSettingsOrDefaults(db);
 
   return (
     <KindLanding

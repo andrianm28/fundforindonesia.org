@@ -1,5 +1,5 @@
 import { Metadata } from 'next';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { SITE_IDENTITY } from '@/lib/site-identity';
 import { dialTarget, resolveSiteSettingsOrDefaults, socialHandle } from '@/lib/site-settings';
 
@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export const dynamic = 'force-dynamic';
 
 export default async function ContactPage() {
-  const { contact, social } = await resolveSiteSettingsOrDefaults(prisma);
+  const { contact, social } = await resolveSiteSettingsOrDefaults(db);
   const socialLinks = [
     { label: 'Instagram', url: social.instagram },
     { label: 'Twitter', url: social.twitter },

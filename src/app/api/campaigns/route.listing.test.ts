@@ -1,36 +1,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import {
-  campaignRow,
-  makeCampaignDb,
-  type CampaignRow,
-} from '../../../../tests/support/in-memory-campaign-db';
+import { TEST_DATABASE_URL, setUpPublicWorld, type CampaignSeed } from '../../../../tests/support/public-world';
 
 /**
  * The public Campaign list (explore/all and search) shows only
  * effectively Active Campaigns (CONTEXT.md, Campaign Status). Run against
- * the in-memory Campaign db, so the test asserts which Campaigns come back,
+ * a real Postgres, so the test asserts which Campaigns come back,
  * not how the query is built.
  */
 
-const holder = vi.hoisted(() => ({
-  db: null as unknown as ReturnType<typeof import('../../../../tests/support/in-memory-campaign-db').makeCampaignDb>,
-}));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
-}));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock('@/db', () => ({ get db() { return holder.db; } }));
+vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { GET } from './route';
 
+const world = setUpPublicWorld('listing', holder);
+const describeDb = describe.skipIf(!TEST_DATABASE_URL);
+
 const NOW = new Date('2026-09-25T12:00:00Z');
 const YESTERDAY = new Date('2026-09-24T12:00:00Z');
 const TOMORROW = new Date('2026-09-26T12:00:00Z');
 
-function campaign(slug: string, overrides: Partial<CampaignRow> = {}): CampaignRow {
-  return campaignRow({ id: slug, slug, title: slug, lifecycleStatus: 'ACTIVE', ...overrides });
+function campaign(slug: string, overrides: Partial<CampaignSeed> = {}): CampaignSeed {
+  return { slug, ...overrides };
 }
 
 async function listSlugs(query = ''): Promise<string[]> {
@@ -40,10 +35,10 @@ async function listSlugs(query = ''): Promise<string[]> {
   return body.campaigns.map((c: { slug: string }) => c.slug).sort();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
-  holder.db = makeCampaignDb({
+  await world.seed({
     campaigns: [
       campaign('active-no-deadline'),
       campaign('active-until-tomorrow', { deadline: TOMORROW, isUrgent: true }),
@@ -65,7 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('GET /api/campaigns lists only effectively Active Campaigns', () => {
+describeDb('GET /api/campaigns lists only effectively Active Campaigns', () => {
   it('shows effectively Active Campaigns and hides effectively Expired, Suspended, Cancelled, Draft, Submitted, Rejected and Completed ones', async () => {
     expect(await listSlugs()).toEqual(['active-no-deadline', 'active-until-tomorrow']);
   });
@@ -104,19 +99,18 @@ describe('GET /api/campaigns lists only effectively Active Campaigns', () => {
   });
 
   it('writes nothing while listing', async () => {
-    const before = holder.db.campaigns.map((c) => ({ ...c }));
-    await listSlugs();
-    expect(holder.db.campaigns).toEqual(before);
-    expect(holder.db.statusChanges).toEqual([]);
+    const queries = await world.queriesOf(() => listSlugs());
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.filter((text) => !/^select/i.test(text))).toEqual([]);
   });
 });
 
-describe('GET /api/campaigns and a Demo Campaign', () => {
+describeDb('GET /api/campaigns and a Demo Campaign', () => {
   // CONTEXT.md, Demo Campaign: its data is fiction, so nothing here may show
   // it -- the catalogue a visitor browses, the urgent list they scan, the
   // search they run, or the count above their results (prd-compliance 26).
-  beforeEach(() => {
-    holder.db = makeCampaignDb({
+  beforeEach(async () => {
+    await world.seed({
       campaigns: [
         campaign('active', { title: 'Pemulihan Gudang' }),
         campaign('demo-active', { isDemo: true, title: 'Bantu korban bencana (contoh)' }),
@@ -146,10 +140,10 @@ describe('GET /api/campaigns and a Demo Campaign', () => {
   });
 });
 
-describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => {
-  beforeEach(() => {
+describeDb('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => {
+  beforeEach(async () => {
     vi.stubEnv('SHOW_DEMO_CAMPAIGNS', 'true');
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         campaign('active', { title: 'Pemulihan Gudang' }),
         campaign('demo-active', { isDemo: true, title: 'Bantu korban bencana (contoh)' }),
@@ -189,8 +183,8 @@ describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', (
  * keep the site from looking empty until the first real Campaign is Active,
  * then leave every list by themselves -- no environment change, no deploy.
  */
-describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
-  beforeEach(() => {
+describeDb('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
+  beforeEach(async () => {
     vi.stubEnv('SHOW_DEMO_CAMPAIGNS', 'auto');
   });
 
@@ -204,7 +198,7 @@ describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => 
   ];
 
   it('lists the Demo Campaigns, with isDemo so the card can badge them, while no real Campaign is Active', async () => {
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [
         ...demos(),
         campaign('real-draft', { lifecycleStatus: 'DRAFT' }),
@@ -224,7 +218,7 @@ describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => 
   });
 
   it('lists no Demo Campaign anywhere -- catalogue, urgent list, search, count -- once a real Campaign is Active', async () => {
-    holder.db = makeCampaignDb({ campaigns: [...demos(), campaign('real', { title: 'Pemulihan Gudang' })] });
+    await world.seed({ campaigns: [...demos(), campaign('real', { title: 'Pemulihan Gudang' })] });
 
     expect(await listSlugs()).toEqual(['real']);
     expect(await listSlugs('?urgent=true')).toEqual([]);
@@ -235,13 +229,13 @@ describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => 
   });
 
   it('brings the Demo Campaigns back when the last real Active Campaign leaves Active', async () => {
-    holder.db = makeCampaignDb({ campaigns: [...demos(), campaign('real', { lifecycleStatus: 'COMPLETED' })] });
+    await world.seed({ campaigns: [...demos(), campaign('real', { lifecycleStatus: 'COMPLETED' })] });
 
     expect(await listSlugs()).toEqual(['demo-active', 'demo-urgent']);
   });
 
   it('is one real Campaign anywhere on the platform, whatever Kind or Category the list asks for', async () => {
-    holder.db = makeCampaignDb({
+    await world.seed({
       campaigns: [...demos(), campaign('real-wakaf', { kind: 'WAKAF', category: 'wakaf' })],
     });
 
@@ -250,9 +244,9 @@ describe('GET /api/campaigns with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => 
   });
 });
 
-describe('GET /api/campaigns filters by Kind', () => {
-  beforeEach(() => {
-    holder.db = makeCampaignDb({
+describeDb('GET /api/campaigns filters by Kind', () => {
+  beforeEach(async () => {
+    await world.seed({
       campaigns: [
         campaign('donasi', { kind: 'DONATION' }),
         campaign('wakaf-no-deadline', { kind: 'WAKAF' }),
@@ -279,5 +273,173 @@ describe('GET /api/campaigns filters by Kind', () => {
   it('answers 400 to a Kind the platform does not know, rather than an empty list', async () => {
     const response = await GET(new NextRequest(new URL('http://localhost:3000/api/campaigns?kind=infaq')));
     expect(response.status).toBe(400);
+  });
+});
+
+describeDb('what GET /api/campaigns answers', () => {
+  const get = (query = '') => GET(new NextRequest(new URL(`http://localhost:3000/api/campaigns${query}`)));
+  const body = async (query = '') => (await get(query)).json();
+
+  it('carries every public column and only the name of the Fundraiser', async () => {
+    await world.seed({
+      users: [{ id: 'budi', name: 'Budi', avatar: '/budi.jpg' }],
+      campaigns: [
+        campaign('sumur', {
+          creatorId: 'budi',
+          deadline: TOMORROW,
+          createdAt: YESTERDAY,
+          updatedAt: YESTERDAY,
+          galleryImages: ['/uploads/a.jpg'],
+          beneficiaryRelationship: 'Paman penerima',
+        }),
+      ],
+    });
+
+    expect(await body()).toEqual({
+      campaigns: [
+        {
+          id: 'sumur',
+          slug: 'sumur',
+          title: 'sumur',
+          description: 'deskripsi',
+          story: 'cerita',
+          coverImage: '/cover.jpg',
+          galleryImages: ['/uploads/a.jpg'],
+          targetAmount: 50_000_000,
+          collectedAmount: 0,
+          category: 'kesehatan',
+          kind: 'DONATION',
+          lifecycleStatus: 'ACTIVE',
+          isUrgent: false,
+          isDemo: false,
+          deadline: TOMORROW.toISOString(),
+          deadlineReminderSentAt: null,
+          createdAt: YESTERDAY.toISOString(),
+          updatedAt: YESTERDAY.toISOString(),
+          creatorId: 'budi',
+          collectingEntityId: null,
+          location: null,
+          province: null,
+          regency: null,
+          beneficiaryName: null,
+          beneficiaryDescription: null,
+          beneficiaryCount: null,
+          creator: { name: 'Budi' },
+        },
+      ],
+      total: 1,
+      page: 1,
+      limit: 12,
+      totalPages: 1,
+    });
+  });
+
+  it.each(['', '?sort=terbanyak'])(
+    'never carries what only the Verifier and the Fundraiser see (PKS pasal 3.2, 3.4), listed by "%s"',
+    async (query) => {
+      await world.seed({ campaigns: [campaign('a', { beneficiaryRelationship: 'Paman penerima' })] });
+      const [row] = (await body(query)).campaigns;
+      expect(row.slug).toBe('a');
+      expect(row).not.toHaveProperty('beneficiaryRelationship');
+      expect(row).not.toHaveProperty('rejectionFinal');
+    },
+  );
+
+  it('sends an empty gallery, not null, for a row whose list column is NULL', async () => {
+    await world.seed({ campaigns: [campaign('a', { galleryImages: null })] });
+    expect((await body()).campaigns[0].galleryImages).toEqual([]);
+  });
+
+  it.each(['', 'true'])('takes beta Payments back out of the progress shown, with BETA_SANDBOX=%j', async (marker) => {
+    vi.stubEnv('BETA_SANDBOX', marker);
+    await world.seed({
+      campaigns: [campaign('c1', { collectedAmount: 500_000 }), campaign('c2', { collectedAmount: 70_000 })],
+      payments: [
+        { campaignId: 'c1', amount: 100_000, sandbox: true },
+        { campaignId: 'c1', amount: 20_000, sandbox: true, status: 'REFUNDED' },
+        // Neither of these is beta money inside the counter.
+        { campaignId: 'c1', amount: 30_000, sandbox: true, status: 'PENDING' },
+        { campaignId: 'c1', amount: 40_000, sandbox: false },
+      ],
+    });
+
+    const { campaigns } = await body();
+    vi.unstubAllEnvs();
+
+    expect(Object.fromEntries(campaigns.map((c: { slug: string; collectedAmount: number }) => [c.slug, c.collectedAmount]))).toEqual({
+      c1: 380_000,
+      c2: 70_000,
+    });
+  });
+
+  it('searches the title and the description, ignoring case', async () => {
+    await world.seed({
+      campaigns: [
+        campaign('by-title', { title: 'Bantu ANAK Yatim' }),
+        campaign('by-description', { description: 'untuk anak pesisir' }),
+        campaign('neither'),
+      ],
+    });
+    expect(await listSlugs('?search=anak')).toEqual(['by-description', 'by-title']);
+  });
+
+  it('applies every filter together', async () => {
+    const match = { category: 'pendidikan', isUrgent: true, title: 'Buku anak' };
+    await world.seed({
+      campaigns: [
+        campaign('all', match),
+        campaign('other-category', { ...match, category: 'kesehatan' }),
+        campaign('not-urgent', { ...match, isUrgent: false }),
+        campaign('other-text', { ...match, title: 'Buku' }),
+      ],
+    });
+    expect(await listSlugs('?category=pendidikan&urgent=true&search=anak')).toEqual(['all']);
+    expect(await listSlugs('?category=pendidikan')).toEqual(['all', 'not-urgent', 'other-text']);
+  });
+
+  describe('pages', () => {
+    beforeEach(async () => {
+      await world.seed({
+        campaigns: Array.from({ length: 60 }, (_, i) =>
+          campaign(`c${String(i).padStart(2, '0')}`, { createdAt: new Date(YESTERDAY.getTime() - i * 60_000) }),
+        ),
+      });
+    });
+
+    it('pages 12 at a time, newest first, unless asked otherwise', async () => {
+      const first = await body();
+      expect(first).toMatchObject({ total: 60, page: 1, limit: 12, totalPages: 5 });
+      expect(first.campaigns).toHaveLength(12);
+      expect(first.campaigns[0].slug).toBe('c00');
+      const third = await body('?page=3&limit=10');
+      expect(third).toMatchObject({ page: 3, limit: 10, totalPages: 6 });
+      expect(third.campaigns.map((c: { slug: string }) => c.slug)).toEqual(
+        Array.from({ length: 10 }, (_, i) => `c${20 + i}`),
+      );
+    });
+
+    it('clamps the limit to 50 and the page to 1', async () => {
+      const clamped = await body('?limit=200&page=-1');
+      expect(clamped).toMatchObject({ limit: 50, page: 1 });
+      expect(clamped.campaigns).toHaveLength(50);
+      expect(clamped.campaigns[0].slug).toBe('c00');
+    });
+  });
+
+  it('may be cached by a shared cache for a minute', async () => {
+    await world.seed({});
+    expect((await get()).headers.get('Cache-Control')).toBe('public, s-maxage=60, stale-while-revalidate=300');
+  });
+});
+
+describe('GET /api/campaigns when the database fails', () => {
+  it('answers 500', async () => {
+    const working = holder.db;
+    holder.db = { select: () => { throw new Error('DB error'); } } as never;
+    const response = await GET(new NextRequest(new URL('http://localhost:3000/api/campaigns')));
+    holder.db = working;
+
+    expect(response.status).toBe(500);
+    expect((await response.json()).error).toBe('Failed to fetch campaigns');
   });
 });

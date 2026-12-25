@@ -1,3 +1,5 @@
+import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { prayer } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 
 /**
@@ -5,15 +7,22 @@ import type { Prisma } from '@/generated/prisma/client';
  * Prayer, show it again, or delete it (a soft delete: the row stays, with who
  * and when). A hidden or deleted Prayer is out of every public list.
  *
- * `publicPrayerWhere()` is THE public rule: every reader that shows Prayers to
- * visitors (the Campaign page and Prayer Wall feeds, the home page, Aamiin)
- * spreads it into its query; nobody writes `hidden: false` themselves.
+ * `publicPrayerCondition()` is THE public rule: every reader that shows Prayers
+ * to visitors (the Campaign page and Prayer Wall feeds, the home page) puts it
+ * in its query, and `publicPrayerWhere()` is the same for one still on Prisma
+ * (Aamiin, the Admin's curation screen); nobody writes `hidden: false`
+ * themselves.
  */
 export const PRAYER_MODERATION_ACTIONS = ['hide', 'show', 'delete'] as const;
 export type PrayerModerationAction = (typeof PRAYER_MODERATION_ACTIONS)[number];
 
 export function publicPrayerWhere(): Prisma.PrayerWhereInput {
   return { hidden: false, deletedAt: null };
+}
+
+/** The same rule as a Drizzle condition on the Prayer table (drizzle-migration 03). */
+export function publicPrayerCondition(): SQL {
+  return and(eq(prayer.hidden, false), isNull(prayer.deletedAt))!;
 }
 
 /** The same rule for a Prayer already in hand. */

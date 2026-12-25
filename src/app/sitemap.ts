@@ -1,5 +1,7 @@
 import { MetadataRoute } from 'next';
-import { prisma } from '@/lib/prisma';
+import { desc } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, category, partnerOrganisation } from '@/db/schema';
 import { sitemapCampaignWhere } from '@/lib/subject-guard';
 import { publicUrl } from '@/lib/public-url';
 import { resolveOperationsOrDefaults } from '@/lib/operations';
@@ -57,7 +59,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // The zakat module (ADR 0028): its page is listed, and its Campaigns are
   // kept, only while an Admin has switched it on. Off is the default.
-  const zakatOn = (await resolveOperationsOrDefaults(prisma)).zakat.enabled;
+  const zakatOn = (await resolveOperationsOrDefaults(db)).zakat.enabled;
   if (zakatOn) {
     staticPages.push({
       url: publicUrl('/zakat'),
@@ -68,9 +70,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   // Category pages
-  const categories = await prisma.category.findMany({
-    select: { slug: true },
-  });
+  const categories = await db.select({ slug: category.slug }).from(category);
 
   const categoryPages: MetadataRoute.Sitemap = categories.map((cat) => ({
     url: publicUrl(`/explore/${cat.slug}`),
@@ -81,26 +81,24 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // Campaign pages: Active ones, and ended (Expired, Completed) ones whose
   // transparency pages stay findable (CONTEXT.md, Campaign Status).
-  const campaigns = await prisma.campaign.findMany({
-    where: sitemapCampaignWhere(),
-    select: { slug: true, updatedAt: true, kind: true },
-    orderBy: { updatedAt: 'desc' },
-  });
+  const campaigns = await db
+    .select({ slug: campaign.slug, updatedAt: campaign.updatedAt, kind: campaign.kind })
+    .from(campaign)
+    .where(sitemapCampaignWhere())
+    .orderBy(desc(campaign.updatedAt));
 
   const campaignPages: MetadataRoute.Sitemap = campaigns
-    .filter((campaign) => zakatOn || campaign.kind !== 'ZAKAT')
-    .map((campaign) => ({
-      url: publicUrl(`/campaign/${campaign.slug}`),
-      lastModified: campaign.updatedAt,
+    .filter((row) => zakatOn || row.kind !== 'ZAKAT')
+    .map((row) => ({
+      url: publicUrl(`/campaign/${row.slug}`),
+      lastModified: row.updatedAt,
       changeFrequency: 'daily' as const,
       priority: 0.9,
     }));
 
   // Partner Organisation profiles (PKS Pasal 12(5)): never deleted, public
   // fields only, so every one is listed.
-  const organisations = await prisma.partnerOrganisation.findMany({
-    select: { id: true },
-  });
+  const organisations = await db.select({ id: partnerOrganisation.id }).from(partnerOrganisation);
 
   const organisationPages: MetadataRoute.Sitemap = organisations.map((organisation) => ({
     url: publicUrl(`/lembaga/${organisation.id}`),

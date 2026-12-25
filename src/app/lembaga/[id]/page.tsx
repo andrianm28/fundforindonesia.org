@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { publicUrl } from '@/lib/public-url';
 import { KIND_LABEL } from '@/lib/campaign-kind';
 import { getOrganisationProfile, type PermitState } from '@/lib/organisation-profile';
@@ -23,7 +23,7 @@ interface PageProps {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id } = await params;
-  const profile = await getOrganisationProfile(prisma, id, new Date());
+  const profile = await getOrganisationProfile(db, id, new Date());
   if (!profile) return { title: 'Lembaga Tidak Ditemukan' };
   return {
     title: `${profile.name} - Fund for Indonesia`,
@@ -46,7 +46,7 @@ const STATE_CLASS: Record<PermitState, string> = {
 
 export default async function OrganisationProfilePage({ params }: PageProps) {
   const { id } = await params;
-  const profile = await getOrganisationProfile(prisma, id, new Date());
+  const profile = await getOrganisationProfile(db, id, new Date());
   if (!profile) notFound();
 
   return (

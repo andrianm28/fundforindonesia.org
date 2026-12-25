@@ -1,80 +1,56 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
+import { TEST_DATABASE_URL, setUpPublicWorld, type PaymentSeed } from '../../../../tests/support/public-world';
 
 /**
  * GET /api/campaigns?sort= (PKS Pasal 3.7): each of the four orders, ranked on
  * the COUNTED figure where the order depends on money.
  */
 
-const holder = vi.hoisted(() => ({
-  rows: [] as Array<Record<string, unknown>>,
-  sandboxGross: [] as Array<{ amount: number; donation: { campaignId: string } }>,
-  findManyCalls: [] as Array<Record<string, unknown>>,
-}));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: {
-      findMany: vi.fn(async (args: { select?: unknown; where: { id?: { in: string[] } }; skip?: number; take?: number }) => {
-        holder.findManyCalls.push(args as Record<string, unknown>);
-        const ids = args.where?.id?.in;
-        if (ids) return ids.map((id) => holder.rows.find((r) => r.id === id)!);
-        // Not a by-id read: the slim projection of every listed Campaign, or an
-        // ordered page. The test double returns insertion order; the route must
-        // not depend on the database for the money orders.
-        return holder.rows;
-      }),
-      count: vi.fn(async () => holder.rows.length),
-    },
-    payment: { findMany: vi.fn(async () => holder.sandboxGross) },
-  },
-}));
-vi.mock('@/lib/subject-guard', () => ({ listableCampaignWhere: vi.fn(async () => ({ lifecycleStatus: 'ACTIVE' })) }));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock('@/db', () => ({ get db() { return holder.db; } }));
+vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { GET } from './route';
 
-const row = (id: string, collectedAmount: number, targetAmount: number, createdAt: string, deadline: string | null = null) => ({
-  id,
-  slug: id,
-  title: id,
+const world = setUpPublicWorld('sort', holder);
+
+const row = (slug: string, collectedAmount: number, createdAt: string, deadline: string | null = null) => ({
+  slug,
   collectedAmount,
-  targetAmount,
+  targetAmount: 1000,
   createdAt: new Date(createdAt),
   deadline: deadline ? new Date(deadline) : null,
-  creator: { name: 'x' },
 });
+
+const seedRows = (payments: PaymentSeed[] = []) =>
+  world.seed({
+    campaigns: [
+      row('a', 100, '2026-01-01T00:00:00Z', '2099-12-01T00:00:00Z'),
+      row('b', 900, '2026-02-01T00:00:00Z', null),
+      row('c', 500, '2026-03-01T00:00:00Z', '2099-11-20T00:00:00Z'),
+    ],
+    payments,
+  });
 
 async function get(query: string) {
   return GET(new NextRequest(new URL(`http://localhost:3000/api/campaigns${query}`)));
 }
 const slugs = async (query: string) => (await (await get(query)).json()).campaigns.map((c: { slug: string }) => c.slug);
 
-beforeEach(() => {
-  holder.findManyCalls = [];
-  holder.sandboxGross = [];
-  holder.rows = [
-    row('a', 100, 1000, '2026-01-01T00:00:00Z', '2026-12-01T00:00:00Z'),
-    row('b', 900, 1000, '2026-02-01T00:00:00Z', null),
-    row('c', 500, 1000, '2026-03-01T00:00:00Z', '2026-11-20T00:00:00Z'),
-  ];
+beforeEach(async () => {
+  if (TEST_DATABASE_URL) await seedRows();
 });
 
-describe('GET /api/campaigns?sort=', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/campaigns?sort=', () => {
   it('terbaru (the default) orders by creation, newest first', async () => {
-    await get('');
-    expect(holder.findManyCalls[0].orderBy).toEqual({ createdAt: 'desc' });
-    holder.findManyCalls = [];
-    await get('?sort=terbaru');
-    expect(holder.findManyCalls[0].orderBy).toEqual({ createdAt: 'desc' });
+    expect(await slugs('')).toEqual(['c', 'b', 'a']);
+    expect(await slugs('?sort=terbaru')).toEqual(['c', 'b', 'a']);
   });
 
   it('segera-berakhir orders by deadline ascending with no-deadline Campaigns last', async () => {
-    await get('?sort=segera-berakhir');
-    expect(holder.findManyCalls[0].orderBy).toEqual([
-      { deadline: { sort: 'asc', nulls: 'last' } },
-      { createdAt: 'desc' },
-    ]);
+    expect(await slugs('?sort=segera-berakhir')).toEqual(['c', 'a', 'b']);
   });
 
   it('hampir-tercapai ranks by share of target collected', async () => {
@@ -87,7 +63,7 @@ describe('GET /api/campaigns?sort=', () => {
 
   it('ranks on the counted figure: beta money in the stored counter does not lift a Campaign', async () => {
     // b's 900 is 850 of sandbox money: counted, it is 50 and falls last.
-    holder.sandboxGross = [{ amount: 850, donation: { campaignId: 'b' } }];
+    await seedRows([{ campaignId: 'b', amount: 850, sandbox: true }]);
     expect(await slugs('?sort=terbanyak')).toEqual(['c', 'a', 'b']);
     expect(await slugs('?sort=hampir-tercapai')).toEqual(['c', 'a', 'b']);
   });

@@ -1,4 +1,6 @@
-import { prisma } from "@/lib/prisma";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import { db } from "@/db";
+import { campaign, partnerOrganisation, user } from "@/db/schema";
 import { listableCampaignWhere } from "@/lib/subject-guard";
 import { AssignCollectingEntityForm, type AssignableCampaign } from "./AssignCollectingEntityForm";
 
@@ -15,17 +17,28 @@ export async function AssignCollectingEntityScreen() {
   // Verifier works on every Campaign, not only the ones the public may
   // see (CONTEXT.md, Demo Campaign; prd-compliance 26). Whether a real
   // Campaign is Active changes nothing here.
-  const listable = await listableCampaignWhere(prisma, new Date(), { includeDemo: true });
+  const listable = await listableCampaignWhere(db, new Date(), { includeDemo: true });
   const [campaigns, organisations] = await Promise.all([
-    prisma.campaign.findMany({
-      where: { ...listable, collectingEntityId: null },
-      select: { slug: true, title: true, creatorId: true, creator: { select: { name: true } } },
-      orderBy: { createdAt: "asc" },
-    }),
-    prisma.partnerOrganisation.findMany({
-      select: { id: true, name: true, fundraiserId: true, acceptsIndividualCampaigns: true },
-      orderBy: { name: "asc" },
-    }),
+    db
+      .select({
+        slug: campaign.slug,
+        title: campaign.title,
+        creatorId: campaign.creatorId,
+        creator: { name: user.name },
+      })
+      .from(campaign)
+      .innerJoin(user, eq(user.id, campaign.creatorId))
+      .where(and(listable, isNull(campaign.collectingEntityId)))
+      .orderBy(asc(campaign.createdAt)),
+    db
+      .select({
+        id: partnerOrganisation.id,
+        name: partnerOrganisation.name,
+        fundraiserId: partnerOrganisation.fundraiserId,
+        acceptsIndividualCampaigns: partnerOrganisation.acceptsIndividualCampaigns,
+      })
+      .from(partnerOrganisation)
+      .orderBy(asc(partnerOrganisation.name)),
   ]);
 
   const assignable: AssignableCampaign[] = campaigns.map((campaign) => {

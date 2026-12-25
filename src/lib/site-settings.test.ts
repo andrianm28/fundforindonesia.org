@@ -14,8 +14,8 @@ type Row = { key: string; value: unknown };
 function makeDb(rows: Row[] = []) {
   const upserts: unknown[] = [];
   const db = {
+    query: { siteSetting: { findMany: async () => rows } },
     siteSetting: {
-      findMany: async () => rows,
       upsert: async (args: unknown) => {
         upserts.push(args);
       },
@@ -47,7 +47,7 @@ describe('resolveSiteSettings', () => {
   });
 
   it('shows the defaults when the database cannot be read', async () => {
-    const db = { siteSetting: { findMany: async () => { throw new Error('down'); } } };
+    const db = { query: { siteSetting: { findMany: async () => { throw new Error('down'); } } } };
     expect(await resolveSiteSettingsOrDefaults(db as never)).toEqual(DEFAULT_SITE_SETTINGS);
   });
 });
@@ -109,7 +109,7 @@ describe('helpers', () => {
   it('reads a contact row saved before the NIB field existed, with an empty NIB', async () => {
     const legacy: Record<string, unknown> = { ...DEFAULT_SITE_SETTINGS.contact };
     delete legacy.nib;
-    const db = { siteSetting: { findMany: async () => [{ key: 'contact', value: { ...legacy, address: 'Jl. Lama 2' } }] } };
+    const db = { query: { siteSetting: { findMany: async () => [{ key: 'contact', value: { ...legacy, address: 'Jl. Lama 2' } }] } } };
     const settings = await resolveSiteSettings(db as never);
     expect(settings.contact.address).toBe('Jl. Lama 2');
     expect(settings.contact.nib).toBe('');
