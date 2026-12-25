@@ -2,6 +2,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "./schema";
 import * as relations from "./relations";
 import { getPool, isBuildTime } from "./pool";
+import { boundLockWaits, hideQueryValuesInErrors } from "./safeguards";
 
 const fullSchema = { ...schema, ...relations };
 export type Database = NodePgDatabase<typeof fullSchema>;
@@ -38,7 +39,8 @@ function createBuildTimeMock(): Database {
 
 function createDb(): Database {
   if (isBuildTime) return createBuildTimeMock();
-  return drizzle({ client: getPool(), schema: fullSchema });
+  hideQueryValuesInErrors();
+  return boundLockWaits(drizzle({ client: getPool(), schema: fullSchema }));
 }
 
 export const db = globalForDb.db ?? createDb();
