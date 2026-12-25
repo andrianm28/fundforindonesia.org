@@ -1,9 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  campaignRow,
-  makeCampaignDb,
-  type CampaignRow,
-} from '../../tests/support/in-memory-campaign-db';
+import { TEST_DATABASE_URL, setUpPublicWorld, type CampaignSeed } from '../../tests/support/public-world';
 
 /**
  * The sitemap lists Active Campaigns and ended (Expired, Completed) ones, so
@@ -12,46 +8,19 @@ import {
  * Status).
  */
 
-const holder = vi.hoisted(() => ({
-  db: null as unknown as ReturnType<typeof import('../../tests/support/in-memory-campaign-db').makeCampaignDb>,
-  zakatOn: false,
-}));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy(
-    {},
-    {
-      get(_target, key: string) {
-        if (key === 'category') return { findMany: async () => [] };
-        // Setelan operasional (src/lib/operations.ts): the zakat switch, off unless a test turns it on.
-        if (key === 'siteSetting') {
-          return {
-            findUnique: async () => ({
-              key: 'operations',
-              value: {
-                donationsOpen: true,
-                maintenance: { on: false, message: '' },
-                zakat: { enabled: holder.zakatOn, nisabAmount: 85_000_000, recipientOrganisationId: 'org-1' },
-                history: [],
-              },
-              updatedAt: new Date(1),
-            }),
-          };
-        }
-        if (key === 'partnerOrganisation') return { findMany: async () => [{ id: 'org-1' }, { id: 'org-2' }] };
-        return (holder.db.prisma as Record<string, unknown>)[key];
-      },
-    }
-  ),
-}));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock('@/db', () => ({ get db() { return holder.db; } }));
 
 import sitemap from './sitemap';
+
+const world = setUpPublicWorld('sitemap', holder);
+const describeDb = describe.skipIf(!TEST_DATABASE_URL);
 
 const NOW = new Date('2026-09-25T12:00:00Z');
 const YESTERDAY = new Date('2026-09-24T12:00:00Z');
 
-function campaign(slug: string, overrides: Partial<CampaignRow> = {}): CampaignRow {
-  return campaignRow({ id: slug, slug, title: slug, lifecycleStatus: 'ACTIVE', ...overrides });
+function campaign(slug: string, overrides: Partial<CampaignSeed> = {}): CampaignSeed {
+  return { slug, ...overrides };
 }
 
 async function campaignSlugsInSitemap(): Promise<string[]> {
@@ -62,10 +31,11 @@ async function campaignSlugsInSitemap(): Promise<string[]> {
     .sort();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
-  holder.db = makeCampaignDb({
+  await world.seed({
+    organisations: [{ id: 'org-1' }, { id: 'org-2' }],
     campaigns: [
       campaign('active'),
       // Stored ACTIVE with a past deadline: effectively Expired.
@@ -90,7 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('sitemap Campaign pages', () => {
+describeDb('sitemap Campaign pages', () => {
   it('includes Active, Expired and Completed Campaigns and excludes Suspended, Cancelled and unapproved ones', async () => {
     expect(await campaignSlugsInSitemap()).toEqual(['active', 'completed', 'expired', 'expired-unrecorded']);
   });
@@ -101,7 +71,7 @@ describe('sitemap Campaign pages', () => {
   });
 });
 
-describe('sitemap organisation profiles', () => {
+describeDb('sitemap organisation profiles', () => {
   it('lists every Partner Organisation profile page (PKS Pasal 12(5))', async () => {
     const urls = (await sitemap()).map((entry) => entry.url);
     expect(urls).toContain('https://fundforindonesia.org/lembaga/org-1');
@@ -109,7 +79,7 @@ describe('sitemap organisation profiles', () => {
   });
 });
 
-describe('the sitemap links the canonical public site', () => {
+describeDb('the sitemap links the canonical public site', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -134,12 +104,11 @@ describe('the sitemap links the canonical public site', () => {
   });
 });
 
-describe('the zakat module in the sitemap (ADR 0028)', () => {
+describeDb('the zakat module in the sitemap (ADR 0028)', () => {
   const zakatCampaign = () => campaign('zakat-yayasan', { kind: 'ZAKAT' });
 
   it('lists neither /zakat nor a zakat Campaign while the module is off (the default)', async () => {
-    holder.zakatOn = false;
-    holder.db = makeCampaignDb({ campaigns: [zakatCampaign(), campaign('banjir')] });
+    await world.seed({ zakatOn: false, campaigns: [zakatCampaign(), campaign('banjir')] });
 
     const urls = (await sitemap()).map((entry) => new URL(entry.url).pathname);
 
@@ -149,20 +118,18 @@ describe('the zakat module in the sitemap (ADR 0028)', () => {
   });
 
   it('lists /zakat and its Campaigns once an Admin switched the module on', async () => {
-    holder.zakatOn = true;
-    holder.db = makeCampaignDb({ campaigns: [zakatCampaign()] });
+    await world.seed({ zakatOn: true, campaigns: [zakatCampaign()] });
 
     const urls = (await sitemap()).map((entry) => new URL(entry.url).pathname);
-    holder.zakatOn = false;
 
     expect(urls).toContain('/zakat');
     expect(urls).toContain('/campaign/zakat-yayasan');
   });
 });
 
-describe('the sitemap lists the module landings', () => {
+describeDb('the sitemap lists the module landings', () => {
   it('includes the CSR portfolio, the CSR, Wakaf and Hibah landings', async () => {
-    holder.db = makeCampaignDb({ campaigns: [] });
+    await world.seed({ campaigns: [] });
     const urls = (await sitemap()).map((entry) => new URL(entry.url).pathname);
 
     expect(urls).toEqual(expect.arrayContaining(['/program', '/kolaborasi-csr', '/wakaf', '/hibah']));

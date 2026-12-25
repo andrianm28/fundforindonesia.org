@@ -1,15 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, donation, prayer, user } from '@/db/schema';
 import { feedCampaignWhere } from '@/lib/subject-guard';
-import { Prisma } from '@/generated/prisma/client';
-import { publicPrayerWhere } from '@/lib/prayer-moderation';
+import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
 
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '10', 10)));
+    // Text that is no number falls back to the default: Drizzle drops a NaN
+    // LIMIT without an error, which would answer with every row.
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '', 10) || 10));
     const campaignSlug = searchParams.get('campaignSlug');
 
     const skip = (page - 1) * limit;
@@ -23,56 +26,51 @@ export async function GET(request: NextRequest) {
     // be sent to (feedCampaignWhere).
     //
     // Either way a hidden or deleted Prayer, or one whose Donation has not
-    // settled, is never listed (publicPrayerWhere).
-    const where: Prisma.PrayerWhereInput = {
-      ...publicPrayerWhere(),
-      ...(campaignSlug
-        ? { campaign: { slug: campaignSlug } }
-        : { campaign: await feedCampaignWhere(prisma, new Date()) }),
-    };
+    // settled, is never listed (publicPrayerCondition).
+    const where = and(
+      publicPrayerCondition(),
+      campaignSlug ? eq(campaign.slug, campaignSlug) : await feedCampaignWhere(db, new Date()),
+    );
 
-    const [prayers, total] = await Promise.all([
-      prisma.prayer.findMany({
-        where,
-        include: {
-          user: {
-            select: {
-              name: true,
-              avatar: true,
-            },
-          },
-          campaign: {
-            select: {
-              slug: true,
-              title: true,
-            },
-          },
-          donation: {
-            select: {
-              isAnonymous: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      prisma.prayer.count({ where }),
+    const [prayers, [{ total }]] = await Promise.all([
+      db
+        .select({
+          id: prayer.id,
+          text: prayer.text,
+          amiinCount: prayer.amiinCount,
+          createdAt: prayer.createdAt,
+          user: { name: user.name, avatar: user.avatar },
+          campaign: { slug: campaign.slug, title: campaign.title },
+          donation: { isAnonymous: donation.isAnonymous },
+        })
+        .from(prayer)
+        .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+        .innerJoin(donation, eq(donation.id, prayer.donationId))
+        .leftJoin(user, eq(user.id, prayer.userId))
+        .where(where)
+        .orderBy(desc(prayer.createdAt))
+        .limit(limit)
+        .offset(skip),
+      db
+        .select({ total: count() })
+        .from(prayer)
+        .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+        .where(where),
     ]);
 
-    const mappedPrayers = prayers.map((prayer) => ({
-      id: prayer.id,
-      text: prayer.text,
-      amiinCount: prayer.amiinCount,
-      createdAt: prayer.createdAt,
-      donorName: prayer.donation.isAnonymous
+    const mappedPrayers = prayers.map((row) => ({
+      id: row.id,
+      text: row.text,
+      amiinCount: row.amiinCount,
+      createdAt: row.createdAt,
+      donorName: row.donation.isAnonymous
         ? 'Anonim'
-        : prayer.user?.name || 'Anonim',
-      donorAvatar: prayer.donation.isAnonymous
+        : row.user?.name || 'Anonim',
+      donorAvatar: row.donation.isAnonymous
         ? null
-        : prayer.user?.avatar || null,
-      campaignSlug: prayer.campaign.slug,
-      campaignTitle: prayer.campaign.title,
+        : row.user?.avatar || null,
+      campaignSlug: row.campaign.slug,
+      campaignTitle: row.campaign.title,
     }));
 
     const totalPages = Math.ceil(total / limit);

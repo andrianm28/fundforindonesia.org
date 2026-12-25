@@ -1,10 +1,12 @@
 import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({ prisma: { siteSetting: { findMany: vi.fn() } } }));
+const stored = vi.hoisted(() => ({ rows: [] as unknown[] }));
+// The text visitors see is read through Drizzle, who changed it last through Prisma.
+vi.mock('@/db', () => ({ db: { query: { siteSetting: { findMany: async () => stored.rows } } } }));
+vi.mock('@/lib/prisma', () => ({ prisma: { siteSetting: { findMany: async () => stored.rows } } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
-import { prisma } from '@/lib/prisma';
 import AdminSiteSettingsPage from './page';
 
 afterEach(() => {
@@ -14,7 +16,7 @@ afterEach(() => {
 
 describe('AdminSiteSettingsPage', () => {
   it('shows the text visitors see today for a section nobody has changed', async () => {
-    vi.mocked(prisma.siteSetting.findMany).mockResolvedValue([] as never);
+    stored.rows = [];
 
     render(await AdminSiteSettingsPage());
 
@@ -27,14 +29,14 @@ describe('AdminSiteSettingsPage', () => {
   });
 
   it('shows the stored value and who last changed it', async () => {
-    vi.mocked(prisma.siteSetting.findMany).mockResolvedValue([
+    stored.rows = [
       {
         key: 'footer',
         value: { about: 'Teks footer dari Admin.' },
         updatedAt: new Date('2026-10-16T03:00:00Z'),
         updatedBy: { name: 'Ira' },
       },
-    ] as never);
+    ];
 
     render(await AdminSiteSettingsPage());
 

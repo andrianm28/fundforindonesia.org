@@ -1,6 +1,9 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { and, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaignCards } from '@/db/campaign-cards';
+import { campaign, category as categoryTable } from '@/db/schema';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { listableCampaignWhere } from '@/lib/subject-guard';
 import { CampaignGrid } from '@/components/campaign/CampaignGrid';
@@ -12,12 +15,15 @@ interface Props {
   params: Promise<{ category: string }>;
 }
 
+async function categoryBySlug(slug: string) {
+  const [row] = await db.select().from(categoryTable).where(eq(categoryTable.slug, slug)).limit(1);
+  return row;
+}
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { category } = await params;
 
-  const categoryRecord = await prisma.category.findUnique({
-    where: { slug: category },
-  });
+  const categoryRecord = await categoryBySlug(category);
 
   if (!categoryRecord) {
     return { title: 'Kategori Tidak Ditemukan - Fund for Indonesia' };
@@ -33,29 +39,21 @@ export default async function CategoryPage({ params }: Props) {
   const { category } = await params;
 
   // Verify category exists
-  const categoryRecord = await prisma.category.findUnique({
-    where: { slug: category },
-  });
+  const categoryRecord = await categoryBySlug(category);
 
   if (!categoryRecord) {
     notFound();
   }
 
   // Fetch campaigns for this category
-  const campaigns = await prisma.campaign.findMany({
-    where: { ...(await listableCampaignWhere(prisma, new Date())), category },
-    include: {
-      creator: {
-        select: { name: true },
-      },
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 24,
-  });
+  const listable = await listableCampaignWhere(db, new Date());
+  const campaigns = await campaignCards(db, and(listable, eq(campaign.category, category))!)
+    .orderBy(desc(campaign.createdAt))
+    .limit(24);
 
   // Progress as the public may see it (counted-payment.ts): sandbox (beta)
   // Payments are taken back out of the stored counter.
-  const publicCampaigns = await withCountedCollectedAmount(prisma, campaigns);
+  const publicCampaigns = await withCountedCollectedAmount(db, campaigns);
 
   // Map to CampaignCardData format
   const mappedCampaigns: CampaignCardData[] = publicCampaigns.map((c) => ({

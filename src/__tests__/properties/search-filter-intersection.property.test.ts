@@ -1,235 +1,97 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { beforeAll, describe, test, expect, vi } from "vitest";
 import * as fc from "fast-check";
 import { NextRequest } from "next/server";
+import { TEST_DATABASE_URL, setUpPublicWorld } from "../../../tests/support/public-world";
 
 // Feature: platform-polish, Property 7: Search Filter Intersection
 // **Validates: Requirements 7.4**
 
-// Mock dependencies
-vi.mock("@/lib/auth", () => ({
-  getServerSession: vi.fn(),
-}));
+const holder = vi.hoisted(() => ({ db: null as never }));
+vi.mock("@/db", () => ({ get db() { return holder.db; } }));
+vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    campaign: {
-      findMany: vi.fn(),
-      count: vi.fn(),
-    },
-    // Public progress asks for the beta Gross to take back out of the counter
-    // (counted-payment.ts); none is seeded here.
-    payment: {
-      findMany: vi.fn().mockResolvedValue([]),
-    },
-  },
-}));
+import { GET } from "@/app/api/campaigns/route";
 
-import { prisma } from "@/lib/prisma";
+const world = setUpPublicWorld("search", holder);
 
-const mockedPrisma = vi.mocked(prisma, true);
+const WORDS = ["Banjir", "sekolah", "AIR bersih", "Anak", "panti", "Gempa 2026"];
+const CATEGORIES = ["kesehatan", "pendidikan", "bencana-alam"];
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
+// Every word in a title in one Category and in a description in the next, so
+// that each filter alone lists Campaigns the other leaves out.
+const CAMPAIGNS = WORDS.flatMap((word, i) => [
+  { slug: `t${i}`, title: `Bantu ${word}`, description: "x", category: CATEGORIES[i % 3] },
+  { slug: `d${i}`, title: "Bantu", description: `Untuk ${word} kita`, category: CATEGORIES[(i + 1) % 3] },
+]);
+
+async function listed(params: Record<string, string>): Promise<{ slugs: string[]; total: number }> {
+  const url = new URL("http://localhost:3000/api/campaigns?limit=50");
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const response = await GET(new NextRequest(url));
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  return { slugs: body.campaigns.map((c: { slug: string }) => c.slug).sort(), total: body.total };
+}
+
+const expected = (search: string | null, category: string | null) =>
+  CAMPAIGNS.filter(
+    (c) =>
+      (category === null || c.category === category) &&
+      (search === null || `${c.title}\n${c.description}`.toLowerCase().includes(search.toLowerCase())),
+  )
+    .map((c) => c.slug)
+    .sort();
 
 // ============================================================
 // Property 7: Search Filter Intersection
 // Category filter combined with search query returns the intersection of both filters
 // **Validates: Requirements 7.4**
 // ============================================================
-describe("Feature: platform-polish, Property 7: Search Filter Intersection", () => {
-  // Arbitrary for non-empty search terms (alphanumeric to avoid regex issues)
-  const searchTermArb = fc
-    .string({ minLength: 1, maxLength: 30 })
-    .filter((s) => s.trim().length > 0)
-    .map((s) => s.replace(/[^\w\s]/g, "a").trim())
-    .filter((s) => s.length > 0);
-
-  // Arbitrary for category slugs (lowercase alphanumeric + hyphens)
-  const categorySlugArb = fc
-    .stringMatching(/^[a-z][a-z0-9-]{1,20}$/)
-    .filter((s) => s.length >= 2 && !s.endsWith("-"));
-
-  test("when both search and category are provided, the where clause includes BOTH conditions", async () => {
-    const { GET } = await import("@/app/api/campaigns/route");
-
-    await fc.assert(
-      fc.asyncProperty(
-        searchTermArb,
-        categorySlugArb,
-        async (searchTerm, categorySlug) => {
-          vi.clearAllMocks();
-
-          // Mock prisma to return empty results (we only care about what WHERE clause is built)
-          mockedPrisma.campaign.findMany.mockResolvedValue([]);
-          mockedPrisma.campaign.count.mockResolvedValue(0);
-
-          const url = new URL("http://localhost:3000/api/campaigns");
-          url.searchParams.set("search", searchTerm);
-          url.searchParams.set("category", categorySlug);
-
-          const request = new NextRequest(url);
-          const response = await GET(request);
-
-          expect(response.status).toBe(200);
-
-          // Verify the where clause passed to findMany includes BOTH filters
-          const findManyCall = mockedPrisma.campaign.findMany.mock.calls[0][0];
-          const where = findManyCall?.where as Record<string, unknown>;
-
-          // Category filter must be present
-          expect(where.category).toBe(categorySlug);
-
-          // Search filter (OR condition) must also be present
-          expect(where.OR).toBeDefined();
-          expect(Array.isArray(where.OR)).toBe(true);
-
-          const orConditions = where.OR as Array<Record<string, unknown>>;
-          // At least one condition must search by title
-          const hasTitle = orConditions.some(
-            (cond) =>
-              cond.title &&
-              (cond.title as any).contains === searchTerm
-          );
-          expect(hasTitle).toBe(true);
-
-          // The count query should also use the same where clause (both filters)
-          const countCall = mockedPrisma.campaign.count.mock.calls[0][0];
-          const countWhere = countCall?.where as Record<string, unknown>;
-          expect(countWhere.category).toBe(categorySlug);
-          expect(countWhere.OR).toBeDefined();
-        }
-      ),
-      { numRuns: 50 }
-    );
+describe.skipIf(!TEST_DATABASE_URL)("Feature: platform-polish, Property 7: Search Filter Intersection", () => {
+  beforeAll(async () => {
+    await world.seed({ campaigns: CAMPAIGNS });
   });
 
-  test("when only search is provided without category, the where clause does NOT include category", async () => {
-    const { GET } = await import("@/app/api/campaigns/route");
-
-    await fc.assert(
-      fc.asyncProperty(searchTermArb, async (searchTerm) => {
-        vi.clearAllMocks();
-
-        mockedPrisma.campaign.findMany.mockResolvedValue([]);
-        mockedPrisma.campaign.count.mockResolvedValue(0);
-
-        const url = new URL("http://localhost:3000/api/campaigns");
-        url.searchParams.set("search", searchTerm);
-
-        const request = new NextRequest(url);
-        const response = await GET(request);
-
-        expect(response.status).toBe(200);
-
-        const findManyCall = mockedPrisma.campaign.findMany.mock.calls[0][0];
-        const where = findManyCall?.where as Record<string, unknown>;
-
-        // Search filter must be present
-        expect(where.OR).toBeDefined();
-
-        // Category must NOT be in the where clause
-        expect(where.category).toBeUndefined();
+  // A piece of a stored word in any case, or text no Campaign carries.
+  const searchArb = fc.oneof(
+    fc
+      .tuple(fc.constantFrom(...WORDS), fc.nat(20), fc.integer({ min: 1, max: 8 }), fc.boolean())
+      .map(([word, from, length, upper]) => {
+        const piece = word.slice(from % word.length, (from % word.length) + length);
+        return upper ? piece.toUpperCase() : piece;
       }),
-      { numRuns: 30 }
-    );
-  });
+    fc.stringMatching(/^[a-z0-9]{1,12}$/),
+  );
+  const categoryArb = fc.oneof(fc.constantFrom(...CATEGORIES), fc.constant("tidak-ada"));
 
-  test("when only category is provided without search, the where clause does NOT include OR (search)", async () => {
-    const { GET } = await import("@/app/api/campaigns/route");
-
+  test("with both a search and a category, lists and counts exactly the Campaigns that satisfy both", async () => {
     await fc.assert(
-      fc.asyncProperty(categorySlugArb, async (categorySlug) => {
-        vi.clearAllMocks();
-
-        mockedPrisma.campaign.findMany.mockResolvedValue([]);
-        mockedPrisma.campaign.count.mockResolvedValue(0);
-
-        const url = new URL("http://localhost:3000/api/campaigns");
-        url.searchParams.set("category", categorySlug);
-
-        const request = new NextRequest(url);
-        const response = await GET(request);
-
-        expect(response.status).toBe(200);
-
-        const findManyCall = mockedPrisma.campaign.findMany.mock.calls[0][0];
-        const where = findManyCall?.where as Record<string, unknown>;
-
-        // Category filter must be present
-        expect(where.category).toBe(categorySlug);
-
-        // Search (OR) must NOT be in the where clause
-        expect(where.OR).toBeUndefined();
+      fc.asyncProperty(searchArb, categoryArb, async (search, category) => {
+        const slugs = expected(search, category);
+        expect(await listed({ search, category })).toEqual({ slugs, total: slugs.length });
       }),
-      { numRuns: 30 }
+      { numRuns: 50 },
     );
   });
 
-  test("returned campaigns from intersection always satisfy both category and search text match", async () => {
-    const { GET } = await import("@/app/api/campaigns/route");
-
+  test("with only a search, the category narrows nothing", async () => {
     await fc.assert(
-      fc.asyncProperty(
-        searchTermArb,
-        categorySlugArb,
-        async (searchTerm, categorySlug) => {
-          vi.clearAllMocks();
+      fc.asyncProperty(searchArb, async (search) => {
+        const slugs = expected(search, null);
+        expect(await listed({ search })).toEqual({ slugs, total: slugs.length });
+      }),
+      { numRuns: 30 },
+    );
+  });
 
-          // Mock campaigns that match both filters
-          const matchingCampaigns = [
-            {
-              id: "camp-1",
-              slug: "campaign-1",
-              title: `Campaign about ${searchTerm}`,
-              description: "Some description",
-              category: categorySlug,
-              collectedAmount: 100000,
-              targetAmount: 500000,
-              coverImage: "/img.jpg",
-              isUrgent: false,
-              deadline: null,
-              createdAt: new Date(),
-              creator: {
-                name: "Creator",
-              },
-            },
-          ];
-
-          mockedPrisma.campaign.findMany.mockResolvedValue(
-            matchingCampaigns as any
-          );
-          mockedPrisma.campaign.count.mockResolvedValue(1);
-
-          const url = new URL("http://localhost:3000/api/campaigns");
-          url.searchParams.set("search", searchTerm);
-          url.searchParams.set("category", categorySlug);
-
-          const request = new NextRequest(url);
-          const response = await GET(request);
-
-          expect(response.status).toBe(200);
-
-          const body = await response.json();
-
-          // All returned campaigns must match the category
-          for (const campaign of body.campaigns) {
-            expect(campaign.category).toBe(categorySlug);
-          }
-
-          // All returned campaigns must contain search term in title or description
-          for (const campaign of body.campaigns) {
-            const titleMatch = campaign.title
-              .toLowerCase()
-              .includes(searchTerm.toLowerCase());
-            const descMatch = campaign.description
-              ?.toLowerCase()
-              .includes(searchTerm.toLowerCase());
-            expect(titleMatch || descMatch).toBe(true);
-          }
-        }
-      ),
-      { numRuns: 30 }
+  test("with only a category, the search narrows nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(categoryArb, async (category) => {
+        const slugs = expected(null, category);
+        expect(await listed({ category })).toEqual({ slugs, total: slugs.length });
+      }),
+      { numRuns: 10 },
     );
   });
 });

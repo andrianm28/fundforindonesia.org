@@ -1,4 +1,7 @@
-import { prisma } from '@/lib/prisma';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaignCards } from '@/db/campaign-cards';
+import { campaign as campaignTable, category as categoryTable } from '@/db/schema';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { feedCampaignWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
 import { HeroBanner } from '@/components/home/HeroBanner';
@@ -10,8 +13,7 @@ import type { CampaignCardData } from '@/types/campaign';
 import type { PrayerStreamItem } from '@/lib/hooks/usePrayerStream';
 import { quickActionTiles } from '@/lib/home/quickActionTiles';
 import { resolveSiteSettingsOrDefaults } from '@/lib/site-settings';
-import { publicPrayerWhere } from '@/lib/prayer-moderation';
-import { CampaignFeatureKind, loadFeaturedCampaigns, loadHighlightedPrayers } from '@/lib/home-curation';
+import { CampaignFeatureKind, loadFeaturedCampaigns, loadHighlightedPrayers, loadRecentPrayers } from '@/lib/home-curation';
 import { CategoryFeatured } from '@/components/home/CategoryFeatured';
 import { PrayerHighlights } from '@/components/home/PrayerHighlights';
 
@@ -36,7 +38,7 @@ import { PrayerHighlights } from '@/components/home/PrayerHighlights';
 export const dynamic = 'force-dynamic';
 
 /**
- * Map a Prisma campaign result to CampaignCardData for the CampaignGrid component.
+ * Map a Campaign row to CampaignCardData for the CampaignGrid component.
  */
 function toCampaignCardData(campaign: {
   id: string;
@@ -69,7 +71,7 @@ function toCampaignCardData(campaign: {
 }
 
 /**
- * Map a Prisma prayer result to PrayerStreamItem for the PrayerWall component.
+ * Map a Prayer row to PrayerStreamItem for the PrayerWall component.
  */
 function toPrayerStreamItem(prayer: {
   id: string;
@@ -105,91 +107,59 @@ function toPrayerStreamItem(prayer: {
 }
 
 export default async function HomePage() {
-  const { hero } = await resolveSiteSettingsOrDefaults(prisma);
+  const { hero } = await resolveSiteSettingsOrDefaults(db);
   const heroBannerSlides = hero.slides.map((s) => ({
     image: s.image,
     headline: s.headline,
     cta: { label: s.ctaLabel, href: s.ctaHref },
   }));
-  // Fetch data from Prisma directly (server component). Every Campaign list
+  // Read from the database directly (server component). Every Campaign list
   // here shows only effectively Active Campaigns (CONTEXT.md, Campaign
   // Status), so the Urgent rail drops a Campaign once its deadline passes.
   const now = new Date();
   // Whether Demo Campaigns are among them is decided once for the whole
   // render, so the lists and the Prayer Wall agree and the decision costs at
   // most one read (subject-guard's showDemoCampaigns).
-  const includeDemo = await showDemoCampaigns(prisma, now);
-  const listable = await listableCampaignWhere(prisma, now, { includeDemo });
-  const prayerCampaign = await feedCampaignWhere(prisma, now, { includeDemo });
+  const includeDemo = await showDemoCampaigns(db, now);
+  const listable = await listableCampaignWhere(db, now, { includeDemo });
+  const prayerCampaign = await feedCampaignWhere(db, now, { includeDemo });
   const [urgentCampaigns, newCampaigns, featuredCampaigns, recentPrayers] = await Promise.all([
-    prisma.campaign.findMany({
-      where: { ...listable, isUrgent: true },
-      include: {
-        creator: {
-          select: { name: true },
-        },
-      },
-      take: 10,
-    }),
-    prisma.campaign.findMany({
-      where: listable,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        creator: {
-          select: { name: true },
-        },
-      },
-      take: 10,
-    }),
-    prisma.campaign.findMany({
-      where: listable,
-      orderBy: { collectedAmount: 'desc' },
-      include: {
-        creator: {
-          select: { name: true },
-        },
-      },
-      // More than the 12 shown: the stored counter still holds beta (sandbox)
-      // money, so the order is settled again below on the counted figure and
-      // only then cut to 12 (ticket 94).
-      take: 48,
-    }),
-    prisma.prayer.findMany({
-      // The Prayer Wall is a platform-wide feed that names its Campaign and
-      // links to it, so it may not name one no public list shows: a visitor
-      // would meet a Demo Campaign here, and follow the link to its page
-      // (CONTEXT.md, Demo Campaign; prd-compliance 26).
-      where: { ...publicPrayerWhere(), campaign: prayerCampaign },
-      orderBy: { createdAt: 'desc' },
-      take: 10,
-      include: {
-        user: { select: { id: true, name: true, avatar: true } },
-        campaign: { select: { id: true, slug: true, title: true } },
-        donation: { select: { isAnonymous: true } },
-      },
-    }),
+    campaignCards(db, and(listable, eq(campaignTable.isUrgent, true))!).limit(10),
+    campaignCards(db, listable).orderBy(desc(campaignTable.createdAt)).limit(10),
+    // More than the 12 shown: the stored counter still holds beta (sandbox)
+    // money, so the order is settled again below on the counted figure and
+    // only then cut to 12 (ticket 94).
+    campaignCards(db, listable).orderBy(desc(campaignTable.collectedAmount)).limit(48),
+    // The Prayer Wall is a platform-wide feed that names its Campaign and
+    // links to it, so it may not name one no public list shows: a visitor
+    // would meet a Demo Campaign here, and follow the link to its page
+    // (CONTEXT.md, Demo Campaign; prd-compliance 26).
+    loadRecentPrayers(db, prayerCampaign, 10),
   ]);
 
   // The Admin's curation (PKS pemenuhan 15): marked Campaigns and Prayers,
   // already cut down to what the public may see by the same rules as the
   // lists above. An empty result means "nothing marked (that shows)".
   const [markedPilihan, markedUnggulan, highlightedPrayers] = await Promise.all([
-    loadFeaturedCampaigns(prisma, CampaignFeatureKind.PILIHAN, listable),
-    loadFeaturedCampaigns(prisma, CampaignFeatureKind.UNGGULAN_KATEGORI, listable),
-    loadHighlightedPrayers(prisma, prayerCampaign),
+    loadFeaturedCampaigns(db, CampaignFeatureKind.PILIHAN, listable),
+    loadFeaturedCampaigns(db, CampaignFeatureKind.UNGGULAN_KATEGORI, listable),
+    loadHighlightedPrayers(db, prayerCampaign),
   ]);
   const categories = markedUnggulan.length
-    ? await prisma.category.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }], select: { slug: true, name: true } })
+    ? await db
+        .select({ slug: categoryTable.slug, name: categoryTable.name })
+        .from(categoryTable)
+        .orderBy(asc(categoryTable.order), asc(categoryTable.name))
     : [];
 
   // Progress as the public may see it (counted-payment.ts): sandbox (beta)
   // Payments are taken back out of the stored counter.
   const [publicUrgent, publicNew, publicFeatured, publicPilihan, publicUnggulan] = await Promise.all([
-    withCountedCollectedAmount(prisma, urgentCampaigns),
-    withCountedCollectedAmount(prisma, newCampaigns),
-    withCountedCollectedAmount(prisma, featuredCampaigns),
-    withCountedCollectedAmount(prisma, markedPilihan),
-    withCountedCollectedAmount(prisma, markedUnggulan),
+    withCountedCollectedAmount(db, urgentCampaigns),
+    withCountedCollectedAmount(db, newCampaigns),
+    withCountedCollectedAmount(db, featuredCampaigns),
+    withCountedCollectedAmount(db, markedPilihan),
+    withCountedCollectedAmount(db, markedUnggulan),
   ]);
 
   // Transform data to component-friendly shapes

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { DEFAULT_SITE_SETTINGS } from '@/lib/site-settings';
 
 const mockResolve = vi.fn();
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/site-settings', async (orig) => ({
   ...(await orig<typeof import('@/lib/site-settings')>()),
   resolveSiteSettingsOrDefaults: (...a: unknown[]) => mockResolve(...a),

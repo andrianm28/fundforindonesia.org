@@ -1,3 +1,6 @@
+import { and, eq, inArray } from 'drizzle-orm';
+import { isDrizzle, type DrizzleReader } from '@/db/reader';
+import { donation, payment } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 
@@ -91,6 +94,37 @@ export async function ledgerWhereWithoutUncountedPayments(
   };
 }
 
+/** Drizzle for the public readers; Prisma for the money and Admin readers tickets 05-07 still move. */
+type PaymentReader = Pick<Prisma.TransactionClient, 'payment'> | DrizzleReader;
+
+/** The sandbox Payments that settled on these Campaigns, one row each. */
+async function settledSandboxPayments(
+  db: PaymentReader,
+  campaignIds: string[],
+): Promise<Array<{ amount: number; donation: { campaignId: string } | null }>> {
+  if (!isDrizzle(db)) {
+    return db.payment.findMany({
+      where: {
+        status: { in: ['PAID', 'REFUNDED'] },
+        sandbox: true,
+        donation: { campaignId: { in: campaignIds } },
+      },
+      select: { amount: true, donation: { select: { campaignId: true } } },
+    });
+  }
+  return db
+    .select({ amount: payment.amount, donation: { campaignId: donation.campaignId } })
+    .from(payment)
+    .innerJoin(donation, eq(donation.id, payment.donationId))
+    .where(
+      and(
+        inArray(payment.status, ['PAID', 'REFUNDED']),
+        eq(payment.sandbox, true),
+        inArray(donation.campaignId, campaignIds),
+      ),
+    );
+}
+
 /**
  * The part of each Campaign's stored `collectedAmount` that came from sandbox
  * Payments, keyed by Campaign id.
@@ -103,20 +137,13 @@ export async function ledgerWhereWithoutUncountedPayments(
  * full is still inside it.
  */
 export async function uncountedGrossByCampaign(
-  db: Pick<Prisma.TransactionClient, 'payment'>,
+  db: PaymentReader,
   campaignIds: string[],
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (campaignIds.length === 0) return out;
 
-  const rows = await db.payment.findMany({
-    where: {
-      status: { in: ['PAID', 'REFUNDED'] },
-      sandbox: true,
-      donation: { campaignId: { in: campaignIds } },
-    },
-    select: { amount: true, donation: { select: { campaignId: true } } },
-  });
+  const rows = await settledSandboxPayments(db, campaignIds);
   for (const row of rows) {
     const campaignId = row.donation?.campaignId;
     if (!campaignId) continue;
@@ -131,7 +158,7 @@ export async function uncountedGrossByCampaign(
  * Campaign's progress goes through here.
  */
 export async function withCountedCollectedAmount<T extends { id: string; collectedAmount: number }>(
-  db: Pick<Prisma.TransactionClient, 'payment'>,
+  db: PaymentReader,
   campaigns: T[],
 ): Promise<T[]> {
   const uncounted = await uncountedGrossByCampaign(
@@ -152,7 +179,7 @@ export async function withCountedCollectedAmount<T extends { id: string; collect
  * and makes no query for it.
  */
 export async function testDonationAmountForCampaign(
-  db: Pick<Prisma.TransactionClient, 'payment'>,
+  db: PaymentReader,
   campaignId: string,
 ): Promise<number | null> {
   if (!isBetaSandbox()) return null;

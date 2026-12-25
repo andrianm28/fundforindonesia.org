@@ -1,6 +1,10 @@
+import { and, asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { campaignCards } from '@/db/campaign-cards';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign, campaignFeature, donation, prayer, prayerHighlight, user } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 import { CampaignFeatureKind } from '@/generated/prisma/client';
-import { publicPrayerWhere } from '@/lib/prayer-moderation';
+import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 /**
  * Admin curation of the home page (PKS pemenuhan 15, Pasal 3.7(5)-(6)).
@@ -14,7 +18,7 @@ import { publicPrayerWhere } from '@/lib/prayer-moderation';
  *
  * A mark is a wish, not a grant of visibility: the readers below pass the
  * mark through the same public rules as every other list (`listable` for
- * Campaigns, `publicPrayerWhere` for Prayers), so a marked Campaign that is
+ * Campaigns, `publicPrayerCondition` for Prayers), so a marked Campaign that is
  * not Active, or a marked Prayer a moderator hid, never appears. Each mark
  * records who and when. When a slot has nothing visible marked the home page
  * keeps its automatic behaviour.
@@ -76,49 +80,65 @@ export async function setPrayerHighlights(
   return 'OK';
 }
 
+/** What a Prayer on the home page carries; the page itself drops the Donor of an anonymous one. */
+const PRAYER_ON_HOME = {
+  id: prayer.id,
+  text: prayer.text,
+  amiinCount: prayer.amiinCount,
+  donationId: prayer.donationId,
+  campaignId: prayer.campaignId,
+  userId: prayer.userId,
+  createdAt: prayer.createdAt,
+  user: { id: user.id, name: user.name, avatar: user.avatar },
+  campaign: { id: campaign.id, slug: campaign.slug, title: campaign.title },
+  donation: { isAnonymous: donation.isAnonymous },
+};
+
 /**
  * The marked Campaigns of one slot that the public may see (`listable` is the
  * home page's own visibility rule), in the Admin's order. Empty when none is
  * marked or none of them is visible, which is the caller's cue to fall back.
  */
-export async function loadFeaturedCampaigns(
-  db: Pick<Prisma.TransactionClient, 'campaign' | 'campaignFeature'>,
-  kind: CampaignFeatureKind,
-  listable: Prisma.CampaignWhereInput,
-) {
-  const marks = await db.campaignFeature.findMany({
-    where: { kind },
-    orderBy: [{ position: 'asc' }, { markedAt: 'asc' }],
-    select: { campaignId: true },
-  });
+export async function loadFeaturedCampaigns(db: DrizzleReader, kind: CampaignFeatureKind, listable: SQL) {
+  const marks = await db
+    .select({ campaignId: campaignFeature.campaignId })
+    .from(campaignFeature)
+    .where(eq(campaignFeature.kind, kind))
+    .orderBy(asc(campaignFeature.position), asc(campaignFeature.markedAt));
   if (marks.length === 0) return [];
-  const rows = await db.campaign.findMany({
-    where: { AND: [listable, { id: { in: marks.map((m) => m.campaignId) } }] },
-    include: { creator: { select: { name: true } } },
-  });
+  const marked = inArray(
+    campaign.id,
+    marks.map((m) => m.campaignId),
+  );
+  const rows = await campaignCards(db, and(listable, marked)!);
   const order = new Map(marks.map((m, i) => [m.campaignId, i]));
   return [...rows].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
 /** The marked Prayers the public may see (the public Prayer rule plus the Campaign filter), in the Admin's order. */
-export async function loadHighlightedPrayers(
-  db: Pick<Prisma.TransactionClient, 'prayerHighlight'>,
-  prayerCampaign: Prisma.CampaignWhereInput,
-) {
-  const rows = await db.prayerHighlight.findMany({
-    where: { prayer: { ...publicPrayerWhere(), campaign: prayerCampaign } },
-    orderBy: [{ position: 'asc' }, { markedAt: 'asc' }],
-    select: {
-      prayer: {
-        include: {
-          user: { select: { id: true, name: true, avatar: true } },
-          campaign: { select: { id: true, slug: true, title: true } },
-          donation: { select: { isAnonymous: true } },
-        },
-      },
-    },
-  });
-  return rows.map((r) => r.prayer);
+export async function loadHighlightedPrayers(db: DrizzleReader, prayerCampaign: SQL | undefined) {
+  return db
+    .select(PRAYER_ON_HOME)
+    .from(prayerHighlight)
+    .innerJoin(prayer, eq(prayer.id, prayerHighlight.prayerId))
+    .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+    .innerJoin(donation, eq(donation.id, prayer.donationId))
+    .leftJoin(user, eq(user.id, prayer.userId))
+    .where(and(publicPrayerCondition(), prayerCampaign))
+    .orderBy(asc(prayerHighlight.position), asc(prayerHighlight.markedAt));
+}
+
+/** The home page's Prayer Wall: the newest public Prayers whose Campaign the public lists may name. */
+export async function loadRecentPrayers(db: DrizzleReader, prayerCampaign: SQL | undefined, limit: number) {
+  return db
+    .select(PRAYER_ON_HOME)
+    .from(prayer)
+    .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+    .innerJoin(donation, eq(donation.id, prayer.donationId))
+    .leftJoin(user, eq(user.id, prayer.userId))
+    .where(and(publicPrayerCondition(), prayerCampaign))
+    .orderBy(desc(prayer.createdAt))
+    .limit(limit);
 }
 
 export interface CuratedCampaign {

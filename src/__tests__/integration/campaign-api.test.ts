@@ -58,16 +58,14 @@ import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 // Import route handlers
-import { GET as getCampaigns, POST as postCampaign } from '@/app/api/campaigns/route';
+import { POST as postCampaign } from '@/app/api/campaigns/route';
 import { GET as getCampaignDetail } from '@/app/api/campaigns/[slug]/route';
 import { GET as getCampaignUpdates } from '@/app/api/campaigns/[slug]/updates/route';
 import { GET as getCampaignDonations } from '@/app/api/campaigns/[slug]/donations/route';
 import { GET as getCampaignDisbursements } from '@/app/api/campaigns/[slug]/disbursements/route';
 
 // Typed mocks
-const mockFindMany = vi.mocked(prisma.campaign.findMany);
 const mockFindUnique = vi.mocked(prisma.campaign.findUnique);
-const mockCount = vi.mocked(prisma.campaign.count);
 const mockCreate = vi.mocked(prisma.campaign.create);
 const mockGetServerSession = vi.mocked(getServerSession);
 const mockUpdateFindMany = vi.mocked(prisma.campaignUpdate.findMany);
@@ -139,173 +137,8 @@ describe('Campaign API Integration Tests', () => {
     vi.clearAllMocks();
   });
 
-  describe('GET /api/campaigns - Filtering', () => {
-    it('filters by category and returns only matching campaigns', async () => {
-      const healthCampaigns = [
-        makeCampaign({ id: '1', category: 'kesehatan', title: 'Health Campaign 1' }),
-        makeCampaign({ id: '2', category: 'kesehatan', title: 'Health Campaign 2' }),
-      ];
-
-      mockFindMany.mockResolvedValue(healthCampaigns as never);
-      mockCount.mockResolvedValue(2);
-
-      const request = createGetRequest('/api/campaigns?category=kesehatan');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(200);
-      expect(data.campaigns).toHaveLength(2);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ category: 'kesehatan' }),
-        })
-      );
-    });
-
-    it('filters by search keyword across title and description', async () => {
-      const matchedCampaigns = [
-        makeCampaign({ id: '1', title: 'Bantu anak yatim' }),
-      ];
-
-      mockFindMany.mockResolvedValue(matchedCampaigns as never);
-      mockCount.mockResolvedValue(1);
-
-      const request = createGetRequest('/api/campaigns?search=anak');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(200);
-      expect(data.campaigns).toHaveLength(1);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            OR: [
-              { title: { contains: 'anak', mode: 'insensitive' } },
-              { description: { contains: 'anak', mode: 'insensitive' } },
-            ],
-          }),
-        })
-      );
-    });
-
-    it('filters by urgent=true to show only urgent campaigns', async () => {
-      const urgentCampaigns = [
-        makeCampaign({ id: '1', isUrgent: true, title: 'Urgent Campaign' }),
-      ];
-
-      mockFindMany.mockResolvedValue(urgentCampaigns as never);
-      mockCount.mockResolvedValue(1);
-
-      const request = createGetRequest('/api/campaigns?urgent=true');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(200);
-      expect(data.campaigns).toHaveLength(1);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({ isUrgent: true }),
-        })
-      );
-    });
-
-    it('ignores a ?status= query, so Submitted Campaigns cannot be listed', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(0);
-
-      const request = createGetRequest('/api/campaigns?status=pending');
-      const response = await getCampaigns(request);
-
-      expect(response.status).toBe(200);
-      // Which Campaigns come back is pinned against rows in
-      // src/app/api/campaigns/route.listing.test.ts; here, only that the
-      // query string never reaches the filter.
-      const where = mockFindMany.mock.calls[0][0]?.where;
-      expect(JSON.stringify(where)).not.toContain('pending');
-      expect(where).not.toHaveProperty('status');
-    });
-
-    it('combines multiple filters (category + urgent + search)', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(0);
-
-      const request = createGetRequest('/api/campaigns?category=kesehatan&urgent=true&search=anak');
-      await getCampaigns(request);
-
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            category: 'kesehatan',
-            isUrgent: true,
-            OR: [
-              { title: { contains: 'anak', mode: 'insensitive' } },
-              { description: { contains: 'anak', mode: 'insensitive' } },
-            ],
-          }),
-        })
-      );
-    });
-  });
-
-  describe('GET /api/campaigns - Pagination', () => {
-    it('paginates correctly with page and limit params', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(50);
-
-      const request = createGetRequest('/api/campaigns?page=3&limit=10');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(data.page).toBe(3);
-      expect(data.limit).toBe(10);
-      expect(data.totalPages).toBe(5);
-      expect(data.total).toBe(50);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 20, take: 10 })
-      );
-    });
-
-    it('defaults to page 1 and limit 12', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(24);
-
-      const request = createGetRequest('/api/campaigns');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(data.page).toBe(1);
-      expect(data.limit).toBe(12);
-      expect(data.totalPages).toBe(2);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 0, take: 12 })
-      );
-    });
-
-    it('clamps limit to maximum 50', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(0);
-
-      const request = createGetRequest('/api/campaigns?limit=200');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(data.limit).toBe(50);
-    });
-
-    it('clamps page to minimum 1 when given 0 or negative', async () => {
-      mockFindMany.mockResolvedValue([]);
-      mockCount.mockResolvedValue(0);
-
-      const request = createGetRequest('/api/campaigns?page=-1');
-      const response = await getCampaigns(request);
-      const data = await response.json();
-
-      expect(data.page).toBe(1);
-      expect(mockFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({ skip: 0 })
-      );
-    });
-  });
+  // GET /api/campaigns (filters and pages) is pinned against a real Postgres in
+  // src/app/api/campaigns/route.listing.test.ts.
 
   describe('GET /api/campaigns/[slug] - Campaign Detail', () => {
     it('returns full campaign detail with donation count', async () => {

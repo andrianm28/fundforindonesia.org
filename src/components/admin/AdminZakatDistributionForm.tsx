@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL } from '@/lib/zakat-distributions';
+import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL } from '@/lib/zakat-asnaf';
 import { formatRupiah } from '@/lib/utils/currency';
 
 /**
