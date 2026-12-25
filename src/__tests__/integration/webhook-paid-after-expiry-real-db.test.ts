@@ -407,6 +407,39 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
     expect(await prisma.webhookEvent.count({ where: { providerEventId: `evt-${payment.providerRef}` } })).toBe(1);
   });
 
+  it.each([
+    { to: 'EXPIRED', outcome: 'PAID_AFTER_EXPIRED' },
+    { to: 'FAILED', outcome: 'PAID_AFTER_FAILED' },
+  ] as const)('a paid event that loses the row to a change to $to still books the money', async ({ to, outcome }) => {
+    const { donation, payment } = await pendingDonationPayment(false);
+
+    // Another writer holds the Payment while the webhook has already read it
+    // as PENDING, and commits its change first.
+    let paid!: Promise<Response>;
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.payment.update({ where: { id: payment.id }, data: { status: to } });
+        paid = sendPaid(payment.providerRef, 100_000);
+        await vi.waitFor(
+          async () => {
+            const [row] = await prisma.$queryRaw<{ waiting: bigint }[]>`
+              SELECT count(*) AS waiting FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            expect(Number(row.waiting)).toBeGreaterThan(0);
+          },
+          { timeout: 10_000, interval: 20 },
+        );
+      },
+      { timeout: 20_000 },
+    );
+
+    expect((await paid).status).toBe(200);
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PAID');
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(1);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBeGreaterThan(0);
+    expect((await eventOf(`evt-${payment.providerRef}`)).outcome).toBe(outcome);
+  });
+
   it('two DISTINCT late paid events racing on one EXPIRED Payment settle it once; the loser is labelled, not lost', async () => {
     const { donation, payment } = await pendingDonationPayment(false);
     await prisma.payment.update({ where: { id: payment.id }, data: { status: 'EXPIRED' } });

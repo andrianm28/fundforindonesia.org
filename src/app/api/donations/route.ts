@@ -11,6 +11,8 @@ import {
   donationsEnabled,
   sandboxInProductionReason,
   DONATIONS_DISABLED_MESSAGE,
+  CAMPAIGN_FULL_MESSAGE,
+  MAX_DONATION_AMOUNT,
   MIN_DONATION_AMOUNT,
 } from '@/lib/donations';
 import { donationsSwitchedOff } from '@/lib/operations';
@@ -25,7 +27,11 @@ import { sanitizeTrafficSource } from '@/lib/traffic-source';
 
 const createDonationSchema = z.object({
   campaignId: z.string().min(1, "Campaign ID harus diisi"),
-  amount: z.number().int().min(MIN_DONATION_AMOUNT, `Minimum donasi ${formatRupiah(MIN_DONATION_AMOUNT)}`),
+  amount: z
+    .number()
+    .int()
+    .min(MIN_DONATION_AMOUNT, `Minimum donasi ${formatRupiah(MIN_DONATION_AMOUNT)}`)
+    .max(MAX_DONATION_AMOUNT, `Maksimum donasi ${formatRupiah(MAX_DONATION_AMOUNT)}`),
   paymentMethod: z.enum(VALID_PAYMENT_METHODS, {
     error: "Metode pembayaran tidak valid. Pilih: bank_transfer, qris, ewallet, atau credit_card",
   }),
@@ -277,6 +283,9 @@ export async function POST(request: NextRequest) {
     });
 
     if (!created.ok) {
+      if (created.reason === 'campaign_full') {
+        return NextResponse.json({ error: CAMPAIGN_FULL_MESSAGE }, { status: 409 });
+      }
       const errorMessage =
         created.reason === 'method_unavailable'
           ? 'Metode pembayaran ini belum tersedia. Silakan pilih metode lain.'

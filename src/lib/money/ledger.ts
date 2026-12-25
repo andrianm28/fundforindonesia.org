@@ -1290,7 +1290,7 @@ export interface ProviderBalance {
  * The Provider Balance, split by provider, one row per provider that appears
  * plus one for every movement that names none (prd-compliance 35).
  *
- * One groupBy over GATEWAY_CLEARING by provider and direction, because the
+ * One groupBy over GATEWAY_CLEARING and PROVIDER_FEE by provider and direction, because the
  * question "how much is at each provider" has to be answered from the ledger's
  * own rows rather than from any stored figure, and a second place to keep in
  * step is a second thing that can go stale.
@@ -1304,7 +1304,13 @@ export interface ProviderBalance {
  * asked to say so. See LedgerEntry.provider's own comment and the per-provider
  * section of GET /api/admin/reconcile.
  *
- * Every account other than GATEWAY_CLEARING is excluded, including a
+ * WHY PROVIDER_FEE IS IN IT. Settlement debits GATEWAY_CLEARING with the Gross,
+ * but the provider keeps its fee before crediting us: a Rp100.000 Donation with a
+ * Rp1.000 fee shows as Rp99.000 on its dashboard. The fee's own credit is
+ * therefore money that left the pot, and leaving it out made every balance too
+ * high by all the fees ever paid.
+ *
+ * Every other account is excluded, including a
  * Campaign's ESCROW_HOLD: that money is at the provider but earmarked, and the
  * Provider Balance is the unencumbered pot.
  */
@@ -1319,7 +1325,11 @@ export async function providerBalances(
 ): Promise<ProviderBalance[]> {
   const rows = await tx.ledgerEntry.groupBy({
     by: ['provider', 'direction'],
-    where: { account: 'GATEWAY_CLEARING', sandbox, ...(merchantEntity ? { merchantEntity } : {}) },
+    where: {
+      account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] },
+      sandbox,
+      ...(merchantEntity ? { merchantEntity } : {}),
+    },
     _sum: { amount: true },
   });
 

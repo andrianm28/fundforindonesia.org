@@ -110,7 +110,7 @@ export { UsageReportRequiredError };
  * (refused while Suspended) needs the row, so both guards are skipped on null
  * in practice.
  */
-async function lockPayoutSubject(
+export async function lockPayoutSubject(
   tx: Prisma.TransactionClient,
   payout: Pick<Payout, 'campaignId' | 'volunteerTripId'>,
 ): Promise<{ subject: LedgerSubject; state: SubjectState | null }> {

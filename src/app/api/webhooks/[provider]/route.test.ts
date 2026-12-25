@@ -147,6 +147,9 @@ function makeTx(options: { paymentUpdateManyCount?: number } = {}) {
     payment: {
       updateMany: vi.fn().mockResolvedValue({ count: paymentUpdateManyCount }),
       findMany: vi.fn().mockResolvedValue([]),
+      // Read again only by an event that lost the row: by default to another
+      // delivery that settled it.
+      findUnique: vi.fn().mockResolvedValue({ status: 'PAID' }),
     },
     donation: {
       update: vi.fn().mockResolvedValue({}),

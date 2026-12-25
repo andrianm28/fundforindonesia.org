@@ -8,6 +8,7 @@ import {
   ProviderWithdrawalNotFoundError,
   ProviderWithdrawalProofRequiredError,
 } from './provider-withdrawals';
+import { ledgerGroupBy, type LedgerGroupByArgs } from '../../../tests/support/ledger-group-by';
 
 /**
  * The sweep from the payment provider to the Collection Account, and the
@@ -97,22 +98,7 @@ function makeTx() {
       }),
       // One bucket per (provider, direction), the shape ledger.ts's
       // providerBalances and this module's reconciliation both read.
-      groupBy: vi.fn(async (args: { by: string[]; where?: Record<string, unknown> }) => {
-        const buckets = new Map<string, { row: Record<string, unknown>; sum: number }>();
-        for (const row of ledgerRows) {
-          const w = args.where ?? {};
-          // `sandbox` is NOT NULL DEFAULT false: a row without it is real money.
-          if (!Object.entries(w).every(([k, v]) => ((row as unknown as Record<string, unknown>)[k] ?? (k === 'sandbox' ? false : undefined)) === v)) continue;
-          const key = args.by.map((k) => String((row as unknown as Record<string, unknown>)[k])).join('|');
-          const bucket = buckets.get(key) ?? {
-            row: Object.fromEntries(args.by.map((k) => [k, (row as unknown as Record<string, unknown>)[k]])),
-            sum: 0,
-          };
-          bucket.sum += row.amount;
-          buckets.set(key, bucket);
-        }
-        return Array.from(buckets.values()).map((b) => ({ ...b.row, _sum: { amount: b.sum } }));
-      }),
+      groupBy: vi.fn((args: LedgerGroupByArgs) => ledgerGroupBy(ledgerRows)(args)),
     },
     campaign: {
       findMany: vi.fn(async () => []),

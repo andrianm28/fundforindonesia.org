@@ -285,6 +285,57 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     await expectLedgerBalanced();
   }, 60_000);
 
+  it('the platform covers nothing for a Refund the Campaign can pay, even while another one is waiting', async () => {
+    const campaign = await makeCampaign();
+    const first = await seedPayment(campaign.id, true);
+    const second = await seedPayment(campaign.id, true);
+    const net = GROSS - PROVIDER_FEE - PLATFORM_FEE;
+    // A Payout spent one Payment's share, so what is left pays one Refund, not two.
+    await prisma.$transaction((tx) =>
+      ledger.postTransaction(tx, [
+        { account: 'CAMPAIGN_BALANCE', direction: 'DEBIT', amount: net, campaignId: campaign.id },
+        { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: net },
+      ], { merchantEntity: 'YAYASAN' }),
+    );
+    const requester = await makeUser();
+    const r1 = await request(campaign.id, first.id, requester);
+    const r2 = await request(campaign.id, second.id, requester);
+    const requested = await snapshot(campaign.id);
+    expect(requested.balance).toBe(-net);
+
+    await refunds.approveRefund(prisma, { refundId: r1.id, approvedById: await makeUser(), ...destination });
+    expect((await snapshot(campaign.id)).refundCost).toBe(requested.refundCost);
+
+    await refunds.rejectRefund(prisma, { refundId: r2.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+    // The Campaign paid for its own Refund: nothing is left to withdraw.
+    expect((await snapshot(campaign.id)).balance).toBe(0);
+    await expectLedgerBalanced();
+  }, 60_000);
+
+  it('the platform still covers the Refund the Campaign cannot pay, once it is the one approved', async () => {
+    const campaign = await makeCampaign();
+    const first = await seedPayment(campaign.id, true);
+    const second = await seedPayment(campaign.id, true);
+    const net = GROSS - PROVIDER_FEE - PLATFORM_FEE;
+    await prisma.$transaction((tx) =>
+      ledger.postTransaction(tx, [
+        { account: 'CAMPAIGN_BALANCE', direction: 'DEBIT', amount: net, campaignId: campaign.id },
+        { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: net },
+      ], { merchantEntity: 'YAYASAN' }),
+    );
+    const requester = await makeUser();
+    const r1 = await request(campaign.id, first.id, requester);
+    const r2 = await request(campaign.id, second.id, requester);
+    const requested = await snapshot(campaign.id);
+
+    await refunds.approveRefund(prisma, { refundId: r1.id, approvedById: await makeUser(), ...destination });
+    await refunds.approveRefund(prisma, { refundId: r2.id, approvedById: await makeUser(), ...destination });
+
+    const after = await snapshot(campaign.id);
+    expect(after.balance).toBe(0);
+    expect(requested.refundCost - after.refundCost).toBe(net);
+  }, 60_000);
+
   /**
    * The public Impact page for ONE Campaign, picked out by a location only it
    * has, as one comparable value. Other tests in this file seed raw balances
