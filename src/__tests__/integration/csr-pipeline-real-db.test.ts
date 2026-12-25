@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Database } from '@/db';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
@@ -40,6 +44,9 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
 
   const databaseName = `csr_pipeline_real_${process.pid}`;
   let prisma: PrismaClient;
+  // The document store reads through Drizzle, over the same database.
+  let pool: Pool;
+  let db: Database;
   let documentRoot: string;
   let session: { user: { id: string; assignments: string[] } } | null = null;
   let publicRoute: typeof import('@/app/api/partnership-inquiries/route');
@@ -73,6 +80,8 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
@@ -90,6 +99,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     if (!DATABASE_URL) return;
     vi.unstubAllEnvs();
     await prisma?.$disconnect();
+    await pool?.end();
     await rm(documentRoot, { recursive: true, force: true });
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
@@ -185,17 +195,17 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
 
     // Only an Admin can open it: an unrelated account cannot, and a Verifier cannot.
     const adminId = await makeUser('admin@kemitraan.test', 'Admin Kemitraan', true);
-    const read = await documents.readDocument(prisma, {
+    const read = await documents.readDocument(db, {
       documentId: docs[0].id,
       viewer: { id: adminId, assignments: ['ADMIN'] as never },
     });
     expect(Array.from(read!.bytes)).toEqual(Array.from(PDF));
     const stranger = await makeUser('orang@lain.test', 'Orang Lain', false);
     expect(
-      await documents.readDocument(prisma, { documentId: docs[0].id, viewer: { id: stranger, assignments: [] as never } }),
+      await documents.readDocument(db, { documentId: docs[0].id, viewer: { id: stranger, assignments: [] as never } }),
     ).toBeNull();
     expect(
-      await documents.readDocument(prisma, { documentId: docs[0].id, viewer: { id: stranger, assignments: ['VERIFIER'] as never } }),
+      await documents.readDocument(db, { documentId: docs[0].id, viewer: { id: stranger, assignments: ['VERIFIER'] as never } }),
     ).toBeNull();
   });
 
@@ -357,7 +367,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     expect(await prisma.document.count({ where: { id: doc.id } })).toBe(1);
     const adminId = await makeUser('admin@retensi-publik.test', 'Admin Retensi Publik', true);
     expect(
-      await documents.readDocument(prisma, { documentId: doc.id, viewer: { id: adminId, assignments: ['ADMIN'] as never } }),
+      await documents.readDocument(db, { documentId: doc.id, viewer: { id: adminId, assignments: ['ADMIN'] as never } }),
     ).toBeNull();
 
     // A second run finds nothing left to do.

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/documents', async () => {
   const actual = await vi.importActual<typeof import('@/lib/documents')>('@/lib/documents');
   return { ...actual, readDocument: vi.fn() };

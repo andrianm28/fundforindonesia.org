@@ -8,8 +8,9 @@ import { NextRequest } from 'next/server';
  * here, the same 404 every other Campaign read gives.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: { campaign: { findUnique: vi.fn() } },
+const findCampaign = vi.hoisted(() => vi.fn());
+vi.mock('@/db', () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: findCampaign }) }) }) },
 }));
 vi.mock('@/lib/short-links', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/short-links')>()),
@@ -17,10 +18,8 @@ vi.mock('@/lib/short-links', async (importOriginal) => ({
 }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { ensureShareLinks } from '@/lib/short-links';
 
-const findCampaign = prisma.campaign.findUnique as unknown as Mock;
 const mockEnsure = ensureShareLinks as unknown as Mock;
 
 function call(slug = 'test-slug') {
@@ -32,7 +31,7 @@ function call(slug = 'test-slug') {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('NEXT_PUBLIC_BASE_URL', 'https://fundforindonesia.org');
-  findCampaign.mockResolvedValue({ id: 'campaign-1', lifecycleStatus: 'ACTIVE', deadline: null });
+  findCampaign.mockResolvedValue([{ id: 'campaign-1', lifecycleStatus: 'ACTIVE', deadline: null }]);
   mockEnsure.mockResolvedValue({ whatsapp: 'Wa234567', facebook: 'Fb234567', twitter: 'Tw234567', copy: 'Cp234567' });
 });
 
@@ -53,14 +52,14 @@ describe('POST /api/campaigns/[slug]/short-links', () => {
   });
 
   it('answers 404 for a slug that does not exist', async () => {
-    findCampaign.mockResolvedValue(null);
+    findCampaign.mockResolvedValue([]);
 
     expect((await call('nope')).status).toBe(404);
     expect(mockEnsure).not.toHaveBeenCalled();
   });
 
   it('answers the same 404 for a Campaign that is not public, and makes no link for it', async () => {
-    findCampaign.mockResolvedValue({ id: 'campaign-1', lifecycleStatus: 'SUBMITTED', deadline: null });
+    findCampaign.mockResolvedValue([{ id: 'campaign-1', lifecycleStatus: 'SUBMITTED', deadline: null }]);
 
     expect((await call()).status).toBe(404);
     expect(mockEnsure).not.toHaveBeenCalled();

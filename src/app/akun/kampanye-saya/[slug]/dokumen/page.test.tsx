@@ -2,14 +2,23 @@ import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    partnerOrganisation: { findUnique: vi.fn().mockResolvedValue(null) },
-    verificationChecklistItem: { findMany: vi.fn() },
-    document: { findMany: vi.fn() },
-  },
-}));
+// The rows of each table the page reads; what the queries ask Postgres is
+// proven in src/lib/documents.test.ts, on a real one.
+const rows = vi.hoisted(() => new Map<string, unknown[]>());
+vi.mock('@/db', async () => {
+  const { getTableName } = await import('drizzle-orm');
+  const query = (table: Parameters<typeof getTableName>[0]) => {
+    const result = () => Promise.resolve(rows.get(getTableName(table)) ?? []);
+    const chain = {
+      where: () => chain,
+      orderBy: () => chain,
+      limit: () => chain,
+      then: (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) => result().then(resolve, reject),
+    };
+    return chain;
+  };
+  return { db: { select: () => ({ from: query }) } };
+});
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND');
@@ -21,7 +30,6 @@ vi.mock('next/navigation', () => ({
 }));
 
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
 import CampaignDocumentsPage from './page';
 
 /** Ticket 64: the Fundraiser's own documents screen for one Campaign. */
@@ -36,9 +44,10 @@ const page = () => CampaignDocumentsPage({ params: Promise.resolve({ slug: 'sumu
 
 beforeEach(() => {
   vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1' } } as never);
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(CAMPAIGN as never);
-  vi.mocked(prisma.verificationChecklistItem.findMany).mockResolvedValue(ITEMS as never);
-  vi.mocked(prisma.document.findMany).mockResolvedValue([KTP_DOC] as never);
+  rows.clear();
+  rows.set('Campaign', [CAMPAIGN]);
+  rows.set('VerificationChecklistItem', ITEMS);
+  rows.set('Document', [KTP_DOC]);
 });
 
 afterEach(() => cleanup());
@@ -50,7 +59,7 @@ describe('the Campaign documents page', () => {
   });
 
   it("answers 404 for a Campaign that is not this account's", async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, creatorId: 'someone-else' } as never);
+    rows.set('Campaign', [{ ...CAMPAIGN, creatorId: 'someone-else' }]);
     await expect(page()).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
@@ -65,7 +74,7 @@ describe('the Campaign documents page', () => {
   });
 
   it('offers no upload on a closed Campaign, and still shows what it holds', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'COMPLETED' } as never);
+    rows.set('Campaign', [{ ...CAMPAIGN, lifecycleStatus: 'COMPLETED' }]);
 
     render(await page());
 

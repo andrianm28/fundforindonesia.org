@@ -1,8 +1,10 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
-import { campaignDocuments, documentChecklistItems, DOCUMENT_UPLOADABLE_STATUSES } from '@/lib/documents';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable } from '@/db/schema';
+import { listCampaignDocuments, documentChecklistItems, DOCUMENT_UPLOADABLE_STATUSES } from '@/lib/documents';
 import { DocumentList } from '@/components/documents/DocumentList';
 import { RefreshingDocumentUpload } from '@/components/documents/RefreshingDocumentUpload';
 import { KIND_LABEL } from '@/lib/campaign-kind';
@@ -32,17 +34,25 @@ export default async function CampaignDocumentsPage({ params }: PageProps) {
   }
   const { slug } = await params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true, slug: true, title: true, kind: true, creatorId: true, lifecycleStatus: true },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      slug: campaignTable.slug,
+      title: campaignTable.title,
+      kind: campaignTable.kind,
+      creatorId: campaignTable.creatorId,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug))
+    .limit(1);
   if (!campaign || campaign.creatorId !== session.user.id) {
     notFound();
   }
 
   const [items, documents] = await Promise.all([
-    documentChecklistItems(prisma, campaign.kind, campaign.creatorId),
-    campaignDocuments(prisma, campaign.id),
+    documentChecklistItems(db, campaign.kind, campaign.creatorId),
+    listCampaignDocuments(db, campaign.id),
   ]);
   const uploadable = DOCUMENT_UPLOADABLE_STATUSES.includes(campaign.lifecycleStatus);
   const missingRequired = items.filter(

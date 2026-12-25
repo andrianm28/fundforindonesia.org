@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { addChecklistItem, listChecklistItems } from "@/lib/verification-checklist";
 import { checklistRoute } from "@/lib/verification-checklist-route";
 import { parseKind } from "@/lib/campaign-kind";
@@ -18,12 +18,12 @@ export const GET = checklistRoute(
     if (kindParam !== null && !kind) {
       return NextResponse.json({ error: "Kind tidak dikenal" }, { status: 400 });
     }
-    return NextResponse.json({ items: await listChecklistItems(prisma, { kind }) });
+    return NextResponse.json({ items: await listChecklistItems(db, { kind }) });
   },
   { readsBody: false }
 );
 
 export const POST = checklistRoute(async ({ actorId, body }) => {
-  const item = await addChecklistItem(prisma, { actorId, label: body.label, required: body.required, kind: body.kind, requiresDocument: body.requiresDocument });
+  const item = await addChecklistItem(db, { actorId, label: body.label, required: body.required, kind: body.kind, requiresDocument: body.requiresDocument });
   return NextResponse.json({ item }, { status: 201 });
 });

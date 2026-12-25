@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/documents', async () => {
   const actual = await vi.importActual<typeof import('@/lib/documents')>('@/lib/documents');
   return { ...actual, uploadDocument: vi.fn(), readDocument: vi.fn() };
