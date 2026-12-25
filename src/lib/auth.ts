@@ -2,7 +2,7 @@ import { NextAuthOptions, getServerSession as nextAuthGetServerSession } from "n
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import { isGoogleConfigured } from "@/lib/auth-providers";
-import { prisma } from "@/lib/prisma";
+import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { Assignment } from "@/generated/prisma/client";
 import { buildAuthAdapter } from "@/lib/auth-adapter";
@@ -88,11 +88,12 @@ export const authOptions: NextAuthOptions = {
     // first Google sign-in has no row yet, and so no Assignment.
     async signIn({ user, account }) {
       if (account?.provider !== "google" || !user?.id) return true;
-      const row = await prisma.user.findUnique({
-        where: { id: user.id },
-        select: { assignments: { select: { assignment: true } } },
+      const row = await db.query.user.findFirst({
+        where: (table) => eq(table.id, user.id),
+        columns: {},
+        with: { userAssignments: { columns: { assignment: true } } },
       });
-      return row?.assignments.length ? "/login?error=OperatorCodeOnly" : true;
+      return row?.userAssignments.length ? "/login?error=OperatorCodeOnly" : true;
     },
     async jwt({ token, user, account, profile }) {
       if (user) {
@@ -123,9 +124,10 @@ export const authOptions: NextAuthOptions = {
       // grant or revocation takes effect on the next request. The same read
       // carries the stored password so a reset can end old sessions.
       if (token.id) {
-        const dbUser = await prisma.user.findUnique({
-          where: { id: token.id as string },
-          select: { password: true, assignments: { select: { assignment: true } } },
+        const dbUser = await db.query.user.findFirst({
+          where: (table) => eq(table.id, token.id as string),
+          columns: { password: true },
+          with: { userAssignments: { columns: { assignment: true } } },
         });
 
         if (dbUser) {
@@ -154,7 +156,7 @@ export const authOptions: NextAuthOptions = {
           // session keeps working as an ordinary account and gets no
           // authority; signing in again by code brings it.
           token.assignments =
-            token.amr === "email-otp" ? dbUser.assignments.map((a) => a.assignment) : [];
+            token.amr === "email-otp" ? dbUser.userAssignments.map((a) => a.assignment) : [];
         }
       }
 

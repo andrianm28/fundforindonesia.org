@@ -1,4 +1,5 @@
-import type { Prisma } from '@/generated/prisma/client';
+import type { Database } from '@/db';
+import { userConsent } from '@/db/schema';
 import { LEGAL_DOCS_VERSION } from './site-identity';
 
 /**
@@ -8,11 +9,9 @@ import { LEGAL_DOCS_VERSION } from './site-identity';
  */
 export const CONSENT_DOCUMENTS = ['TERMS', 'PRIVACY'] as const;
 
-/** Data bersarang untuk `user.create`: persetujuan ditulis dalam transaksi yang sama dengan akunnya. */
-export function nestedConsentCreate(at: Date = new Date()): Prisma.UserConsentCreateNestedManyWithoutUserInput {
-  return {
-    create: CONSENT_DOCUMENTS.map((document) => ({ document, version: LEGAL_DOCS_VERSION, acceptedAt: at })),
-  };
+/** Baris persetujuan versi sekarang untuk satu akun, siap disisipkan. */
+export function consentRows(userId: string, at: Date = new Date()) {
+  return CONSENT_DOCUMENTS.map((document) => ({ userId, document, version: LEGAL_DOCS_VERSION, acceptedAt: at }));
 }
 
 /**
@@ -34,10 +33,15 @@ type ConsentClient = {
   };
 };
 
-/** Mencatat persetujuan versi sekarang untuk pengguna yang sudah ada; aman dipanggil ulang. */
+/**
+ * Mencatat persetujuan versi sekarang untuk pengguna yang sudah ada; aman dipanggil ulang.
+ * Versi Prisma, hanya untuk tests/e2e/seed-e2e.ts; dihapus oleh drizzle-migration 08.
+ */
 export async function recordConsent(client: ConsentClient, userId: string, at: Date = new Date()): Promise<void> {
-  await client.userConsent.createMany({
-    data: CONSENT_DOCUMENTS.map((document) => ({ userId, document, version: LEGAL_DOCS_VERSION, acceptedAt: at })),
-    skipDuplicates: true,
-  });
+  await client.userConsent.createMany({ data: consentRows(userId, at), skipDuplicates: true });
+}
+
+/** recordConsent untuk klien Drizzle. */
+export async function recordConsentDrizzle(exec: Pick<Database, 'insert'>, userId: string, at: Date = new Date()): Promise<void> {
+  await exec.insert(userConsent).values(consentRows(userId, at)).onConflictDoNothing();
 }

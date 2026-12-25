@@ -6,7 +6,7 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 // The layout reads the zakat switch for the menu; no row means off.
-vi.mock("@/lib/prisma", () => ({ prisma: { siteSetting: { findUnique: vi.fn().mockResolvedValue(null) } } }));
+vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 const mockPathname = vi.hoisted(() => ({ value: "/admin" }));
 

@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
  * password login, so guessing across many fresh codes is bounded too.
  */
 
-vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() } } }));
+vi.mock("@/db", async () => ({ db: (await import("../../tests/support/db-double")).dbDouble }));
 vi.mock("@/lib/rate-limit", () => ({ consumeRateLimit: vi.fn() }));
 vi.mock("@/lib/login-code", () => ({ verifyLoginCode: vi.fn() }));
 

@@ -1,4 +1,5 @@
 import { and, eq, or, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Database } from "./index";
 import { bankAccount, donation, partnershipInquiry, user } from "./schema";
 import { loadKeys, protectContactWrite, type ContactModel } from "@/lib/contact-write-seal";
@@ -79,6 +80,26 @@ export async function insertWithContact<M extends ContactModel>(
     .values(seal(model, values) as never)
     .returning()) as ContactRow<M>[];
   return rows[0]!;
+}
+
+/**
+ * updateWithContact for a caller that only wants some columns back, so a write
+ * does not pull a password hash or a ciphertext into memory for nothing.
+ */
+export async function updateWithContactReturning<M extends ContactModel, F extends Record<string, PgColumn>>(
+  exec: Executor,
+  model: M,
+  where: SQL | undefined,
+  values: ContactUpdate<M>,
+  returning: F,
+): Promise<{ [K in keyof F]: F[K]["_"]["notNull"] extends true ? F[K]["_"]["data"] : F[K]["_"]["data"] | null }[]> {
+  if (!where) throw new Error(`updateWithContact(${model}) needs a where clause`);
+  const table = TABLES[model];
+  return (await exec
+    .update(table)
+    .set(seal(model, values) as never)
+    .where(where)
+    .returning(returning)) as never;
 }
 
 /** Update the rows `where` selects, sealing any contact detail, and return them. */

@@ -7,14 +7,14 @@ import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
  * Passwords are gone for everyone (owner, 9 Nov 2026).
  */
 
-vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() } } }));
+vi.mock("@/db", async () => ({ db: (await import("../../tests/support/db-double")).dbDouble }));
 vi.mock("@/lib/rate-limit", () => ({ consumeRateLimit: vi.fn() }));
 
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { statements } from "../../tests/support/db-double";
 import { consumeRateLimit } from "@/lib/rate-limit";
 
-const findUnique = prisma.user.findUnique as unknown as Mock;
+const findUnique = statements.findFirst as unknown as Mock;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -29,14 +29,14 @@ describe("Google sign-in for operators", () => {
     } as never);
 
   it("refuses an existing account that holds an Assignment", async () => {
-    findUnique.mockResolvedValue({ assignments: [{ assignment: "ADMIN" }] });
+    findUnique.mockResolvedValue({ userAssignments: [{ assignment: "ADMIN" }] });
     expect(await signIn("google")).toBe("/login?error=OperatorCodeOnly");
   });
 
   it("lets an account with no Assignment, or a new one, through", async () => {
-    findUnique.mockResolvedValue({ assignments: [] });
+    findUnique.mockResolvedValue({ userAssignments: [] });
     expect(await signIn("google")).toBe(true);
-    findUnique.mockResolvedValue(null);
+    findUnique.mockResolvedValue(undefined);
     expect(await signIn("google")).toBe(true);
   });
 
@@ -57,7 +57,7 @@ describe("operator authority on a live session", () => {
     } as never);
 
   beforeEach(() => {
-    findUnique.mockResolvedValue({ password: null, assignments: [{ assignment: "ADMIN" }] });
+    findUnique.mockResolvedValue({ password: null, userAssignments: [{ assignment: "ADMIN" }] });
   });
 
   it("records how the session was signed in", async () => {
