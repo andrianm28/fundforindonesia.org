@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { prisma } from '@/lib/prisma';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { db } from '@/db';
+import { updateWithContactReturning } from '@/db/contact-writes';
+import { emailVerificationToken, user as userTable } from '@/db/schema';
 import { sendReportingFailure } from '@/lib/mail';
 import { emailVerificationEmail } from '@/lib/mail/email-verification';
-import { readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact-fields';
+import { readUserEmail } from '@/lib/contact-fields';
 import { claimGuestDonations } from '@/lib/guest-donation-claim';
 import { publicUrl } from '@/lib/public-url';
 
@@ -57,18 +60,27 @@ export async function requestEmailVerification(
   userId: string,
   now: Date = new Date(),
 ): Promise<RequestEmailVerificationResult> {
-  const account = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true, name: true, emailHmac: true, emailVerifiedAt: true, ...SELECT_USER_EMAIL },
-  });
+  const [account] = await db
+    .select({
+      id: userTable.id,
+      name: userTable.name,
+      emailHmac: userTable.emailHmac,
+      emailVerifiedAt: userTable.emailVerifiedAt,
+      emailCiphertext: userTable.emailCiphertext,
+      emailKeyId: userTable.emailKeyId,
+    })
+    .from(userTable)
+    .where(eq(userTable.id, userId))
+    .limit(1);
   if (!account) return { status: 'not-found' };
   if (account.emailVerifiedAt) return { status: 'already-verified' };
 
-  const latest = await prisma.emailVerificationToken.findFirst({
-    where: { userId },
-    orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
-  });
+  const [latest] = await db
+    .select({ createdAt: emailVerificationToken.createdAt })
+    .from(emailVerificationToken)
+    .where(eq(emailVerificationToken.userId, userId))
+    .orderBy(desc(emailVerificationToken.createdAt))
+    .limit(1);
   if (latest && now.getTime() - latest.createdAt.getTime() < EMAIL_VERIFICATION_COOLDOWN_MS) {
     return { status: 'too-soon' };
   }
@@ -77,15 +89,16 @@ export async function requestEmailVerification(
   if (!to) return { status: 'send-failed' };
 
   const token = randomBytes(TOKEN_BYTES).toString('base64url');
-  const row = await prisma.emailVerificationToken.create({
-    data: {
+  const [row] = await db
+    .insert(emailVerificationToken)
+    .values({
       userId,
       tokenHash: hashToken(token),
       emailHmac: account.emailHmac,
+      createdAt: new Date(),
       expiresAt: new Date(now.getTime() + EMAIL_VERIFICATION_TTL_MS),
-    },
-    select: { id: true },
-  });
+    })
+    .returning({ id: emailVerificationToken.id });
 
   const delivered = await sendReportingFailure(
     emailVerificationEmail({
@@ -98,7 +111,11 @@ export async function requestEmailVerification(
   if (!delivered) {
     // A message that never left must not burn the cooldown, nor leave a live
     // token nobody holds.
-    await prisma.emailVerificationToken.delete({ where: { id: row.id } });
+    const removed = await db
+      .delete(emailVerificationToken)
+      .where(eq(emailVerificationToken.id, row.id))
+      .returning({ id: emailVerificationToken.id });
+    if (removed.length === 0) throw new Error('verification token to remove was not found');
     return { status: 'send-failed' };
   }
   return { status: 'sent' };
@@ -117,7 +134,17 @@ export async function confirmEmailVerification(
 ): Promise<ConfirmEmailVerificationResult> {
   if (!TOKEN_PATTERN.test(token)) return { ok: false };
 
-  const row = await prisma.emailVerificationToken.findUnique({ where: { tokenHash: hashToken(token) } });
+  const [row] = await db
+    .select({
+      id: emailVerificationToken.id,
+      userId: emailVerificationToken.userId,
+      emailHmac: emailVerificationToken.emailHmac,
+      usedAt: emailVerificationToken.usedAt,
+      expiresAt: emailVerificationToken.expiresAt,
+    })
+    .from(emailVerificationToken)
+    .where(eq(emailVerificationToken.tokenHash, hashToken(token)))
+    .limit(1);
   if (!row || row.usedAt || row.expiresAt.getTime() <= now.getTime()) return { ok: false };
 
   // One transaction: the token is spent and the address marked verified
@@ -127,18 +154,28 @@ export async function confirmEmailVerification(
   // refusal throws to roll the other write back, and every refusal is the same
   // `{ ok: false }`.
   try {
-    await prisma.$transaction(async (tx) => {
-      const spent = await tx.emailVerificationToken.updateMany({
-        where: { id: row.id, usedAt: null, expiresAt: { gt: now } },
-        data: { usedAt: now },
-      });
-      if (spent.count !== 1) throw new ConfirmRefused();
+    await db.transaction(async (tx) => {
+      const spent = await tx
+        .update(emailVerificationToken)
+        .set({ usedAt: now })
+        .where(
+          and(
+            eq(emailVerificationToken.id, row.id),
+            isNull(emailVerificationToken.usedAt),
+            gt(emailVerificationToken.expiresAt, now),
+          ),
+        )
+        .returning({ id: emailVerificationToken.id });
+      if (spent.length !== 1) throw new ConfirmRefused();
 
-      const verified = await tx.user.updateMany({
-        where: { id: row.userId, emailHmac: row.emailHmac },
-        data: { emailVerifiedAt: now },
-      });
-      if (verified.count !== 1) throw new ConfirmRefused();
+      const verified = await updateWithContactReturning(
+        tx,
+        'user',
+        and(eq(userTable.id, row.userId), eq(userTable.emailHmac, row.emailHmac)),
+        { emailVerifiedAt: now },
+        { id: userTable.id },
+      );
+      if (verified.length !== 1) throw new ConfirmRefused();
     });
   } catch (error) {
     if (error instanceof ConfirmRefused) return { ok: false };

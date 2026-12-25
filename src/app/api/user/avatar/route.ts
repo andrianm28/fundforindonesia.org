@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { updateWithContactReturning } from '@/db/contact-writes';
+import { user as userTable } from '@/db/schema';
 import { guardRoute } from '@/lib/rate-limit-guard';
 import { matchesDeclaredImageType } from '@/lib/uploads';
 
@@ -90,10 +93,14 @@ export async function POST(request: NextRequest) {
 
     // Update user avatar in DB
     const avatarPath = `/uploads/${filename}`;
-    await prisma.user.update({
-      where: { id: session.user.id },
-      data: { avatar: avatarPath },
-    });
+    const updated = await updateWithContactReturning(
+      db,
+      'user',
+      eq(userTable.id, session.user.id),
+      { avatar: avatarPath },
+      { id: userTable.id },
+    );
+    if (updated.length === 0) throw new Error('no user to update');
 
     return NextResponse.json({ avatar: avatarPath }, { status: 200 });
   } catch (error) {

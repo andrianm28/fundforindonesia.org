@@ -13,6 +13,10 @@ import { describe, it, expect } from 'vitest';
  * `user.update` / `user.updateMany` / `user.upsert` calls and fails when the
  * call's argument writes `email` or `emailHmac` without `emailVerifiedAt`.
  * `user.create` is out of scope (a new User is born unverified).
+ *
+ * The Drizzle equivalent (drizzle-migration 05) is `updateWithContact(exec,
+ * 'user', where, values)`, and its `Returning` form: a bare `.update(user)`
+ * is already refused by src/db/contact-writes.test.ts.
  */
 
 /** Files allowed to write the address without resetting verification, with the reason. */
@@ -50,6 +54,24 @@ function dataOf(arg: string): string {
     .join('\n');
 }
 
+const DRIZZLE_USER_UPDATE = /\bupdateWithContact(?:Returning)?\s*\(/g;
+
+/** Every repository update of the user table in a source, as the text of its arguments. */
+function userRepositoryUpdates(source: string): string[] {
+  return [...source.matchAll(DRIZZLE_USER_UPDATE)]
+    .map((match) => balanced(source, match.index! + match[0].length - 1, '(', ')'))
+    .filter((arg) => /^\(\s*[\w.]+\s*,\s*['"]user['"]/.test(arg));
+}
+
+/** A `email:`/`emailHmac:` entry, or the shorthand `{ email }`; `userTable.emailHmac` in a where is a read. */
+function offendingRepositoryUpdates(source: string): string[] {
+  return userRepositoryUpdates(source).filter(
+    (arg) =>
+      (/\b(?:email|emailHmac)\s*:(?!\s*\w+\.(?:email|emailHmac)\b)/.test(arg) || /\{[^{}()]*(?<![.\w])email\s*[,}]/.test(arg)) &&
+      !/\bemailVerifiedAt\b/.test(arg),
+  );
+}
+
 describe('ADR 0020: a write that changes a User email resets emailVerifiedAt', () => {
   it('no user.update in src/ writes email or emailHmac without emailVerifiedAt', () => {
     const offenders = sourceFiles('src')
@@ -58,7 +80,30 @@ describe('ADR 0020: a write that changes a User email resets emailVerifiedAt', (
     expect(offenders).toEqual([]);
   });
 
+  it('no repository update of a User in src/ writes email without emailVerifiedAt', () => {
+    const sources = sourceFiles('src').map((file) => ({ file, source: readFileSync(file, 'utf8') }));
+    // It looks at something: sign-in, confirmation, profile and avatar write a User this way.
+    expect(sources.flatMap(({ source }) => userRepositoryUpdates(source)).length).toBeGreaterThanOrEqual(4);
+    expect(sources.filter(({ source }) => offendingRepositoryUpdates(source).length > 0).map(({ file }) => file)).toEqual([]);
+  });
+
   describe('the scanner itself', () => {
+    it.each([
+      `await updateWithContact(db, 'user', eq(userTable.id, id), { email: next })`,
+      `await updateWithContactReturning(tx, "user", eq(userTable.id, id), { email }, { id: userTable.id })`,
+      `updateWithContact(exec, 'user', where, {\n  name,\n  emailHmac: h,\n})`,
+    ])('flags the repository write %s', (source) => {
+      expect(offendingRepositoryUpdates(source)).toHaveLength(1);
+    });
+
+    it('accepts a repository write that resets emailVerifiedAt, or only filters on the address', () => {
+      expect(offendingRepositoryUpdates(`updateWithContact(db, 'user', w, { email: next, emailVerifiedAt: null })`)).toEqual([]);
+      expect(
+        offendingRepositoryUpdates(`updateWithContact(db, 'user', eq(userTable.emailHmac, h), { name }, { emailHmac: userTable.emailHmac })`),
+      ).toEqual([]);
+      expect(offendingRepositoryUpdates(`updateWithContact(db, 'donation', w, { email })`)).toEqual([]);
+    });
+
     it('flags a write of email that leaves emailVerifiedAt alone', () => {
       expect(offendingCalls(`await prisma.user.update({ where: { id }, data: { email: next } })`)).toHaveLength(1);
       expect(offendingCalls(`await tx.user.updateMany({ where: { id }, data: { emailHmac: h } })`)).toHaveLength(1);

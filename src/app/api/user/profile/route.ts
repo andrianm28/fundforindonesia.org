@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerSession } from "@/lib/auth";
-import {
-  readUserEmail,
-  readUserPhone,
-  sealUserPhone,
-  SELECT_USER_EMAIL,
-  SELECT_USER_PHONE,
-} from "@/lib/contact-fields";
-import { prisma } from "@/lib/prisma";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { updateWithContactReturning, type ContactUpdate } from "@/db/contact-writes";
+import { user as userTable } from "@/db/schema";
+import { readUserEmail, readUserPhone } from "@/lib/contact-fields";
 import { guardRoute } from "@/lib/rate-limit-guard";
 import { normaliseWhatsapp } from "@/lib/whatsapp";
 
@@ -32,13 +29,15 @@ const PROFILE_PATCH_LIMIT = 30;
 const PROFILE_PATCH_WINDOW_SECONDS = 60 * 60;
 
 const PROFILE_SELECT = {
-  id: true,
-  name: true,
-  avatar: true,
-  profileType: true,
-  ...SELECT_USER_EMAIL,
-  ...SELECT_USER_PHONE,
-} as const;
+  id: userTable.id,
+  name: userTable.name,
+  avatar: userTable.avatar,
+  profileType: userTable.profileType,
+  emailCiphertext: userTable.emailCiphertext,
+  emailKeyId: userTable.emailKeyId,
+  phoneCiphertext: userTable.phoneCiphertext,
+  phoneKeyId: userTable.phoneKeyId,
+};
 
 type ProfileRow = {
   id: string;
@@ -73,10 +72,10 @@ export async function GET() {
     if (!session?.user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const user = await prisma.user.findUnique({ where: { id: session.user.id }, select: PROFILE_SELECT });
+    const [user] = await db.select(PROFILE_SELECT).from(userTable).where(eq(userTable.id, session.user.id)).limit(1);
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     return NextResponse.json(
-      { user: present(user as ProfileRow) },
+      { user: present(user) },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
@@ -125,7 +124,7 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const data: Record<string, unknown> = {};
+    const data: ContactUpdate<"user"> = {};
     if (result.data.name !== undefined) data.name = result.data.name;
     if (result.data.profileType !== undefined) data.profileType = result.data.profileType;
     if (result.data.whatsapp !== undefined) {
@@ -136,16 +135,13 @@ export async function PATCH(request: NextRequest) {
           { status: 400 }
         );
       }
-      Object.assign(data, sealUserPhone(phone.value));
+      data.phone = phone.value;
     }
 
-    const user = await prisma.user.update({
-      where: { id: session.user.id },
-      data,
-      select: PROFILE_SELECT,
-    });
+    const [user] = await updateWithContactReturning(db, "user", eq(userTable.id, session.user.id), data, PROFILE_SELECT);
+    if (!user) throw new Error("no user to update");
 
-    return NextResponse.json({ user: present(user as ProfileRow) });
+    return NextResponse.json({ user: present(user) });
   } catch (error) {
     console.error("Error updating profile:", error);
     return NextResponse.json(

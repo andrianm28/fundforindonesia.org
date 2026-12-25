@@ -11,19 +11,12 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: {
-      update: vi.fn(),
-    },
-  },
-}));
+vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { rendered, statements } from "../../../tests/support/db-double";
 
 const mockedGetServerSession = vi.mocked(getServerSession);
-const mockedPrisma = vi.mocked(prisma, true);
 
 // Helper: create a session for an authenticated user
 function mockAuthSession(overrides?: Record<string, unknown>) {
@@ -66,12 +59,12 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         // Simulate prisma.user.update returning the updated user with the new
         // name. The address is sealed, as a row holds it (ADR 0012); the route
         // decrypts it to answer.
-        mockedPrisma.user.update.mockResolvedValue({
+        statements.update.mockResolvedValue([{
           id: "user-123",
           name: name,
           avatar: null,
           ...sealUserEmail("test@example.com"),
-        } as any);
+        }]);
 
         const request = new NextRequest(
           new URL("http://localhost:3000/api/user/profile"),
@@ -96,12 +89,14 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         // prisma.user.update must have been called with the correct name, and
         // asked for the two columns the address is read from rather than for a
         // plaintext email column that no longer exists (ADR 0012).
-        expect(mockedPrisma.user.update).toHaveBeenCalledTimes(1);
-        expect(mockedPrisma.user.update).toHaveBeenCalledWith({
-          where: { id: "user-123" },
-          data: { name },
-          select: expect.objectContaining({ id: true, name: true, avatar: true, ...SELECT_USER_EMAIL }),
-        });
+        expect(statements.update).toHaveBeenCalledTimes(1);
+        const [written] = statements.update.mock.calls[0]!;
+        expect(written.table).toBe("User");
+        expect(rendered(written.where).params).toEqual(["user-123"]);
+        expect(written.values).toEqual({ name });
+        expect(Object.keys(written.fields!)).toEqual(
+          expect.arrayContaining(["id", "name", "avatar", ...Object.keys(SELECT_USER_EMAIL)]),
+        );
       }),
       { numRuns: 100 }
     );
@@ -134,7 +129,7 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         expect(response.status).toBe(400);
 
         // Must never persist to database
-        expect(mockedPrisma.user.update).not.toHaveBeenCalled();
+        expect(statements.update).not.toHaveBeenCalled();
       }),
       { numRuns: 50 }
     );
@@ -167,7 +162,7 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         expect(response.status).toBe(400);
 
         // Must never persist to database
-        expect(mockedPrisma.user.update).not.toHaveBeenCalled();
+        expect(statements.update).not.toHaveBeenCalled();
       }),
       { numRuns: 50 }
     );
@@ -198,7 +193,7 @@ describe("Feature: platform-polish, Property 2: Profile Name Persistence", () =>
         expect(response.status).toBe(401);
 
         // Must never persist to database
-        expect(mockedPrisma.user.update).not.toHaveBeenCalled();
+        expect(statements.update).not.toHaveBeenCalled();
       }),
       { numRuns: 30 }
     );

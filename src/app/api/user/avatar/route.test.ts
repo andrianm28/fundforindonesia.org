@@ -17,13 +17,15 @@ vi.mock('fs/promises', async (importOriginal) => {
 let mockSession: { user: { id: string } } | null = { user: { id: 'u1' } };
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => mockSession) }));
 
-const mockUserUpdate = vi.fn().mockResolvedValue({});
-vi.mock('@/lib/prisma', () => ({ prisma: { user: { update: (...a: unknown[]) => mockUserUpdate(...a) } } }));
+const mockUserUpdate = vi.fn().mockResolvedValue([{ id: 'u1' }]);
+vi.mock('@/db', () => ({ db: {} }));
+vi.mock('@/db/contact-writes', () => ({ updateWithContactReturning: (...a: unknown[]) => mockUserUpdate(...a) }));
 
 const mockGuard = vi.fn();
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: (...a: unknown[]) => mockGuard(...a) }));
 
 import { POST } from './route';
+import { rendered } from '../../../../../tests/support/db-double';
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
 
@@ -44,7 +46,10 @@ describe('POST /api/user/avatar', () => {
     const res = await POST(req(new Uint8Array(PNG), 'image/png'));
     expect(res.status).toBe(200);
     expect(mockWriteFile).toHaveBeenCalledTimes(1);
-    expect(mockUserUpdate).toHaveBeenCalled();
+    const [, model, where, values] = mockUserUpdate.mock.calls[0]!;
+    expect(model).toBe('user');
+    expect(rendered(where).params).toEqual(['u1']);
+    expect(values).toEqual({ avatar: (await res.json()).avatar });
   });
 
   it('rejects SVG content declared as image/png with 415', async () => {

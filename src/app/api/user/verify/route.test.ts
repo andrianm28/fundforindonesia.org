@@ -4,20 +4,14 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    user: {
-      update: vi.fn(),
-    },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { POST } from './route';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 
 const mockGetServerSession = vi.mocked(getServerSession);
-const mockUserUpdate = vi.mocked(prisma.user.update);
+const mockUserUpdate = statements.update;
 
 describe('POST /api/user/verify', () => {
   beforeEach(() => {

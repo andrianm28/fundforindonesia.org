@@ -75,8 +75,10 @@ async function categoryExists(slug: string): Promise<boolean> {
   if (slug === "all") return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { prisma } = await import("@/lib/prisma");
-    const lookup = prisma.category.findUnique({ where: { slug }, select: { id: true } }).then((row) => !!row);
+    const { db } = await import("@/db");
+    const lookup = db.query.category
+      .findFirst({ where: (table, { eq }) => eq(table.slug, slug), columns: { id: true } })
+      .then((row) => !!row);
     const timeout = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), LOOKUP_TIMEOUT_MS);
     });
@@ -108,11 +110,11 @@ function isZakatPath(pathname: string): boolean {
 async function zakatIsOn(): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { prisma } = await import("@/lib/prisma");
+    const { db } = await import("@/db");
     const timeout = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), LOOKUP_TIMEOUT_MS);
     });
-    return await Promise.race([zakatSwitchedOn(prisma), timeout]);
+    return await Promise.race([zakatSwitchedOn(db), timeout]);
   } catch {
     return false;
   } finally {
@@ -169,11 +171,11 @@ const MAINTENANCE_TIMED_OUT = Symbol("maintenance-timed-out");
 async function maintenanceMessage(): Promise<string | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { prisma } = await import("@/lib/prisma");
+    const { db } = await import("@/db");
     const timeout = new Promise<typeof MAINTENANCE_TIMED_OUT>((resolve) => {
       timer = setTimeout(() => resolve(MAINTENANCE_TIMED_OUT), LOOKUP_TIMEOUT_MS);
     });
-    const operations = await Promise.race([resolveOperations(prisma), timeout]);
+    const operations = await Promise.race([resolveOperations(db), timeout]);
     if (operations === MAINTENANCE_TIMED_OUT) {
       warnMaintenanceUnreadable("timeout");
       return null;

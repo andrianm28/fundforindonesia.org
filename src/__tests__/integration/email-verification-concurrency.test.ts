@@ -1,16 +1,16 @@
 // @vitest-environment node
 import { createHash, randomBytes } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
-import { sealUserEmail } from '@/lib/contact-fields';
+import type { Database } from '@/db';
+import { insertWithContact } from '@/db/contact-writes';
+import { emailVerificationToken, user as userTable } from '@/db/schema';
+import { blockedStatements } from '../../../tests/support/lock-wait';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
  * prd-compliance 23: confirming an email is a transaction, against a REAL
- * Postgres, because the guarantees are row-level (`updateMany ... usedAt: null`
+ * Postgres, because the guarantees are row-level (`UPDATE ... "usedAt" IS NULL`
  * and the rollback of the token spend) that a JS mock would only mirror:
  *   - one link opened twice at once confirms exactly once;
  *   - `emailVerifiedAt` is not written, and the token not spent, when any step
@@ -20,69 +20,38 @@ import { sealUserEmail } from '@/lib/contact-fields';
  * TEST_DATABASE_URL is unset.
  */
 
-const DATABASE_URL = process.env.TEST_DATABASE_URL;
-const MIGRATIONS_DIR = 'prisma/migrations';
 const NOW = new Date('2026-10-02T10:00:00Z');
 
-// `@/lib/prisma` is the app's singleton; point it at the throwaway database.
-const holder = vi.hoisted(() => ({ client: undefined as unknown }));
-vi.mock('@/lib/prisma', () => ({
-  get prisma() {
-    return holder.client;
+const holder = vi.hoisted(() => ({ db: undefined as unknown }));
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db;
   },
 }));
 vi.mock('@/lib/mail', () => ({ sendReportingFailure: vi.fn() }));
 
-function databaseUrlFor(database: string): string {
-  const [base] = DATABASE_URL!.split('?');
-  return `${base.substring(0, base.lastIndexOf('/') + 1)}${database}`;
-}
-
-describe.skipIf(!DATABASE_URL)('Email confirmation -- against real Postgres (prd-compliance 23)', () => {
-  if (!DATABASE_URL) {
+describe.skipIf(!TEST_DATABASE_URL)('Email confirmation -- against real Postgres (prd-compliance 23)', () => {
+  if (!TEST_DATABASE_URL) {
     console.warn(
       '[email verification concurrency] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing. ' +
         "CI's `test` job sets it; ci/local.sh's `local_database` helper does too.",
     );
   }
 
-  const databaseName = `email_verification_${process.pid}`;
-  let prisma: PrismaClient;
+  let real: RealDrizzleDb;
+  let db: Database;
   let confirmEmailVerification: typeof import('@/lib/email-verification').confirmEmailVerification;
 
   beforeAll(async () => {
-    if (!DATABASE_URL) return;
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    await admin.end();
-
-    const url = databaseUrlFor(databaseName);
-    const migrator = new Client({ connectionString: url });
-    await migrator.connect();
-    try {
-      const dirs = readdirSync(MIGRATIONS_DIR)
-        .filter((d) => !d.startsWith('migration_lock'))
-        .sort();
-      for (const dir of dirs) await migrator.query(readFileSync(join(MIGRATIONS_DIR, dir, 'migration.sql'), 'utf8'));
-    } finally {
-      await migrator.end();
-    }
-
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    holder.client = prisma;
+    useFieldKeys();
+    real = await createRealDrizzleDb('email_verification');
+    db = real.db;
+    holder.db = db;
     ({ confirmEmailVerification } = await import('@/lib/email-verification'));
   }, 120_000);
 
   afterAll(async () => {
-    if (!DATABASE_URL) return;
-    await prisma?.$disconnect();
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
-    await admin.end();
+    await real?.drop();
   }, 60_000);
 
   let counter = 0;
@@ -93,25 +62,24 @@ describe.skipIf(!DATABASE_URL)('Email confirmation -- against real Postgres (prd
     const id = `u-${process.pid}-${n}`;
     // Sealed with the real keys: the claim that follows a confirmation reads
     // the address back, so a placeholder ciphertext would not decrypt.
-    const sealed = sealUserEmail(`${id}@test.com`);
-    const emailHmac = sealed.emailHmac;
-    await prisma.user.create({ data: { id, name: 'Test', ...sealed } });
+    const account = await insertWithContact(db, 'user', { id, name: 'Test', email: `${id}@test.com` });
     const token = randomBytes(32).toString('base64url');
-    const row = await prisma.emailVerificationToken.create({
-      data: {
+    const [row] = await db
+      .insert(emailVerificationToken)
+      .values({
         userId: id,
         tokenHash: createHash('sha256').update(token).digest('hex'),
-        emailHmac: tokenEmailHmac ?? emailHmac,
+        emailHmac: tokenEmailHmac ?? account.emailHmac,
         expiresAt: new Date(NOW.getTime() + 60_000),
-      },
-    });
-    return { id, token, tokenId: row.id };
+      })
+      .returning({ id: emailVerificationToken.id });
+    return { id, token, tokenId: row!.id };
   }
 
   const verifiedAt = async (id: string) =>
-    (await prisma.user.findUniqueOrThrow({ where: { id }, select: { emailVerifiedAt: true } })).emailVerifiedAt;
+    (await db.select({ at: userTable.emailVerifiedAt }).from(userTable).where(eq(userTable.id, id)))[0]!.at;
   const usedAt = async (tokenId: string) =>
-    (await prisma.emailVerificationToken.findUniqueOrThrow({ where: { id: tokenId }, select: { usedAt: true } })).usedAt;
+    (await db.select({ at: emailVerificationToken.usedAt }).from(emailVerificationToken).where(eq(emailVerificationToken.id, tokenId)))[0]!.at;
 
   it('confirms exactly once when one link is opened several times at once', async () => {
     const { id, token, tokenId } = await makeUserWithToken();
@@ -135,25 +103,37 @@ describe.skipIf(!DATABASE_URL)('Email confirmation -- against real Postgres (prd
 
   it('rolls the token spend back when the verification write itself fails', async () => {
     const { id, token, tokenId } = await makeUserWithToken();
-    const real = prisma;
-    holder.client = real.$extends({
-      query: {
-        user: {
-          updateMany() {
-            return Promise.reject(new Error('simulated failure after the token was spent'));
-          },
-        },
-      },
-    });
+    await db.execute(sql`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated failure after the token was spent'; END $$`);
+    await db.execute(sql`CREATE TRIGGER refuse_user BEFORE UPDATE ON "User" FOR EACH ROW EXECUTE FUNCTION refuse()`);
     try {
-      await expect(confirmEmailVerification(token, NOW)).rejects.toThrow('simulated failure');
+      const failure = await confirmEmailVerification(token, NOW).catch((error: unknown) => error);
+      expect((failure as { cause?: Error }).cause?.message).toContain('simulated failure');
     } finally {
-      holder.client = real;
+      await db.execute(sql`DROP TRIGGER refuse_user ON "User"`);
+      await db.execute(sql`DROP FUNCTION refuse`);
     }
 
     expect(await verifiedAt(id)).toBeNull();
     expect(await usedAt(tokenId)).toBeNull();
     // Nothing was burned: the same link still works afterwards.
     expect(await confirmEmailVerification(token, NOW)).toMatchObject({ ok: true });
+  });
+
+  it('waits for a spend in flight and loses to it, rather than confirming twice', async () => {
+    const { id, token, tokenId } = await makeUserWithToken();
+    const held = await real.pool.connect();
+    try {
+      await held.query('BEGIN');
+      await held.query(`UPDATE "EmailVerificationToken" SET "usedAt" = now() WHERE id = $1`, [tokenId]);
+      const command = confirmEmailVerification(token, NOW);
+
+      const [waiting] = await blockedStatements(real.pool, 1, command);
+      expect(waiting).toMatch(/update "EmailVerificationToken"/i);
+      await held.query('COMMIT');
+      expect(await command).toEqual({ ok: false });
+      expect(await verifiedAt(id)).toBeNull();
+    } finally {
+      held.release(true);
+    }
   });
 });

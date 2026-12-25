@@ -3,13 +3,7 @@ import { NextResponse } from 'next/server';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    user: { findUnique: vi.fn() },
-    donation: { findMany: vi.fn() },
-    campaign: { findMany: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 vi.mock('@/lib/contact-fields', async () => {
   const actual = await vi.importActual<typeof import('@/lib/contact-fields')>('@/lib/contact-fields');
   return {
@@ -22,13 +16,14 @@ vi.mock('@/lib/contact-fields', async () => {
 import { GET } from './route';
 import { getServerSession } from '@/lib/auth';
 import { guardRoute } from '@/lib/rate-limit-guard';
-import { prisma } from '@/lib/prisma';
+import { campaign, donation, user } from '@/db/schema';
+import { rendered, statements } from '../../../../../tests/support/db-double';
 
 const session = vi.mocked(getServerSession);
 const guard = vi.mocked(guardRoute);
-const userFind = vi.mocked(prisma.user.findUnique);
-const donationFind = vi.mocked(prisma.donation.findMany);
-const campaignFind = vi.mocked(prisma.campaign.findMany);
+const userFind = vi.fn();
+const donationFind = vi.fn();
+const campaignFind = vi.fn();
 
 const USER_ROW = {
   id: 'u1',
@@ -37,9 +32,9 @@ const USER_ROW = {
   emailVerifiedAt: null,
   donationBalance: 0,
   profileType: 'ORGANISATION',
-  consents: [{ document: 'TERMS', version: '2026-10-16', acceptedAt: new Date('2026-03-01T00:00:00Z') }],
+  userConsents: [{ document: 'TERMS', version: '2026-10-16', acceptedAt: new Date('2026-03-01T00:00:00Z') }],
   createdAt: new Date('2026-01-01T00:00:00Z'),
-  assignments: [{ assignment: 'VERIFIER', assignedAt: new Date('2026-02-01T00:00:00Z') }],
+  userAssignments: [{ assignment: 'VERIFIER', assignedAt: new Date('2026-02-01T00:00:00Z') }],
   emailCiphertext: 'x',
   emailKeyId: 'k',
   phoneCiphertext: 'y',
@@ -50,6 +45,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   guard.mockResolvedValue(null);
   session.mockResolvedValue({ user: { id: 'u1' }, expires: '2099-01-01' } as never);
+  statements.findFirst.mockImplementation(async (_table, config) => userFind(config));
+  statements.findMany.mockImplementation(async (table, config) =>
+    table === 'donation' ? donationFind(config) : campaignFind(config),
+  );
   userFind.mockResolvedValue(USER_ROW as never);
   donationFind.mockResolvedValue([{ id: 'd1', amount: 50000 }] as never);
   campaignFind.mockResolvedValue([{ id: 'c1', slug: 's', title: 'T' }] as never);
@@ -93,22 +92,26 @@ describe('GET /api/account/export (audit L5)', () => {
     const body = await (await GET()).json();
     expect(body.profil.profileType).toBe('ORGANISATION');
     expect(body.persetujuan).toEqual([{ document: 'TERMS', version: '2026-10-16', acceptedAt: '2026-03-01T00:00:00.000Z' }]);
-    const select = (userFind.mock.calls[0][0] as { select: { consents: { select: Record<string, boolean> } } }).select;
-    expect(select.consents.select).toEqual({ document: true, version: true, acceptedAt: true });
+    const config = userFind.mock.calls[0]![0];
+    expect(config.with.userConsents.columns).toEqual({ document: true, version: true, acceptedAt: true });
   });
 
   it('scopes every query to the session user, never a request value', async () => {
     await GET();
 
-    expect(userFind.mock.calls[0][0]).toMatchObject({ where: { id: 'u1' } });
-    expect(donationFind.mock.calls[0][0]).toMatchObject({ where: { donorId: 'u1' } });
-    expect(campaignFind.mock.calls[0][0]).toMatchObject({ where: { creatorId: 'u1' } });
+    for (const [find, table, column] of [
+      [userFind, user, '"User"."id"'],
+      [donationFind, donation, '"Donation"."donorId"'],
+      [campaignFind, campaign, '"Campaign"."creatorId"'],
+    ] as const) {
+      expect(rendered(find.mock.calls[0]![0].where, table)).toEqual({ sql: `${column} = $1`, params: ['u1'] });
+    }
   });
 
   it('exports the structured location and beneficiaries of the user\'s Campaigns', async () => {
     await GET();
 
-    const select = (campaignFind.mock.calls[0][0] as { select: Record<string, boolean> }).select;
+    const select = campaignFind.mock.calls[0]![0].columns;
     for (const field of ['location', 'province', 'regency', 'beneficiaryDescription', 'beneficiaryCount']) {
       expect(select[field]).toBe(true);
     }
@@ -123,11 +126,13 @@ describe('GET /api/account/export (audit L5)', () => {
     }
     const selects = [userFind, donationFind, campaignFind].map((m) => JSON.stringify(m.mock.calls[0][0]));
     expect(selects[0]).not.toMatch(/"password"/);
+    // A whole row is never asked for: each query names its columns.
+    for (const find of [userFind, donationFind, campaignFind]) expect(find.mock.calls[0]![0].columns).toBeDefined();
     expect(selects[1]).not.toMatch(/guest|Hmac|Ciphertext/);
   });
 
   it('answers 404 when the session user no longer exists', async () => {
-    userFind.mockResolvedValue(null);
+    userFind.mockResolvedValue(undefined);
 
     const res = await GET();
 
