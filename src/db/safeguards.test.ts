@@ -84,6 +84,12 @@ describe.skipIf(!url)("Drizzle safeguards (real Postgres)", () => {
       const { db: appDb } = await import("./index");
       const bound = await appDb.transaction((tx) => tx.execute(sql`SHOW lock_timeout`));
       expect(bound.rows).toEqual([{ lock_timeout: "5s" }]);
+      const error = await appDb.execute(sql`SELECT ${"rahasia"}::text::int`).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toMatchObject({ cause: { code: "22P02" } });
+      expect(inspect(error, { depth: 6 })).not.toContain("rahasia");
       await (await import("./pool")).getPool().end();
     } finally {
       Object.assign(globals, before);
