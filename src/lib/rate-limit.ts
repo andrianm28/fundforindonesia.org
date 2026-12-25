@@ -1,4 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { isDrizzle } from '@/db/reader';
 import type { PrismaClient } from '@/generated/prisma/client';
 
 /**
@@ -30,25 +33,27 @@ export type RateLimitResult = { allowed: boolean; count: number; retryAfterSecon
 
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 
-export async function consumeRateLimit(prisma: PrismaClient, input: RateLimitInput): Promise<RateLimitResult> {
+/**
+ * A Drizzle client, or the Prisma one that POST /api/partnership-inquiries and
+ * the receipt anonymise route (drizzle-migration 06) still pass; the Prisma
+ * branches go when those move, at the latest with ticket 09.
+ */
+export type RateLimitClient = PrismaClient | DrizzleClient;
+type DrizzleClient = Pick<Database, 'execute' | 'select'>;
+const usesDrizzle = (client: RateLimitClient): client is DrizzleClient => isDrizzle(client);
+
+export async function consumeRateLimit(client: RateLimitClient, input: RateLimitInput): Promise<RateLimitResult> {
   const now = input.now ?? new Date();
   const windowMs = input.windowSeconds * 1000;
   const windowStart = new Date(Math.floor(now.getTime() / windowMs) * windowMs);
-  const rows = await prisma.$queryRaw<{ count: number }[]>`
-    INSERT INTO "RateLimitBucket" ("scope", "subjectHash", "windowStart", "count")
-    VALUES (${input.scope}, ${hashSubject(input.subject)}, ${windowStart}, 1)
-    ON CONFLICT ("scope", "subjectHash", "windowStart")
-    DO UPDATE SET "count" = "RateLimitBucket"."count" + 1
-    RETURNING "count"`;
+  const rows = await countAttempt(client, input.scope, hashSubject(input.subject), windowStart);
   const count = Number(rows[0].count);
   if (count === 1) {
     // A new bucket: the cheap moment to drop this scope's long-past windows.
     // Best-effort: the count is already settled, and a failed cleanup must
     // not turn a counted request into an error. The next new bucket retries.
     try {
-      await prisma.$executeRaw`
-        DELETE FROM "RateLimitBucket"
-        WHERE "scope" = ${input.scope} AND "windowStart" < ${new Date(now.getTime() - RETENTION_MS)}`;
+      await dropOldWindows(client, input.scope, new Date(now.getTime() - RETENTION_MS));
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -61,6 +66,40 @@ export async function consumeRateLimit(prisma: PrismaClient, input: RateLimitInp
   }
   const retryAfterSeconds = Math.max(1, Math.ceil((windowStart.getTime() + windowMs - now.getTime()) / 1000));
   return { allowed: count <= input.limit, count, retryAfterSeconds };
+}
+
+// The two statements, once per client, word for word the same. A Drizzle
+// `sql` template hands a Date to the driver, which would write it in the
+// process's local time into a column with no time zone, so it gets the UTC
+// string instead, as Prisma does on its own.
+async function countAttempt(client: RateLimitClient, scope: string, subjectHash: string, windowStart: Date) {
+  if (usesDrizzle(client)) {
+    const result = await client.execute<{ count: number }>(sql`
+    INSERT INTO "RateLimitBucket" ("scope", "subjectHash", "windowStart", "count")
+    VALUES (${scope}, ${subjectHash}, ${windowStart.toISOString()}, 1)
+    ON CONFLICT ("scope", "subjectHash", "windowStart")
+    DO UPDATE SET "count" = "RateLimitBucket"."count" + 1
+    RETURNING "count"`);
+    return result.rows;
+  }
+  return client.$queryRaw<{ count: number }[]>`
+    INSERT INTO "RateLimitBucket" ("scope", "subjectHash", "windowStart", "count")
+    VALUES (${scope}, ${subjectHash}, ${windowStart}, 1)
+    ON CONFLICT ("scope", "subjectHash", "windowStart")
+    DO UPDATE SET "count" = "RateLimitBucket"."count" + 1
+    RETURNING "count"`;
+}
+
+async function dropOldWindows(client: RateLimitClient, scope: string, before: Date): Promise<void> {
+  if (usesDrizzle(client)) {
+    await client.execute(sql`
+        DELETE FROM "RateLimitBucket"
+        WHERE "scope" = ${scope} AND "windowStart" < ${before.toISOString()}`);
+    return;
+  }
+  await client.$executeRaw`
+        DELETE FROM "RateLimitBucket"
+        WHERE "scope" = ${scope} AND "windowStart" < ${before}`;
 }
 
 // Outside production with no secret configured, a per-process random one: the
