@@ -1107,7 +1107,8 @@ export function campaignTransferLegs(params: {
  * the books claimed a pot at the provider larger than could ever exist.
  * This is one of the two credits that closes it, and it is what finally
  * makes ADR 0011's invariant statable: the Provider Balance equals
- * GATEWAY_CLEARING less what an Admin has withdrawn.
+ * GATEWAY_CLEARING less PROVIDER_FEE, less what was withdrawn, paid out or
+ * refunded.
  *
  * Why the provider at all, when the money went to a bank? Because the
  * withdrawal is made by hand in the provider's dashboard, straight to the

@@ -76,6 +76,18 @@ describe('revealPayoutAccountNumber', () => {
     await expectRefused(payout({ bankAccount: { ...bankAccount, ownerId: 'other' } }), 'BankAccountNotEligibleError');
   });
 
+  it('refuses a Payout marked failed while the reveal waited for the lock', async () => {
+    const { prisma, tx, create } = prismaWith(payout());
+    lockAndLoad.mockImplementation(async () => {
+      tx.payout.findUnique.mockResolvedValue(payout({ status: 'FAILED' }));
+      return campaignState();
+    });
+    await expect(revealPayoutAccountNumber(prisma, { payoutId: 'payout-1', revealedById: 'admin-3' })).rejects.toThrow(
+      InvalidPayoutStatusError,
+    );
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('refuses a beta Payout once the platform is live', async () => {
     vi.stubEnv('BETA_SANDBOX', '');
     await expectRefused(payout({ sandbox: true }), 'SandboxRowInLiveModeError');

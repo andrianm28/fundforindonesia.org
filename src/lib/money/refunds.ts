@@ -580,6 +580,10 @@ export async function approveRefund(
     // Refund, two open at once would have the platform pay for one the Campaign
     // can pay itself, and rejecting the other then hands the Campaign that money.
     // Each is judged against what is really left when its own turn comes.
+    //
+    // Not covered: when one of several approved Refunds FAILS later, its money
+    // returns to the pool while the platform keeps the shortfall it paid for
+    // another. Who should get that money back is not decided here.
     const poolBalance =
       (await poolBalanceFor(tx, subject, source, sandboxModeOf(refund))) +
       (await otherUndecidedFreezes(tx, refund, subject, source));

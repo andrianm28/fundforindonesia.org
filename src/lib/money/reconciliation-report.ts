@@ -723,7 +723,7 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
 
   // The Provider Balance as a whole, which is the account ADR 0011's
   // invariant is stated over ("the Provider Balance equals GATEWAY_CLEARING
-  // less what an Admin has withdrawn") -- deliberately not per provider,
+  // less PROVIDER_FEE, less what has been withdrawn") -- deliberately not per provider,
   // because rows posted before ticket 69 (a completed Payout or paid
     // Refund, and a Payout approved without approvedProvider) credit
     // GATEWAY_CLEARING without naming a provider, and a per-provider total

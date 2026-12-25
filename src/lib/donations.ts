@@ -95,12 +95,13 @@ export const MAX_DONATION_AMOUNT = 1_000_000_000;
 /**
  * The most a Campaign may have collected for a new charge to be opened, in
  * rupiah (Rp2 miliar). `Campaign.collectedAmount` is a 32-bit column that ends at
- * 2,147,483,647: a settlement past it fails as a whole, so the money is at the
- * provider and in no book. The gap below the column's end is room for charges
- * already open; a wider column is what removes this limit.
+ * 2,147,483,647, and past it the public figure can no longer follow the money.
  *
  * Open charges are deliberately not counted: anyone can open one without paying,
- * so counting them would let a stranger close a Campaign to every Donor.
+ * so counting them would let a stranger close a Campaign to every Donor. Several
+ * opened together can therefore still pass the end; the settlement then books the
+ * money and leaves the counter behind (handle-webhook.ts). A wider column is what
+ * removes this limit.
  */
 export const MAX_CAMPAIGN_COLLECTED = 2_000_000_000;
 

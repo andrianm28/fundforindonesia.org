@@ -56,6 +56,10 @@ export async function revealPayoutAccountNumber(
     }
 
     const { state } = await lockPayoutSubject(tx, payout);
+    // Read again under the lock: a Payout marked failed while this waited for it
+    // is no longer one anybody should pay.
+    const locked = await tx.payout.findUnique({ where: { id: payoutId }, select: { status: true } });
+    if (locked?.status !== 'APPROVED') throw new InvalidPayoutStatusError(locked?.status ?? 'unknown');
     if (state) {
       requireNotOwnerAsAdmin(state, revealedById);
       requirePayoutAllowed(state);

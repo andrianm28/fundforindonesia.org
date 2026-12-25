@@ -126,7 +126,7 @@ function makeWebhookTx() {
         payments: [],
       })),
     },
-    campaign: { update: vi.fn().mockResolvedValue({}) },
+    campaign: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     abuseThreshold: { findMany: vi.fn(async () => []) },
     receipt: { create: vi.fn().mockResolvedValue({}) },
     webhookEvent: { update: vi.fn().mockResolvedValue({}) },
@@ -285,8 +285,8 @@ describe('Donation Flow Integration Tests', () => {
         where: { id: 'donation-webhook-1' },
         data: { paymentStatus: 'confirmed' },
       });
-      expect(tx.campaign.update).toHaveBeenCalledWith({
-        where: { id: 'campaign-webhook-1' },
+      expect(tx.campaign.updateMany).toHaveBeenCalledWith({
+        where: { id: 'campaign-webhook-1', collectedAmount: { lte: 2_147_408_647 } },
         data: { collectedAmount: { increment: 75_000 } },
       });
       expect(tx.payment.updateMany).toHaveBeenCalledWith({
@@ -318,11 +318,11 @@ describe('Donation Flow Integration Tests', () => {
 
       await webhook(createWebhookRequest({}), webhookContext());
 
-      expect(tx.campaign.update).toHaveBeenCalledWith({
-        where: { id: 'campaign-webhook-1' },
+      expect(tx.campaign.updateMany).toHaveBeenCalledWith({
+        where: { id: 'campaign-webhook-1', collectedAmount: { lte: 2_147_408_647 } },
         data: { collectedAmount: { increment: 75_000 } },
       });
-      expect(tx.campaign.update).toHaveBeenCalledTimes(1);
+      expect(tx.campaign.updateMany).toHaveBeenCalledTimes(1);
     });
   });
 

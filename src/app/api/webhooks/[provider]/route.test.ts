@@ -165,7 +165,7 @@ function makeTx(options: { paymentUpdateManyCount?: number } = {}) {
       })),
     },
     campaign: {
-      update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       findUnique: vi.fn(async () => ({
         id: 'campaign-1',
         creatorId: 'creator-1',
@@ -666,8 +666,8 @@ describe('POST /api/webhooks/[provider]', () => {
       where: { id: 'donation-1' },
       data: { paymentStatus: 'confirmed' },
     });
-    expect(tx.campaign.update).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
+    expect(tx.campaign.updateMany).toHaveBeenCalledWith({
+      where: { id: 'campaign-1', collectedAmount: { lte: 2_147_383_647 } },
       data: { collectedAmount: { increment: 100_000 } },
     });
 
@@ -719,8 +719,8 @@ describe('POST /api/webhooks/[provider]', () => {
     const debits = ledgerRows.filter((r) => r.direction === 'DEBIT').reduce((s, r) => s + r.amount, 0);
     const credits = ledgerRows.filter((r) => r.direction === 'CREDIT').reduce((s, r) => s + r.amount, 0);
     expect(debits).toBe(credits);
-    expect(tx.campaign.update).toHaveBeenCalledWith({
-      where: { id: 'campaign-1' },
+    expect(tx.campaign.updateMany).toHaveBeenCalledWith({
+      where: { id: 'campaign-1', collectedAmount: { lte: 1_547_483_647 } },
       data: { collectedAmount: { increment: 600_000_000 } },
     });
 
@@ -1040,9 +1040,9 @@ describe('POST /api/webhooks/[provider]', () => {
       const response = await POST(createRequest(), routeContext());
 
       expect(response.status).toBe(200);
-      expect(tx.campaign.update).toHaveBeenCalledTimes(1);
-      expect(tx.campaign.update).toHaveBeenCalledWith({
-        where: { id: 'campaign-1' },
+      expect(tx.campaign.updateMany).toHaveBeenCalledTimes(1);
+      expect(tx.campaign.updateMany).toHaveBeenCalledWith({
+        where: { id: 'campaign-1', collectedAmount: { lte: 2_147_383_647 } },
         data: { collectedAmount: { increment: 100_000 } },
       });
       // The money is still recorded in full.
@@ -1119,7 +1119,7 @@ describe('POST /api/webhooks/[provider]', () => {
         data: { paymentStatus: 'failed' },
       });
       // No money moved: postTransaction/the campaign are never touched.
-      expect(tx.campaign.update).not.toHaveBeenCalled();
+      expect(tx.campaign.updateMany).not.toHaveBeenCalled();
       expect(tx.ledgerEntry.createMany).not.toHaveBeenCalled();
     },
   );
@@ -1347,7 +1347,7 @@ describe('POST /api/webhooks/[provider]', () => {
     expect(data.received).toBe(true);
     // No double credit: nothing past the updateMany runs for the loser.
     expect(tx.donation.update).not.toHaveBeenCalled();
-    expect(tx.campaign.update).not.toHaveBeenCalled();
+    expect(tx.campaign.updateMany).not.toHaveBeenCalled();
     expect(ledgerRows).toHaveLength(0);
     expect(mockNotificationCreateMany).not.toHaveBeenCalled();
     // The loser is still a finished event, not an unprocessed one.
@@ -1375,7 +1375,7 @@ describe('POST /api/webhooks/[provider]', () => {
         ),
       },
       donation: { update: vi.fn() },
-      campaign: { update: vi.fn() },
+      campaign: { updateMany: vi.fn() },
       webhookEvent: { update: vi.fn() },
       ledgerEntry: { count: vi.fn(), createMany: vi.fn() },
     };
@@ -1390,7 +1390,7 @@ describe('POST /api/webhooks/[provider]', () => {
     // Nothing inside the aborted transaction ran past the failed update --
     // Postgres itself would refuse any further statement on that connection.
     expect(tx.donation.update).not.toHaveBeenCalled();
-    expect(tx.campaign.update).not.toHaveBeenCalled();
+    expect(tx.campaign.updateMany).not.toHaveBeenCalled();
     expect(tx.ledgerEntry.createMany).not.toHaveBeenCalled();
     expect(tx.webhookEvent.update).not.toHaveBeenCalled();
     // The bookkeeping happens on a fresh connection instead, outside the
@@ -1558,7 +1558,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
 
     // Campaign/Donation tables are never written for a Trip Fee settlement.
     expect(tx.donation.update).not.toHaveBeenCalled();
-    expect(tx.campaign.update).not.toHaveBeenCalled();
+    expect(tx.campaign.updateMany).not.toHaveBeenCalled();
 
     // Settlement lands in ESCROW_HOLD, scoped to the trip -- same as a
     // Campaign-linked settlement, just with volunteerTripId instead of
@@ -1734,7 +1734,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockExpireRegistrationHold).toHaveBeenCalledWith(tx, { registrationId: 'registration-1' });
     expect(mockConfirmRegistration).not.toHaveBeenCalled();
     expect(tx.donation.update).not.toHaveBeenCalled();
-    expect(tx.campaign.update).not.toHaveBeenCalled();
+    expect(tx.campaign.updateMany).not.toHaveBeenCalled();
     expect(tx.ledgerEntry.createMany).not.toHaveBeenCalled();
   });
 

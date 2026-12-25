@@ -15,7 +15,7 @@ import {
   InvalidWebhookSignatureError,
 } from '@/lib/payments';
 import { sandboxModeOf } from '@/lib/money/sandbox-mode';
-import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
+import { MAX_RUPIAH_AMOUNT, postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
 import { escrowReleaseAt } from '@/lib/money/escrow';
 import { notifyDonationConfirmed, notifyPaymentLapsed, notifyRegistrationConfirmed } from '@/lib/notifications';
 import { assertExactlyOnePaymentSubject } from '@/lib/money/payment-subject';
@@ -552,10 +552,25 @@ export async function handleProviderWebhook(
           // accepted whatever the Campaign's status (PRD §7.2), so writing a
           // status here would also let a late payment overwrite a Suspension
           // or a Cancellation.
-          await tx.campaign.update({
-            where: { id: campaign.id },
+          //
+          // The counter is a 32-bit column. Checkout stops well short of its end
+          // (MAX_CAMPAIGN_COLLECTED), but charges opened together can still pass
+          // it, and an overflow here would roll back the whole settlement: money
+          // at the provider and in no book. The ledger is the record and this is
+          // a display figure, so the counter is what stays behind, and the
+          // reconciliation report shows the difference.
+          const counted = await tx.campaign.updateMany({
+            where: { id: campaign.id, collectedAmount: { lte: MAX_RUPIAH_AMOUNT - payment.amount } },
             data: { collectedAmount: { increment: payment.amount } },
           });
+          if (counted.count === 0) {
+            console.error(`[webhooks/${providerParam}] campaign ${campaign.id} counter is full, payment ${payment.id} booked without it`);
+            reportError(new Error('Campaign collectedAmount is full'), {
+              method: 'POST',
+              routePath: '/api/webhooks/[provider]',
+              tags: { event: 'campaign_counter_full', campaignId: campaign.id },
+            });
+          }
 
           // What the money just collected is worth looking at (prd-compliance
           // 38, PRD §"Anti penyalahgunaan"): a Donation above the

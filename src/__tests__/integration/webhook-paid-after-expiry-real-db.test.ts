@@ -440,6 +440,19 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
     expect((await eventOf(`evt-${payment.providerRef}`)).outcome).toBe(outcome);
   });
 
+  it('a settlement the Campaign counter cannot hold still books the money, leaving the counter where it was', async () => {
+    const { donation, payment } = await pendingDonationPayment(false);
+    await prisma.campaign.update({ where: { id: donation.campaignId }, data: { collectedAmount: 2_147_400_000 } });
+
+    expect((await sendPaid(payment.providerRef, 100_000)).status).toBe(200);
+
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PAID');
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(1);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBeGreaterThan(0);
+    const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: donation.campaignId } });
+    expect(campaign.collectedAmount).toBe(2_147_400_000);
+  });
+
   it('two DISTINCT late paid events racing on one EXPIRED Payment settle it once; the loser is labelled, not lost', async () => {
     const { donation, payment } = await pendingDonationPayment(false);
     await prisma.payment.update({ where: { id: payment.id }, data: { status: 'EXPIRED' } });
