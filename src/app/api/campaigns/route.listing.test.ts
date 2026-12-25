@@ -38,6 +38,7 @@ async function listSlugs(query = ''): Promise<string[]> {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
+  if (!TEST_DATABASE_URL) return;
   await world.seed({
     campaigns: [
       campaign('active-no-deadline'),
@@ -416,6 +417,12 @@ describeDb('what GET /api/campaigns answers', () => {
       expect(third.campaigns.map((c: { slug: string }) => c.slug)).toEqual(
         Array.from({ length: 10 }, (_, i) => `c${20 + i}`),
       );
+    });
+
+    it('answers a page or limit that is no number with the default, never with every row', async () => {
+      const answer = await body('?limit=abc&page=xyz');
+      expect(answer).toMatchObject({ total: 60, page: 1, limit: 12, totalPages: 5 });
+      expect(answer.campaigns).toHaveLength(12);
     });
 
     it('clamps the limit to 50 and the page to 1', async () => {

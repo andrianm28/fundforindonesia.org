@@ -110,8 +110,10 @@ export async function GET(request: NextRequest) {
     const kindParam = searchParams.get('kind');
     const search = searchParams.get('search');
     const urgent = searchParams.get('urgent');
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '12', 10)));
+    // Text that is no number falls back to the default: Drizzle drops a NaN
+    // LIMIT without an error, which would answer with every row.
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '', 10) || 12));
 
     const skip = (page - 1) * limit;
 

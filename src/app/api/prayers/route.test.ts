@@ -83,6 +83,11 @@ describeDb('GET /api/prayers', () => {
     const second = await page('?page=2&limit=5');
     expect(second.prayers.map((p: { id: string }) => p.id)).toEqual(['p05', 'p06', 'p07', 'p08', 'p09']);
 
+    // Text that is no number is the default, never every row.
+    const unparsable = await page('?page=xyz&limit=abc');
+    expect(unparsable).toMatchObject({ page: 1, limit: 10, totalPages: 6 });
+    expect(unparsable.prayers).toHaveLength(10);
+
     const clamped = await page('?page=0&limit=100');
     expect(clamped).toMatchObject({ page: 1, limit: 50 });
     expect(clamped.prayers).toHaveLength(50);

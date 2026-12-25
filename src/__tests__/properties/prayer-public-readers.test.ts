@@ -44,6 +44,8 @@ const READS_PRAYERS = [
   /import\s*\*\s*as\s+\w+\s+from\s*['"][^'"]*\/schema['"]/,
   /\bschema\.prayer\b|\bquery\.prayer\b/,
   /"Prayer"/,
+  // Prayers reached through another table's relation.
+  /\bwith\s*:\s*\{[\s\S]{0,400}?\bprayers?\s*:/,
 ];
 
 /** The schema itself and the client built from all of it. */
@@ -80,6 +82,7 @@ describe('the scan recognises a Prayer read however it is written', () => {
     "import * as tables from '@/db/schema';",
     'db.select().from(schema.prayer)',
     'db.query.prayer.findMany()',
+    'db.query.campaign.findMany({ with: { creator: true, prayers: true } })',
     'sql`SELECT * FROM "Prayer"`',
   ])('%s', (source) => {
     expect(readsPrayers(source)).toBe(true);
@@ -95,6 +98,16 @@ describe('the home page shows only Prayers that pass the public rule', () => {
     const source = readFileSync('src/lib/home-curation.ts', 'utf8');
     const reader = source.slice(source.indexOf(`export async function ${name}`)).split('\n}\n')[0];
     expect(reader).toMatch(/\.where\(and\(publicPrayerCondition\(\), prayerCampaign\)\)/);
+  });
+
+  it('no other public reader hides in that module', () => {
+    const source = readFileSync('src/lib/home-curation.ts', 'utf8');
+    const readers = source
+      .split(/\nexport async function /)
+      .slice(1)
+      .filter((body) => /\b(?:from|\w*[jJ]oin)\(prayer\b/.test(body))
+      .map((body) => /^\w+/.exec(body)![0]);
+    expect(readers.sort()).toEqual(['loadHighlightedPrayers', 'loadRecentPrayers']);
   });
 
   it('the page reads Prayers through those two alone', () => {

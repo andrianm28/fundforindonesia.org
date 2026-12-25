@@ -39,7 +39,7 @@ const OWN_DEMO_EXCLUSION =
  * itself has a rule of its own for what Active means.
  */
 const OWN_STATUS_RULE =
-  /\b(?:eq|ne|not|gt|gte|lt|lte|inArray|notInArray|isNull|isNotNull|between)\(\s*[\w.]*\b(?:lifecycleStatus|deadline)\b/;
+  /\b(?:eq|ne|not|gt|gte|lt|lte|inArray|notInArray|isNull|isNotNull|between)\(\s*[\w.]*\b(?:lifecycleStatus|deadline)\b|\$\{\s*[\w.]*\b(?:lifecycleStatus|deadline)\s*\}\s*(?:[=<>!]|(?:is|in|not|between)\b)/i;
 
 describe('public Campaign listings read the effective status', () => {
   it.each(Object.entries(PUBLIC_LISTINGS))('%s does not filter on the legacy status string', (file) => {
@@ -73,6 +73,8 @@ describe('public Campaign listings exclude Demo Campaigns through the guard', ()
   it('the scan sees a status rule written in Drizzle, and lets a listing order by deadline', () => {
     expect("eq(campaign.lifecycleStatus, 'ACTIVE')").toMatch(OWN_STATUS_RULE);
     expect('gte(campaignTable.deadline, now)').toMatch(OWN_STATUS_RULE);
+    expect("sql`${campaign.lifecycleStatus} = 'ACTIVE'`").toMatch(OWN_STATUS_RULE);
+    expect('sql`${campaignTable.deadline} >= ${now}`').toMatch(OWN_STATUS_RULE);
     expect('sql`${campaignTable.deadline} asc nulls last`').not.toMatch(OWN_STATUS_RULE);
     expect('isDemo: campaign.isDemo').not.toMatch(OWN_DEMO_EXCLUSION);
   });

@@ -31,7 +31,8 @@ function resolveImport(from: string, specifier: string): string | null {
 }
 
 /** The modules a source brings in at run time: `import type`, and an import of only `type` names, bring in none. */
-function runtimeImports(source: string): string[] {
+function runtimeImports(text: string): string[] {
+  const source = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
   const statements = source.matchAll(/^\s*(?:import|export)\s+(?:([^;'"]*?)\s+from\s+)?['"]([^'"]+)['"]/gm);
   const dynamic = source.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g);
   const isTypeOnly = (clause: string) => {
@@ -85,6 +86,7 @@ describe('the browser bundle carries no database schema', () => {
 
   it('tells a run-time import from a type-only one', () => {
     expect(runtimeImports("import type { A } from './a';\nimport { type B } from './b';")).toEqual([]);
+    expect(runtimeImports("import {\n  // the form's rule; see below\n  a,\n} from './a';")).toEqual(['./a']);
     expect(runtimeImports("import {\n  type A,\n  b,\n} from './c';\nimport d from './d';\nexport * from './e';\nimport './f';")).toEqual([
       './c',
       './d',
