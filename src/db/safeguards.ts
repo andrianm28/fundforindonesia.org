@@ -29,10 +29,21 @@ type QueryWithCache = (this: unknown, query: string, params: unknown[], run: () 
 
 const PATCHED = Symbol.for("ffi.drizzle.query-values-hidden");
 
+/** Postgres quotes the row in `detail`, and a bad value (class 22) in the message itself. */
+function hideRowValues(cause: (Error & { code?: unknown; detail?: unknown }) | undefined): void {
+  if (!cause) return;
+  delete cause.detail;
+  if (typeof cause.code === "string" && cause.code.startsWith("22")) {
+    const message = `data exception (${cause.code})`;
+    cause.stack = cause.stack?.replace(cause.message, () => message);
+    cause.message = message;
+  }
+}
+
 /**
  * Keep the values of a failed query out of its error. Drizzle puts them in
- * both `message` and `params`, and Postgres quotes the row in `detail`, so a
- * plain `console.error(error)` would log addresses, names and token hashes.
+ * both `message` and `params`, and Postgres quotes them too, so a plain
+ * `console.error(error)` would log addresses, names and token hashes.
  * The statement, SQLSTATE and constraint name stay. src/db/safeguards.test.ts
  * fails if a drizzle upgrade moves the method this wraps.
  */
@@ -45,9 +56,8 @@ export function hideQueryValuesInErrors(): void {
       return await original.call(this, query, params, run);
     } catch (error) {
       if (error instanceof DrizzleQueryError) {
-        const { cause } = error;
-        if (cause && "detail" in cause) delete (cause as { detail?: unknown }).detail;
-        throw new DrizzleQueryError(error.query, ["[disembunyikan]"], cause);
+        hideRowValues(error.cause);
+        throw new DrizzleQueryError(error.query, ["[disembunyikan]"], error.cause);
       }
       throw error;
     }

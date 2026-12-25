@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { inspect } from "node:util";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -60,5 +60,34 @@ describe.skipIf(!url)("Drizzle safeguards (real Postgres)", () => {
     );
     expect(error).toMatchObject({ cause: { code } });
     expect(inspect(error, { depth: 6 })).not.toContain(name);
+  });
+
+  it("hides a value Postgres quotes in the message, inside a transaction too", async () => {
+    const error = await db
+      .transaction((tx) => tx.execute(sql`SELECT ${"rahasia"}::text::int`))
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+    expect(error).toMatchObject({ cause: { code: "22P02" } });
+    expect(inspect(error, { depth: 6 })).not.toContain("rahasia");
+  });
+
+  it("protects the application's own db", async () => {
+    vi.stubEnv("DATABASE_URL", url);
+    vi.resetModules();
+    const globals = globalThis as unknown as { db?: unknown; pgPool?: Pool };
+    const before = { db: globals.db, pgPool: globals.pgPool };
+    delete globals.db;
+    delete globals.pgPool;
+    try {
+      const { db: appDb } = await import("./index");
+      const bound = await appDb.transaction((tx) => tx.execute(sql`SHOW lock_timeout`));
+      expect(bound.rows).toEqual([{ lock_timeout: "5s" }]);
+      await (await import("./pool")).getPool().end();
+    } finally {
+      Object.assign(globals, before);
+      vi.unstubAllEnvs();
+    }
   });
 });
