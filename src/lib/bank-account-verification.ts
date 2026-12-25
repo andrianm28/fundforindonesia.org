@@ -288,8 +288,8 @@ export type BankAccountDecision = "approve" | "reject";
  * A Verifier decides a PENDING request (flow step 4; decision 2, 5, 6).
  * Approval requires `checkedBankCode` and `documentedAccountName` (what was
  * read off the document) and writes `verifiedAt` on the account through a
- * conditional `updateMany` (`where: { verifiedAt: null }`), throwing when
- * `count === 0` -- approval is the only writer of `verifiedAt`, and this
+ * conditional update (`"verifiedAt" IS NULL`), throwing when no row was
+ * updated -- approval is the only writer of `verifiedAt`, and this
  * guard is what keeps that true under a race. A rejection requires a reason;
  * the schema has one free-text column, `note`, not two, so a rejection's
  * required reason is written there instead of into a column this table does
@@ -411,7 +411,7 @@ export type PendingBankAccountVerification = {
  * Shared by `GET /api/moderasi/bank-accounts` (which masks the number) and
  * `/moderasi/rekening` (which additionally decrypts the full number,
  * server-rendered, for the decide panel -- decision 6) so the two do not
- * each hand-roll the same query and include shape.
+ * each hand-roll the same query and row shape.
  */
 export async function pendingBankAccountVerifications(db: Reader): Promise<PendingBankAccountVerification[]> {
   return db
