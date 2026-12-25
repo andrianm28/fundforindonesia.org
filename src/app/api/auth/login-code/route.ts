@@ -17,7 +17,7 @@ import { LOGIN_CODE_REQUESTED_MESSAGE } from '@/lib/login-code-copy';
  *   any lookup or mail, and the same whether or not an account exists. There is
  *   no limit on the address alone: anybody could spend it and so keep its owner
  *   out. What bounds the mail one inbox gets is the cooldown per account
- *   (src/lib/login-code.ts), which always leaves a working code in it.
+ *   (src/lib/login-code.ts), which is shorter than a code's life.
  * - **Fails closed.** This path sends email (src/lib/rate-limit-guard.ts).
  */
 const requestSchema = z.object({ email: z.string().trim().max(254).email() });

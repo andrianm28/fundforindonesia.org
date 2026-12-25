@@ -106,6 +106,14 @@ describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mai
     expect(await signIn(mailed[0], 91)).toBeNull();
   });
 
+  it('after signing in, the next code waits a minute, not the slow cooldown', async () => {
+    for (let i = 0; i < 5; i++) await issue(i * 61);
+    expect(await issue(5 * 61)).toEqual({ status: 'too-soon' });
+    expect(await signIn(mailed[4], 310)).not.toBeNull();
+
+    expect(await issue(320)).toEqual({ status: 'sent' });
+  });
+
   it('one client spending its ten guesses does not kill the code', async () => {
     await issue(0);
     for (let i = 0; i < 10; i++) expect(await signIn(wrong(), 10)).toBeNull();

@@ -23,9 +23,10 @@ import { lookupUserEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact
  * - **A stranger cannot lock the account out easily.** Anybody can ask for a
  *   code for any address, so a new code leaves the older ones alive until they
  *   expire, and the cooldown, even its slow step, is shorter than a code's
- *   life: whoever a request inside the cooldown refuses already has a working
- *   code in the inbox. A guess is counted against every live code, so several
- *   live codes do not give more guesses. What remains is in ADR 0026.
+ *   life: whoever the slow cooldown refuses has an unexpired code in the inbox,
+ *   which works unless its guesses were used up. A guess is counted against
+ *   every live code, so several live codes do not give more guesses. What
+ *   remains is in ADR 0026.
  * - **Bound to the address it was mailed to.** The code carries the account's
  *   email HMAC at issue; if the address changed since, it signs nobody in.
  * - **It proves the address.** A code typed back is the same proof the
@@ -42,10 +43,10 @@ import { lookupUserEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact
 
 export const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
 export const LOGIN_CODE_COOLDOWN_MS = 60_000;
-/** The cooldown once an account was mailed this many codes in the past hour. Keep it below the TTL. */
+/** The cooldown once an account was mailed this many codes in the past hour without signing in. Keep it below the TTL. */
 export const LOGIN_CODE_SLOW_AFTER = 5;
 export const LOGIN_CODE_SLOW_COOLDOWN_MS = 5 * 60_000;
-/** Per code, over all clients. Above what one client may guess in a window (src/lib/auth.ts), so one client alone cannot kill a code. */
+/** Per code, over all clients. Above what one client may guess in a window (src/lib/auth.ts), so one client cannot kill a code within one window. */
 export const LOGIN_CODE_MAX_ATTEMPTS = 15;
 export const LOGIN_CODE_LENGTH = 6;
 
@@ -85,9 +86,12 @@ export async function issueLoginCode(email: string, now: Date = new Date(), secr
       where: { userId: account.id, createdAt: { gt: new Date(now.getTime() - 60 * 60_000) } },
       orderBy: { createdAt: 'desc' },
       take: LOGIN_CODE_SLOW_AFTER,
-      select: { createdAt: true },
+      select: { createdAt: true, usedAt: true },
     });
-    const cooldown = recent.length < LOGIN_CODE_SLOW_AFTER ? LOGIN_CODE_COOLDOWN_MS : LOGIN_CODE_SLOW_COOLDOWN_MS;
+    // Signing in spends every code of the account, and only its owner can do
+    // that, so it also ends the slow step.
+    const unanswered = recent.filter((sent) => !sent.usedAt).length;
+    const cooldown = unanswered < LOGIN_CODE_SLOW_AFTER ? LOGIN_CODE_COOLDOWN_MS : LOGIN_CODE_SLOW_COOLDOWN_MS;
     if (recent.length > 0 && now.getTime() - recent[0].createdAt.getTime() < cooldown) return null;
 
     return tx.loginCode.create({

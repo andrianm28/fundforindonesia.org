@@ -59,7 +59,6 @@ export interface Disbursement {
   id: string;
   amount: number;
   description: string;
-  proofImage?: string | null;
   campaignId: string;
   createdAt: Date;
 }
@@ -139,7 +138,6 @@ export interface CreateCampaignUpdateInput {
 export interface CreateDisbursementInput {
   amount: number;
   description: string;
-  proofImage?: string;
 }
 
 // Query/filter types

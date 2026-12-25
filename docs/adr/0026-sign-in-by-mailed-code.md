@@ -29,8 +29,8 @@ as a second, weaker way in and the reuse risk that comes with it.
   carries the address HMAC at issue and stops working if the address changes
   (ADR 0020).
 - Issuing has a cooldown per account: 60 seconds, and 5 minutes once 5 codes
-  went out in the past hour. Both are shorter than a code's life, so a request
-  refused by the cooldown means a working code is already in the inbox. The
+  went out in the past hour with no sign-in. Both are shorter than a code's
+  life, so whoever the slow step refuses has an unexpired code in the inbox. The
   request endpoint counts per client, and per client + address HMAC, before any
   lookup, fails closed (it sends mail), and answers every valid address the
   same way. The provider counts attempts per
@@ -54,10 +54,14 @@ as a second, weaker way in and the reuse risk that comes with it.
   spent the address's hourly budget, each request retired the code before it,
   and 5 wrong guesses killed a code. Now requests are counted per client, codes
   overlap, and one client's 10 guesses per window stay under a code's 15. What
-  remains: several clients together, or one client guessing across the edge of
-  two windows, can still use up a code's attempts. That is logged as
-  `login_code_guesses_exhausted`.
-- **More guesses in return.** At most 16 codes an hour reach one address, 15
+  remains: a guess counts against every live code, so two clients together, or
+  one guessing across the edge of two windows, can use up all of them at once,
+  and about five clients can keep doing so for as long as they like. An
+  operator has no other way in. It is logged as `login_code_guesses_exhausted`.
+  A stranger behind the same public address (office, mobile carrier) also
+  shares the client limits. Closing this needs codes tied to the browser that
+  asked, or devices the account has signed in from before; not in this change.
+- **More guesses in return.** Without a sign-in, at most 16 codes an hour reach one address, 15
   guesses each: 240 in a million per hour, for an attacker with many clients,
   whose target gets a mail for every code. It was 25 in a million. One client
   alone still gets 10 guesses per 15 minutes.

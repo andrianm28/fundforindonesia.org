@@ -23,19 +23,22 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({}),
   usePathname: () => '/',
 }));
-// Any use of the database is recorded and refused.
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy(
-    {},
-    {
-      get(_target, key) {
-        if (typeof key === 'symbol' || key === 'then') return undefined;
-        touched.push(key);
-        throw new Error(`read prisma.${key}`);
+// Any use of the database, through Prisma or Drizzle, is recorded and refused.
+const refusing = vi.hoisted(
+  () => (name: string) =>
+    new Proxy(
+      {},
+      {
+        get(_target, key) {
+          if (typeof key === 'symbol' || key === 'then') return undefined;
+          touched.push(`${name}.${key}`);
+          throw new Error(`read ${name}.${key}`);
+        },
       },
-    },
-  ),
-}));
+    ),
+);
+vi.mock('@/lib/prisma', () => ({ prisma: refusing('prisma') }));
+vi.mock('@/db', async (original) => ({ ...(await original<typeof import('@/db')>()), db: refusing('db') }));
 
 import { getServerSession } from '@/lib/auth';
 
