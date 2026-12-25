@@ -1,5 +1,18 @@
-import { Prisma, type PrismaClient } from '@/generated/prisma/client';
-import { readUserEmail, SELECT_USER_EMAIL } from './contact-fields';
+import { and, asc, desc, eq, exists, inArray, isNull, lte, max, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { updateWithContact } from '@/db/contact-writes';
+import { isUniqueViolation } from '@/db/errors';
+import {
+  company as companyTable,
+  companyMembership,
+  document as documentTable,
+  partnershipInquiry,
+  partnershipInquiryStatusChange,
+  program as programTable,
+  user as userTable,
+} from '@/db/schema';
+import type { PrismaClient } from '@/generated/prisma/client';
+import { readUserEmail } from './contact-fields';
 import { unlink } from 'fs/promises';
 import { absoluteStoragePath, documentRoot } from './documents';
 import type { Mailer } from './mail';
@@ -189,33 +202,42 @@ type MemberContext = {
  * The caller's verified membership, or null. Verified means the user's email
  * is verified, its domain is the company's, and the company is not anonymised.
  */
-async function verifiedMemberOf(prisma: PrismaClient, userId: string): Promise<MemberContext | null> {
-  const membership = await prisma.companyMembership.findUnique({
-    where: { userId },
-    select: {
-      company: { select: { id: true, name: true, emailDomain: true, anonymisedAt: true } },
-      user: { select: { name: true, emailVerifiedAt: true, ...SELECT_USER_EMAIL } },
-    },
-  });
-  if (!membership || membership.company.anonymisedAt !== null || membership.user.emailVerifiedAt === null) return null;
-  const email = readUserEmail(membership.user);
-  if (email === null || emailDomainOf(email) !== membership.company.emailDomain) return null;
+async function verifiedMemberOf(db: Database, userId: string): Promise<MemberContext | null> {
+  const [membership] = await db
+    .select({
+      companyId: companyTable.id,
+      companyName: companyTable.name,
+      emailDomain: companyTable.emailDomain,
+      anonymisedAt: companyTable.anonymisedAt,
+      userName: userTable.name,
+      emailVerifiedAt: userTable.emailVerifiedAt,
+      emailCiphertext: userTable.emailCiphertext,
+      emailKeyId: userTable.emailKeyId,
+    })
+    .from(companyMembership)
+    .innerJoin(companyTable, eq(companyTable.id, companyMembership.companyId))
+    .innerJoin(userTable, eq(userTable.id, companyMembership.userId))
+    .where(eq(companyMembership.userId, userId))
+    .limit(1);
+  if (!membership || membership.anonymisedAt !== null || membership.emailVerifiedAt === null) return null;
+  const email = readUserEmail(membership);
+  if (email === null || emailDomainOf(email) !== membership.emailDomain) return null;
   return {
     userId,
-    companyId: membership.company.id,
-    companyName: membership.company.name,
-    userName: membership.user.name,
+    companyId: membership.companyId,
+    companyName: membership.companyName,
+    userName: membership.userName,
     userEmail: email,
   };
 }
 
 /** Whether the caller is a verified member, for a page deciding between 404 and content. */
-export async function isVerifiedMember(prisma: PrismaClient, userId: string): Promise<boolean> {
-  return (await verifiedMemberOf(prisma, userId)) !== null;
+export async function isVerifiedMember(db: Database, userId: string): Promise<boolean> {
+  return (await verifiedMemberOf(db, userId)) !== null;
 }
 
-async function requireMember(prisma: PrismaClient, userId: string | null | undefined): Promise<MemberContext> {
-  const member = userId ? await verifiedMemberOf(prisma, userId) : null;
+async function requireMember(db: Database, userId: string | null | undefined): Promise<MemberContext> {
+  const member = userId ? await verifiedMemberOf(db, userId) : null;
   if (!member) throw new CsrNotMemberError();
   return member;
 }
@@ -231,10 +253,6 @@ function cleanCompanyName(value: unknown): string {
   return name;
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
-
 /**
  * Puts the user in the company of their own email domain, creating it when
  * there is none.
@@ -246,14 +264,19 @@ function isUniqueViolation(error: unknown): boolean {
  * nothing until the address is confirmed. Repeating the call is harmless.
  */
 export async function joinCompany(
-  prisma: PrismaClient,
+  db: Database,
   userId: string,
   input: { companyName?: unknown },
 ): Promise<MembershipView & { created: boolean }> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { emailVerifiedAt: true, ...SELECT_USER_EMAIL },
-  });
+  const [user] = await db
+    .select({
+      emailVerifiedAt: userTable.emailVerifiedAt,
+      emailCiphertext: userTable.emailCiphertext,
+      emailKeyId: userTable.emailKeyId,
+    })
+    .from(userTable)
+    .where(eq(userTable.id, userId))
+    .limit(1);
   if (!user) throw new CsrNotMemberError();
   // Before any company is looked up or named: an unverified address gets the
   // same refusal whether or not the company exists, so this route cannot be
@@ -263,15 +286,22 @@ export async function joinCompany(
   if (email === null) throw new InvalidCompanyInputError('Email Anda tidak memiliki domain yang valid.');
   const domain = companyDomainFor(email);
 
-  const existing = await prisma.companyMembership.findUnique({
-    where: { userId },
-    select: { company: { select: { id: true, name: true, emailDomain: true, anonymisedAt: true } } },
-  });
+  const [existing] = await db
+    .select({
+      id: companyTable.id,
+      name: companyTable.name,
+      emailDomain: companyTable.emailDomain,
+      anonymisedAt: companyTable.anonymisedAt,
+    })
+    .from(companyMembership)
+    .innerJoin(companyTable, eq(companyTable.id, companyMembership.companyId))
+    .where(eq(companyMembership.userId, userId))
+    .limit(1);
   if (existing) {
     // A membership on a domain that is no longer the user's own, or on an
     // anonymised company, is not theirs to read or to be told about.
-    if (existing.company.emailDomain !== domain || existing.company.anonymisedAt !== null) throw new CsrNotMemberError();
-    return { companyId: existing.company.id, companyName: existing.company.name, verified: true, created: false };
+    if (existing.emailDomain !== domain || existing.anonymisedAt !== null) throw new CsrNotMemberError();
+    return { companyId: existing.id, companyName: existing.name, verified: true, created: false };
   }
 
   // One transaction for finding or (re)creating the company and adding the
@@ -280,26 +310,43 @@ export async function joinCompany(
   // being added and the company being counted as active.
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await prisma.$transaction(async (tx) => {
-        const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Company" WHERE "emailDomain" = ${domain} FOR UPDATE`;
-        let company = rows.length > 0 ? await tx.company.findUniqueOrThrow({ where: { id: rows[0].id } }) : null;
+      return await db.transaction(async (tx) => {
+        const { rows } = await tx.execute<{ id: string }>(
+          sql`SELECT id FROM "Company" WHERE "emailDomain" = ${domain} FOR UPDATE`,
+        );
+        let company: typeof companyTable.$inferSelect | undefined;
+        if (rows.length > 0) {
+          [company] = await tx.select().from(companyTable).where(eq(companyTable.id, rows[0].id)).limit(1);
+          if (!company) throw new Error(`Company ${rows[0].id} disappeared while locked`);
+        }
         let created = false;
         if (!company || company.anonymisedAt !== null) {
           const name = cleanCompanyName(input.companyName);
+          const at = new Date();
           if (company) {
             // A reactivated company starts clean: Inquiries anonymised in its
             // previous life are detached so new members never see them.
-            await tx.partnershipInquiry.updateMany({ where: { companyId: company.id }, data: { companyId: null } });
-            company = await tx.company.update({ where: { id: company.id }, data: { name, anonymisedAt: null } });
+            await updateWithContact(tx, 'partnershipInquiry', eq(partnershipInquiry.companyId, company.id), {
+              companyId: null,
+              updatedAt: at,
+            });
+            [company] = await tx
+              .update(companyTable)
+              .set({ name, anonymisedAt: null, updatedAt: at })
+              .where(eq(companyTable.id, company.id))
+              .returning();
           } else {
-            company = await tx.company.create({ data: { name, emailDomain: domain } });
+            [company] = await tx
+              .insert(companyTable)
+              .values({ name, emailDomain: domain, createdAt: at, updatedAt: at })
+              .returning();
           }
           created = true;
         }
         // The membership row's createdAt is what keeps retention from
         // counting a company just reactivated or joined as idle.
-        await tx.companyMembership.create({ data: { companyId: company.id, userId } });
-        return { companyId: company.id, companyName: company.name, verified: true, created };
+        await tx.insert(companyMembership).values({ companyId: company!.id, userId, createdAt: new Date() });
+        return { companyId: company!.id, companyName: company!.name, verified: true, created };
       });
     } catch (error) {
       // Two people founding the same domain at once: the loser retries as a joiner.
@@ -311,8 +358,13 @@ export async function joinCompany(
 
 // ==================== Inquiries ====================
 
-/** A member files an Inquiry for the company, as themselves. */
+/**
+ * A member files an Inquiry for the company, as themselves. `prisma` is only
+ * for createPartnershipInquiry, which is still Prisma; drizzle-migration 05
+ * removes it.
+ */
 export async function submitCompanyInquiry(
+  db: Database,
   prisma: PrismaClient,
   userId: string | null | undefined,
   input: {
@@ -329,7 +381,7 @@ export async function submitCompanyInquiry(
   mailer?: Mailer,
   proposal?: { bytes: Uint8Array; declaredType: string; size: number },
 ) {
-  const member = await requireMember(prisma, userId);
+  const member = await requireMember(db, userId);
   return createPartnershipInquiry(
     prisma,
     {
@@ -372,14 +424,14 @@ export type CompanyInquiryView = {
  * partnership team member who moved a status.
  */
 export async function listCompanyInquiries(
-  prisma: PrismaClient,
+  db: Database,
   userId: string | null | undefined,
 ): Promise<{ companyName: string; inquiries: CompanyInquiryView[] }> {
-  const member = await requireMember(prisma, userId);
-  const rows = await prisma.partnershipInquiry.findMany({
-    where: { companyId: member.companyId },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: {
+  const member = await requireMember(db, userId);
+  const rows = await db.query.partnershipInquiry.findMany({
+    where: eq(partnershipInquiry.companyId, member.companyId),
+    orderBy: [desc(partnershipInquiry.createdAt), desc(partnershipInquiry.id)],
+    columns: {
       id: true,
       needs: true,
       contactName: true,
@@ -388,10 +440,12 @@ export async function listCompanyInquiries(
       periodEnd: true,
       status: true,
       createdAt: true,
-      program: { select: { id: true, slug: true, title: true, sector: true } },
-      statusChanges: {
-        orderBy: [{ actedAt: 'asc' }, { id: 'asc' }],
-        select: { fromStatus: true, toStatus: true, actedAt: true },
+    },
+    with: {
+      program: { columns: { id: true, slug: true, title: true, sector: true } },
+      partnershipInquiryStatusChanges: {
+        orderBy: [asc(partnershipInquiryStatusChange.actedAt), asc(partnershipInquiryStatusChange.id)],
+        columns: { fromStatus: true, toStatus: true, actedAt: true },
       },
     },
   });
@@ -412,7 +466,7 @@ export async function listCompanyInquiries(
         { status: INITIAL_INQUIRY_STATUS, label: INQUIRY_STATUS_LABEL[INITIAL_INQUIRY_STATUS], at: row.createdAt },
         // Only changes of stage: a PIC assignment or an internal note is the
         // partnership team's own, and the company sees neither.
-        ...row.statusChanges
+        ...row.partnershipInquiryStatusChanges
           .filter((c) => c.fromStatus !== c.toStatus)
           .map((c) => ({ status: c.toStatus, label: INQUIRY_STATUS_LABEL[c.toStatus], at: c.actedAt })),
       ],
@@ -449,34 +503,49 @@ export type CompanyImpactReport = {
  * name; nothing that can carry a donor (reportedNote, Manual Contributions,
  * Donations) is read.
  */
-async function fundedProgramsOf(prisma: PrismaClient, companyId: string): Promise<ImpactReportProgram[]> {
-  return prisma.program.findMany({
-    where: { partnershipInquiries: { some: { companyId, status: 'DONE' } } },
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-    select: {
-      title: true,
-      sector: true,
-      location: true,
-      beneficiaries: true,
-      problem: true,
-      activities: true,
-      budget: true,
-      timeline: true,
-      kpis: true,
-      impactReport: true,
-      reportedAmount: true,
-      reportedAsOf: true,
-    },
-  });
+async function fundedProgramsOf(db: Database, companyId: string): Promise<ImpactReportProgram[]> {
+  const rows = await db
+    .select({
+      title: programTable.title,
+      sector: programTable.sector,
+      location: programTable.location,
+      beneficiaries: programTable.beneficiaries,
+      problem: programTable.problem,
+      activities: programTable.activities,
+      budget: programTable.budget,
+      timeline: programTable.timeline,
+      kpis: programTable.kpis,
+      impactReport: programTable.impactReport,
+      reportedAmount: programTable.reportedAmount,
+      reportedAsOf: programTable.reportedAsOf,
+    })
+    .from(programTable)
+    .where(
+      exists(
+        db
+          .select({ id: partnershipInquiry.id })
+          .from(partnershipInquiry)
+          .where(
+            and(
+              eq(partnershipInquiry.programId, programTable.id),
+              eq(partnershipInquiry.companyId, companyId),
+              eq(partnershipInquiry.status, 'DONE'),
+            ),
+          ),
+      ),
+    )
+    .orderBy(asc(programTable.title), asc(programTable.id));
+  // A NULL list reads as empty, as Prisma read it.
+  return rows.map((row) => ({ ...row, kpis: row.kpis ?? [] }));
 }
 
 export async function buildCompanyImpactReport(
-  prisma: PrismaClient,
+  db: Database,
   userId: string | null | undefined,
   now: Date = new Date(),
 ): Promise<CompanyImpactReport> {
-  const member = await requireMember(prisma, userId);
-  return { companyName: member.companyName, generatedAt: now, programs: await fundedProgramsOf(prisma, member.companyId) };
+  const member = await requireMember(db, userId);
+  return { companyName: member.companyName, generatedAt: now, programs: await fundedProgramsOf(db, member.companyId) };
 }
 
 function rupiah(amount: number): string {
@@ -538,7 +607,18 @@ export type CompanyRetentionResult = {
 /** How many public-form Inquiries one transaction anonymises. */
 const PUBLIC_INQUIRY_BATCH = 200;
 
-type Tx = Prisma.TransactionClient;
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+/**
+ * How long a retention transaction waits for one lock. It had a Prisma
+ * `timeout` of this length, so a lock wait could last that long; without this
+ * it would give up after LOCK_TIMEOUT_MS (src/db/safeguards.ts).
+ */
+const RETENTION_LOCK_TIMEOUT_MS = 30_000;
+
+async function waitForRetentionLocks(tx: Tx): Promise<void> {
+  await tx.execute(sql.raw(`set local lock_timeout = ${RETENTION_LOCK_TIMEOUT_MS}`));
+}
 
 /**
  * Anonymises the given Inquiries and erases their proposal files. The
@@ -556,10 +636,10 @@ type Tx = Prisma.TransactionClient;
  */
 async function anonymiseInquiries(tx: Tx, inquiryIds: string[], now: Date): Promise<void> {
   if (inquiryIds.length === 0) return;
-  const documents = await tx.document.findMany({
-    where: { partnershipInquiryId: { in: inquiryIds } },
-    select: { storagePath: true },
-  });
+  const documents = await tx
+    .select({ storagePath: documentTable.storagePath })
+    .from(documentTable)
+    .where(inArray(documentTable.partnershipInquiryId, inquiryIds));
   const root = documentRoot();
   if (root) {
     for (const { storagePath } of documents) {
@@ -573,7 +653,7 @@ async function anonymiseInquiries(tx: Tx, inquiryIds: string[], now: Date): Prom
     }
   }
   // One statement for every Inquiry; the HMAC placeholder is unique per row.
-  await tx.$executeRaw`
+  await tx.execute(sql`
     UPDATE "PartnershipInquiry"
     SET "contactName" = ${ANONYMISED_NAME},
         "contactEmailHmac" = 'anonymised:' || "id",
@@ -586,8 +666,11 @@ async function anonymiseInquiries(tx: Tx, inquiryIds: string[], now: Date): Prom
         "companyAddressKeyId" = NULL,
         "companyNpwpCiphertext" = NULL,
         "companyNpwpKeyId" = NULL,
-        "contactAnonymisedAt" = ${now}
-    WHERE "id" IN (${Prisma.join(inquiryIds)}) AND "contactAnonymisedAt" IS NULL`;
+        "contactAnonymisedAt" = ${sql.param(now, partnershipInquiry.contactAnonymisedAt)}
+    WHERE "id" IN (${sql.join(
+      inquiryIds.map((id) => sql`${id}`),
+      sql`, `,
+    )}) AND "contactAnonymisedAt" IS NULL`);
 }
 
 /**
@@ -607,62 +690,80 @@ async function anonymiseInquiries(tx: Tx, inquiryIds: string[], now: Date): Prom
  * by itself, once it was filed more than two years ago.
  */
 export async function anonymiseExpiredCompanies(
-  prisma: PrismaClient,
+  db: Database,
   now: Date = new Date(),
 ): Promise<CompanyRetentionResult> {
   const cutoff = new Date(now);
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - COMPANY_RETENTION_YEARS);
 
-  const candidates = await prisma.company.findMany({
-    where: { anonymisedAt: null, createdAt: { lte: cutoff } },
-    select: { id: true },
-  });
+  const candidates = await db
+    .select({ id: companyTable.id })
+    .from(companyTable)
+    .where(and(isNull(companyTable.anonymisedAt), lte(companyTable.createdAt, cutoff)));
 
   let anonymisedCount = 0;
   for (const candidate of candidates) {
-    const done = await prisma.$transaction(
-      async (tx) => {
-        // Lock the company, then judge it again: a member may have joined or an
-        // Inquiry been filed since the candidate list was read, and a join
-        // holds the same lock.
-        const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Company" WHERE id = ${candidate.id} AND "anonymisedAt" IS NULL FOR UPDATE`;
-        if (locked.length === 0) return false;
-        const [company, lastInquiry, lastMember] = await Promise.all([
-          tx.company.findUniqueOrThrow({ where: { id: candidate.id }, select: { createdAt: true } }),
-          tx.partnershipInquiry.aggregate({ where: { companyId: candidate.id }, _max: { createdAt: true } }),
-          tx.companyMembership.aggregate({ where: { companyId: candidate.id }, _max: { createdAt: true } }),
-        ]);
-        const lastActivity = Math.max(
-          company.createdAt.getTime(),
-          lastInquiry._max.createdAt?.getTime() ?? 0,
-          lastMember._max.createdAt?.getTime() ?? 0,
-        );
-        if (lastActivity > cutoff.getTime()) return false;
+    const done = await db.transaction(async (tx) => {
+      await waitForRetentionLocks(tx);
+      // Lock the company, then judge it again: a member may have joined or an
+      // Inquiry been filed since the candidate list was read, and a join
+      // holds the same lock.
+      const { rows: locked } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM "Company" WHERE id = ${candidate.id} AND "anonymisedAt" IS NULL FOR UPDATE`,
+      );
+      if (locked.length === 0) return false;
+      const [company] = await tx
+        .select({ createdAt: companyTable.createdAt })
+        .from(companyTable)
+        .where(eq(companyTable.id, candidate.id))
+        .limit(1);
+      if (!company) throw new Error(`Company ${candidate.id} disappeared while locked`);
+      const [lastInquiry] = await tx
+        .select({ createdAt: max(partnershipInquiry.createdAt) })
+        .from(partnershipInquiry)
+        .where(eq(partnershipInquiry.companyId, candidate.id));
+      const [lastMember] = await tx
+        .select({ createdAt: max(companyMembership.createdAt) })
+        .from(companyMembership)
+        .where(eq(companyMembership.companyId, candidate.id));
+      const lastActivity = Math.max(
+        company.createdAt.getTime(),
+        lastInquiry?.createdAt?.getTime() ?? 0,
+        lastMember?.createdAt?.getTime() ?? 0,
+      );
+      if (lastActivity > cutoff.getTime()) return false;
 
-        await tx.companyMembership.deleteMany({ where: { companyId: candidate.id } });
-        const inquiries = await tx.partnershipInquiry.findMany({
-          where: { companyId: candidate.id, contactAnonymisedAt: null },
-          select: { id: true },
-        });
-        await anonymiseInquiries(tx, inquiries.map((i) => i.id), now);
-        await tx.company.update({ where: { id: candidate.id }, data: { anonymisedAt: now } });
-        return true;
-      },
-      { timeout: 30_000 },
-    );
+      await tx.delete(companyMembership).where(eq(companyMembership.companyId, candidate.id));
+      const inquiries = await tx
+        .select({ id: partnershipInquiry.id })
+        .from(partnershipInquiry)
+        .where(and(eq(partnershipInquiry.companyId, candidate.id), isNull(partnershipInquiry.contactAnonymisedAt)));
+      await anonymiseInquiries(tx, inquiries.map((i) => i.id), now);
+      await tx.update(companyTable).set({ anonymisedAt: now, updatedAt: new Date() }).where(eq(companyTable.id, candidate.id));
+      return true;
+    });
     if (done) anonymisedCount += 1;
   }
 
   let anonymisedInquiryCount = 0;
   for (;;) {
-    const batch = await prisma.partnershipInquiry.findMany({
-      where: { companyId: null, contactAnonymisedAt: null, createdAt: { lte: cutoff } },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
-      take: PUBLIC_INQUIRY_BATCH,
-    });
+    const batch = await db
+      .select({ id: partnershipInquiry.id })
+      .from(partnershipInquiry)
+      .where(
+        and(
+          isNull(partnershipInquiry.companyId),
+          isNull(partnershipInquiry.contactAnonymisedAt),
+          lte(partnershipInquiry.createdAt, cutoff),
+        ),
+      )
+      .orderBy(asc(partnershipInquiry.createdAt))
+      .limit(PUBLIC_INQUIRY_BATCH);
     if (batch.length === 0) break;
-    await prisma.$transaction((tx) => anonymiseInquiries(tx, batch.map((i) => i.id), now), { timeout: 30_000 });
+    await db.transaction(async (tx) => {
+      await waitForRetentionLocks(tx);
+      await anonymiseInquiries(tx, batch.map((i) => i.id), now);
+    });
     anonymisedInquiryCount += batch.length;
     if (batch.length < PUBLIC_INQUIRY_BATCH) break;
   }

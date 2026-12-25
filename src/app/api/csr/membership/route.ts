@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { csrErrorToHttp, joinCompany } from "@/lib/tim-csr";
 
 /**
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { created, ...membership } = await joinCompany(prisma, session.user.id, {
+    const { created, ...membership } = await joinCompany(db, session.user.id, {
       companyName: (body as Record<string, unknown>).companyName,
     });
     return NextResponse.json({ membership }, { status: created ? 201 : 200 });

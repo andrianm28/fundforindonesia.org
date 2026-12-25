@@ -4,7 +4,7 @@ import { sweepStuckLateSettlementRefunds, type RefundSweepResult } from '@/lib/v
 import { anonymiseExpiredCompanies, type CompanyRetentionResult } from '@/lib/tim-csr';
 import { runNotificationQueuePhase, type NotificationQueuePhaseResult } from '@/lib/failed-notifications';
 import { runRecurringDonationBilling, type RecurringBillingResult } from '@/lib/recurring-donations/billing';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import type { Mailer } from '@/lib/mail';
 
 export interface ScheduledJobsResult {
@@ -163,7 +163,7 @@ export async function runScheduledJobsReport(now: Date = new Date(), mailer?: Ma
     sweepStuckLateSettlementRefunds(now),
   );
   const companyRetention = await phase('companyRetention', FALLBACK_RETENTION_SWEEP, () =>
-    anonymiseExpiredCompanies(prisma, now),
+    anonymiseExpiredCompanies(db, now),
   );
   const notificationQueue = await phase('notificationQueue', FALLBACK_NOTIFICATION_QUEUE, () =>
     runNotificationQueuePhase(now, mailer),

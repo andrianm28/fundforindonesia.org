@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
+import { db } from "@/db";
 import { prisma } from "@/lib/prisma";
 import { partnershipInquiryErrorToHttp } from "@/lib/partnership-inquiries";
 import { readInquiryRequestBody } from "@/lib/inquiry-request";
@@ -16,7 +17,7 @@ const NOT_FOUND = () => NextResponse.json({ error: "Not Found" }, { status: 404 
 export async function GET() {
   const session = await getServerSession();
   try {
-    return NextResponse.json(await listCompanyInquiries(prisma, session?.user?.id));
+    return NextResponse.json(await listCompanyInquiries(db, session?.user?.id));
   } catch (error) {
     if (csrErrorToHttp(error)?.status === 404) return NOT_FOUND();
     throw error;
@@ -32,6 +33,7 @@ export async function POST(req: NextRequest) {
   try {
     // Only these fields are read; a company id in the body is ignored.
     const inquiry = await submitCompanyInquiry(
+      db,
       prisma,
       session?.user?.id,
       {

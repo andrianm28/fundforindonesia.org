@@ -11,7 +11,7 @@ vi.mock('@/lib/money/escrow', () => ({
 vi.mock('@/lib/volunteer/refund-sweep', () => ({
   sweepStuckLateSettlementRefunds: vi.fn(),
 }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: { fake: 'db' } }));
 vi.mock('@/lib/failed-notifications', () => ({
   runNotificationQueuePhase: vi.fn(),
 }));
@@ -28,6 +28,7 @@ vi.mock('@/lib/reminders', () => ({
   sendKindAuthorisationExpiryWarnings: vi.fn(),
 }));
 
+import { db } from '@/db';
 import { anonymiseExpiredCompanies } from '@/lib/tim-csr';
 import { runNotificationQueuePhase } from '@/lib/failed-notifications';
 import { runRecurringDonationBilling } from '@/lib/recurring-donations/billing';
@@ -67,7 +68,8 @@ describe('runScheduledJobs', () => {
     expect(mockReleaseMaturedEscrow).toHaveBeenCalledWith(undefined, NOW);
     expect(mockSendCampaignDeadlineReminders).toHaveBeenCalledWith(NOW, undefined);
     expect(mockSendKindAuthorisationExpiryWarnings).toHaveBeenCalledWith(NOW, undefined);
-    expect(mockAnonymiseCompanies).toHaveBeenCalledWith(expect.anything(), NOW);
+    // The retention phase is handed the Drizzle db (drizzle-migration 04).
+    expect(mockAnonymiseCompanies).toHaveBeenCalledWith(db, NOW);
     expect(mockNotificationQueue).toHaveBeenCalledWith(NOW, undefined);
     expect(mockRecurringBilling).toHaveBeenCalledWith(NOW, undefined);
   });

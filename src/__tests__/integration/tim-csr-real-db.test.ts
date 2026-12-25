@@ -7,6 +7,12 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import type { Database } from '@/db';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 
 /**
  * Tim CSR accounts against a REAL Postgres (ticket E9/01, tahap 2; decisions of
@@ -36,6 +42,9 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
 
   const databaseName = `tim_csr_${process.pid}`;
   let prisma: PrismaClient;
+  // The CSR team reads and writes through Drizzle, over the same database.
+  let pool: Pool;
+  let db: Database;
   let session: { user: { id: string; assignments: string[] } } | null = null;
   let lib: typeof import('@/lib/tim-csr');
   let followUp: typeof import('@/lib/partnership-inquiry-followup');
@@ -66,7 +75,10 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
       const original = await importOriginal<typeof import('@/lib/mail')>();
@@ -87,6 +99,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await pool?.end();
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -218,13 +231,13 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
       await prisma.partnershipInquiry.updateMany({ where: { companyId: company.id }, data: { createdAt: long_ago } });
       await prisma.company.update({ where: { id: company.id }, data: { createdAt: long_ago } });
       await prisma.companyMembership.updateMany({ where: { companyId: company.id }, data: { createdAt: long_ago } });
-      await lib.anonymiseExpiredCompanies(prisma, new Date());
+      await lib.anonymiseExpiredCompanies(db, new Date());
       expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).anonymisedAt).not.toBeNull();
 
       const fresh = await makeUser('baru@reaktif.co.id');
       const res = await joinAs(fresh, 'Reaktif Baru');
       expect(res.status).toBe(201);
-      await lib.anonymiseExpiredCompanies(prisma, new Date(Date.now() + 24 * 3600 * 1000));
+      await lib.anonymiseExpiredCompanies(db, new Date(Date.now() + 24 * 3600 * 1000));
       const after = await prisma.company.findUniqueOrThrow({ where: { id: company.id } });
       expect(after.anonymisedAt).toBeNull();
       expect(after.name).toBe('Reaktif Baru');
@@ -385,6 +398,81 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
     });
   });
 
+  /** Locks and races (drizzle-migration 04): each holds a lock first, so both sides are really in flight. */
+  describe('concurrency', () => {
+    /** A session of its own that runs `lock` in an open transaction until `release`. */
+    async function holding(lock: string) {
+      const client = await pool.connect();
+      await client.query('BEGIN');
+      await client.query(lock);
+      return {
+        client,
+        async release() {
+          await client.query('COMMIT');
+          client.release();
+        },
+      };
+    }
+
+    const LONG_AGO = new Date('2015-01-01T00:00:00Z');
+
+    it('two people founding one domain at once make one company, and both are members', async () => {
+      const first = await makeUser('satu@balapan.co.id');
+      const second = await makeUser('dua@balapan.co.id');
+      // SHARE lets both find no company and stops both at the insert.
+      const gate = await holding('LOCK TABLE "Company" IN SHARE MODE');
+      const joins = Promise.all([
+        lib.joinCompany(db, first, { companyName: 'Balapan Satu' }),
+        lib.joinCompany(db, second, { companyName: 'Balapan Dua' }),
+      ]);
+      joins.catch(() => undefined);
+      const waiting = await blockedStatements(pool, 2, joins);
+      await gate.release();
+      const [a, b] = await joins;
+
+      expect(waiting).toHaveLength(2);
+      expect(a.companyId).toBe(b.companyId);
+      expect([a.created, b.created].sort()).toEqual([false, true]);
+      expect(await prisma.company.count({ where: { emailDomain: 'balapan.co.id' } })).toBe(1);
+      expect(await prisma.companyMembership.count({ where: { companyId: a.companyId } })).toBe(2);
+    });
+
+    it('a join waits for the retention lock on the company, and judges it as retention left it', async () => {
+      const company = await prisma.company.create({ data: { name: 'Antre', emailDomain: 'antre.co.id' } });
+      const user = await makeUser('satu@antre.co.id');
+      const retention = await holding(`SELECT id FROM "Company" WHERE id = '${company.id}' FOR UPDATE`);
+      const join = lib.joinCompany(db, user, { companyName: 'Antre Baru' });
+      const waiting = await blockedStatements(pool, 1, join);
+      await retention.client.query(`UPDATE "Company" SET "anonymisedAt" = now() WHERE id = '${company.id}'`);
+      await retention.release();
+
+      // Reactivated, not joined as the company it was before the wait.
+      expect(await join).toMatchObject({ created: true, companyName: 'Antre Baru' });
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]).toMatch(/"Company"[\s\S]*FOR UPDATE/);
+    });
+
+    it('retention waits for a join in flight and then counts its member as activity', async () => {
+      const company = await prisma.company.create({
+        data: { name: 'Sibuk', emailDomain: 'sibuk.co.id', createdAt: LONG_AGO },
+      });
+      const user = await makeUser('satu@sibuk.co.id');
+      const join = await holding(`SELECT id FROM "Company" WHERE id = '${company.id}' FOR UPDATE`);
+      const run = lib.anonymiseExpiredCompanies(db, new Date());
+      const waiting = await blockedStatements(pool, 1, run);
+      await join.client.query(
+        `INSERT INTO "CompanyMembership" (id, "companyId", "userId") VALUES ('m-sibuk', '${company.id}', '${user}')`,
+      );
+      await join.release();
+      await run;
+
+      expect(waiting).toHaveLength(1);
+      expect(waiting[0]).toMatch(/"Company"[\s\S]*FOR UPDATE/);
+      expect(await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).toMatchObject({ anonymisedAt: null });
+      expect(await prisma.companyMembership.count({ where: { companyId: company.id } })).toBe(1);
+    });
+  });
+
   describe('retention', () => {
     const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -399,11 +487,11 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
       await prisma.company.update({ where: { id: company.id }, data: { createdAt: filedAt } });
       await prisma.companyMembership.updateMany({ where: { companyId: company.id }, data: { createdAt: filedAt } });
 
-      const early = await lib.anonymiseExpiredCompanies(prisma, new Date(filedAt.getTime() + 2 * YEAR_MS - 24 * 3600 * 1000));
+      const early = await lib.anonymiseExpiredCompanies(db, new Date(filedAt.getTime() + 2 * YEAR_MS - 24 * 3600 * 1000));
       expect(early.anonymisedCount).toBe(0);
       expect((await prisma.partnershipInquiry.findFirstOrThrow({ where: { companyId: company.id } })).contactName).toBe('Lia Eta');
 
-      const late = await lib.anonymiseExpiredCompanies(prisma, new Date(filedAt.getTime() + 2 * YEAR_MS + 2 * 24 * 3600 * 1000));
+      const late = await lib.anonymiseExpiredCompanies(db, new Date(filedAt.getTime() + 2 * YEAR_MS + 2 * 24 * 3600 * 1000));
       expect(late.anonymisedCount).toBe(1);
 
       const inquiry = await prisma.partnershipInquiry.findFirstOrThrow({ where: { companyId: company.id } });
@@ -422,7 +510,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
 
       // Idempotent: running again later leaves this company's stamp as it was.
       const stamp = (await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).anonymisedAt;
-      await lib.anonymiseExpiredCompanies(prisma, new Date(filedAt.getTime() + 3 * YEAR_MS));
+      await lib.anonymiseExpiredCompanies(db, new Date(filedAt.getTime() + 3 * YEAR_MS));
       expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).anonymisedAt).toEqual(stamp);
     });
 
@@ -433,7 +521,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
       await file(member, programId, 'Masih aktif');
       const company = await prisma.company.findUniqueOrThrow({ where: { emailDomain: 'theta.co.id' } });
       await prisma.company.update({ where: { id: company.id }, data: { createdAt: new Date('2020-01-01T00:00:00Z') } });
-      const result = await lib.anonymiseExpiredCompanies(prisma, new Date(Date.now() + 24 * 3600 * 1000));
+      const result = await lib.anonymiseExpiredCompanies(db, new Date(Date.now() + 24 * 3600 * 1000));
       expect(result.anonymisedCount).toBe(0);
       expect((await prisma.partnershipInquiry.findFirstOrThrow({ where: { companyId: company.id } })).contactName).toBe('Mia Theta');
     });
@@ -463,7 +551,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
           ...sealInquiryContactEmail('baru@baru.example'),
         },
       });
-      await lib.anonymiseExpiredCompanies(prisma, new Date());
+      await lib.anonymiseExpiredCompanies(db, new Date());
       expect((await prisma.partnershipInquiry.findUniqueOrThrow({ where: { id: old.id } })).contactName).toBe('[dianonimkan]');
       expect((await prisma.partnershipInquiry.findUniqueOrThrow({ where: { id: recent.id } })).contactName).toBe('Orang Baru');
     });

@@ -1,9 +1,15 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { insertWithContact } from '@/db/contact-writes';
+import * as relations from '@/db/relations';
+import * as schema from '@/db/schema';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 import { anonymiseExpiredCompanies } from './tim-csr';
 
 /**
@@ -12,6 +18,9 @@ import { anonymiseExpiredCompanies } from './tim-csr';
  * proposal PDF goes too (the bytes; the Document row stays, "documents are
  * never deleted"), and an Inquiry filed on the public form, which belongs to
  * no company, follows the same two-year period from the day it was filed.
+ *
+ * Against a real Postgres (drizzle-migration 04): the statements run through
+ * Drizzle, and every one of them is recorded.
  */
 
 const NOW = new Date('2026-11-09T00:00:00Z');
@@ -27,75 +36,85 @@ const PATH_B = `bb/${'b'.repeat(64)}`;
 const PATH_C = `cc/${'c'.repeat(64)}`;
 const PATH_D = `dd/${'d'.repeat(64)}`;
 
-function makeDb(seed: {
+let real: RealDrizzleDb;
+let db: Database;
+const statements: string[] = [];
+
+beforeAll(async () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[tim csr retention] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+    return;
+  }
+  useFieldKeys();
+  real = await createRealDrizzleDb('csr_retention');
+  db = drizzle({
+    client: real.pool,
+    schema: { ...schema, ...relations },
+    logger: { logQuery: (query) => statements.push(query) },
+  }) as Database;
+  // The database refuses such a path itself; dropped so that a row CAN name one
+  // and the module's own refusal is what is tested.
+  await real.pool.query(`ALTER TABLE "Document" DROP CONSTRAINT IF EXISTS "Document_storagePath_relative"`);
+}, 120_000);
+
+afterAll(async () => {
+  await real?.drop();
+});
+
+async function makeDb(seed: {
   companies: Array<{ id: string; createdAt: Date; anonymisedAt: Date | null }>;
   inquiries: Inquiry[];
   documents: Doc[];
 }) {
-  const state = { ...seed, anonymisedByRaw: [] as string[], membershipsDeleted: [] as string[] };
-  const tx = {
-    $queryRaw: async (_s: TemplateStringsArray, id: string) =>
-      state.companies.filter((c) => c.id === id && c.anonymisedAt === null).map((c) => ({ id: c.id })),
-    $executeRaw: async (_s: TemplateStringsArray, ...values: unknown[]) => {
-      // The ids ride in a Prisma.join fragment; the guard columns are in the SQL text.
-      const fragment = values.find((v) => typeof v === 'object' && v !== null && 'values' in v) as { values: string[] };
-      const sql = _s.join('?');
-      expect(sql).toContain('"contactAnonymisedAt" IS NULL');
-      for (const row of state.inquiries) {
-        if (fragment.values.includes(row.id) && row.contactAnonymisedAt === null) {
-          row.contactAnonymisedAt = values.find((v) => v instanceof Date) as Date;
-          state.anonymisedByRaw.push(row.id);
-        }
-      }
-      return fragment.values.length;
+  await db.execute(sql`TRUNCATE "Company", "Program", "PartnershipInquiry", "Document", "User" CASCADE`);
+  statements.length = 0;
+  await db.insert(schema.program).values({
+    id: 'program',
+    slug: 'program',
+    title: 'Program',
+    sector: 'HEALTH',
+    problem: 'Masalah',
+    beneficiaries: '200 anak',
+    location: 'Kupang',
+    activities: 'Klinik',
+    budget: 1,
+    timeline: '2027',
+  });
+  for (const c of seed.companies) {
+    await db.insert(schema.company).values({ ...c, name: c.id, emailDomain: `${c.id}.co.id` });
+  }
+  for (const inquiry of seed.inquiries) {
+    await insertWithContact(db, 'partnershipInquiry', {
+      ...inquiry,
+      programId: 'program',
+      companyName: 'PT',
+      contactName: 'Orang',
+      needs: 'n',
+      contactEmail: `${inquiry.id}@example.org`,
+    });
+  }
+  for (const d of seed.documents) {
+    await db.insert(schema.document).values({
+      ...d,
+      label: 'Proposal',
+      contentType: 'application/pdf',
+      sizeBytes: PDF.length,
+    });
+  }
+  statements.length = 0;
+  return {
+    async documentCount() {
+      return (await db.select().from(schema.document)).length;
     },
-    company: {
-      findUniqueOrThrow: async ({ where }: { where: { id: string } }) => state.companies.find((c) => c.id === where.id)!,
-      update: async ({ where, data }: { where: { id: string }; data: { anonymisedAt: Date } }) => {
-        state.companies.find((c) => c.id === where.id)!.anonymisedAt = data.anonymisedAt;
-      },
+    /** The Inquiries this run stamped: anonymised, at the run's own time. */
+    async anonymisedAt(now: Date) {
+      const rows = await db.select().from(schema.partnershipInquiry);
+      return rows.filter((r) => r.contactAnonymisedAt?.getTime() === now.getTime()).map((r) => r.id);
     },
-    companyMembership: {
-      aggregate: async () => ({ _max: { createdAt: null } }),
-      deleteMany: async ({ where }: { where: { companyId: string } }) => {
-        state.membershipsDeleted.push(where.companyId);
-      },
-    },
-    partnershipInquiry: {
-      aggregate: async ({ where }: { where: { companyId: string } }) => ({
-        _max: {
-          createdAt: state.inquiries
-            .filter((i) => i.companyId === where.companyId)
-            .reduce<Date | null>((max, i) => (!max || i.createdAt > max ? i.createdAt : max), null),
-        },
-      }),
-      findMany: async ({ where, take }: { where: Record<string, unknown>; take?: number }) => {
-        const createdLte = (where.createdAt as { lte?: Date } | undefined)?.lte;
-        const rows = state.inquiries.filter(
-          (i) =>
-            (!('companyId' in where) || i.companyId === where.companyId) &&
-            (!('contactAnonymisedAt' in where) || i.contactAnonymisedAt === where.contactAnonymisedAt) &&
-            (!createdLte || i.createdAt <= createdLte),
-        );
-        return rows.slice(0, take ?? rows.length).map((i) => ({ id: i.id }));
-      },
-    },
-    document: {
-      findMany: async ({ where }: { where: { partnershipInquiryId: { in: string[] } } }) =>
-        state.documents
-          .filter((d) => d.partnershipInquiryId && where.partnershipInquiryId.in.includes(d.partnershipInquiryId))
-          .map((d) => ({ storagePath: d.storagePath })),
+    async inquiry(id: string) {
+      return (await db.select().from(schema.partnershipInquiry)).find((r) => r.id === id)!;
     },
   };
-  const prisma = {
-    company: {
-      findMany: async ({ where }: { where: { createdAt: { lte: Date } } }) =>
-        state.companies.filter((c) => c.anonymisedAt === null && c.createdAt <= where.createdAt.lte).map((c) => ({ id: c.id })),
-    },
-    partnershipInquiry: tx.partnershipInquiry,
-    $transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
-  };
-  return { state, prisma: prisma as unknown as PrismaClient };
 }
 
 let root: string;
@@ -121,10 +140,10 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe('anonymiseExpiredCompanies: proposal documents', () => {
+describe.skipIf(!TEST_DATABASE_URL)('anonymiseExpiredCompanies: proposal documents', () => {
   it('erases the stored file of an expired company Inquiry, and nobody else files', async () => {
     await Promise.all([PATH_A, PATH_B].map(put));
-    const { prisma, state } = makeDb({
+    const state = await makeDb({
       companies: [
         { id: 'co-old', createdAt: OLD, anonymisedAt: null },
         { id: 'co-new', createdAt: RECENT, anonymisedAt: null },
@@ -139,47 +158,68 @@ describe('anonymiseExpiredCompanies: proposal documents', () => {
       ],
     });
 
-    const result = await anonymiseExpiredCompanies(prisma, NOW);
+    const result = await anonymiseExpiredCompanies(db, NOW);
 
     expect(result.anonymisedCount).toBe(1);
     expect(await exists(PATH_A)).toBe(false);
     expect(await exists(PATH_B)).toBe(true);
-    // The Document row is never deleted: the fake has no delete, so a call would have thrown.
-    expect(state.documents).toHaveLength(2);
-    expect(state.anonymisedByRaw).toEqual(['inq-old']);
+    // The Document row is never deleted.
+    expect(await state.documentCount()).toBe(2);
+    expect(await state.anonymisedAt(NOW)).toEqual(['inq-old']);
+    // The raw wipe clears every contact column, and only a row not yet wiped.
+    expect(await state.inquiry('inq-old')).toMatchObject({
+      contactName: '[dianonimkan]',
+      contactEmailHmac: 'anonymised:inq-old',
+      contactEmailHmacKeyId: 'anonymised',
+      contactEmailCiphertext: '',
+      contactEmailKeyId: 'anonymised',
+      contactPhoneCiphertext: null,
+      contactPhoneKeyId: null,
+      companyAddressCiphertext: null,
+      companyAddressKeyId: null,
+      companyNpwpCiphertext: null,
+      companyNpwpKeyId: null,
+    });
+    const wipes = statements.filter((q) => q.includes('UPDATE "PartnershipInquiry"'));
+    expect(wipes).toHaveLength(1);
+    expect(wipes[0]).toContain('"contactAnonymisedAt" IS NULL');
+    // The Company is locked before it is judged, and a lock may be waited on
+    // as long as the transaction's Prisma timeout allowed.
+    expect(statements.some((q) => q.includes('FROM "Company"') && q.includes('FOR UPDATE'))).toBe(true);
+    expect(statements).toContain('set local lock_timeout = 30000');
   });
 
   it('is idempotent: a file already gone is not an error, and a second run changes nothing', async () => {
-    const { prisma } = makeDb({
+    await makeDb({
       companies: [{ id: 'co-old', createdAt: OLD, anonymisedAt: null }],
       inquiries: [{ id: 'inq-old', companyId: 'co-old', createdAt: OLD, contactAnonymisedAt: null }],
       documents: [{ id: 'doc-old', partnershipInquiryId: 'inq-old', storagePath: PATH_A }],
     });
 
-    await expect(anonymiseExpiredCompanies(prisma, NOW)).resolves.toMatchObject({ anonymisedCount: 1 });
-    await expect(anonymiseExpiredCompanies(prisma, NOW)).resolves.toMatchObject({ anonymisedCount: 0 });
+    await expect(anonymiseExpiredCompanies(db, NOW)).resolves.toMatchObject({ anonymisedCount: 1 });
+    await expect(anonymiseExpiredCompanies(db, NOW)).resolves.toMatchObject({ anonymisedCount: 0 });
   });
 
   it('never touches a path outside the store, even if a row names one', async () => {
     const outside = join(root, '..', 'retention-outside.txt');
     await writeFile(outside, 'keep');
-    const { prisma } = makeDb({
+    await makeDb({
       companies: [{ id: 'co-old', createdAt: OLD, anonymisedAt: null }],
       inquiries: [{ id: 'inq-old', companyId: 'co-old', createdAt: OLD, contactAnonymisedAt: null }],
       documents: [{ id: 'doc-old', partnershipInquiryId: 'inq-old', storagePath: '../retention-outside.txt' }],
     });
 
-    await anonymiseExpiredCompanies(prisma, NOW);
+    await anonymiseExpiredCompanies(db, NOW);
 
     expect(await readFile(outside, 'utf8')).toBe('keep');
     await rm(outside, { force: true });
   });
 });
 
-describe('anonymiseExpiredCompanies: Inquiries from the public form (no company)', () => {
+describe.skipIf(!TEST_DATABASE_URL)('anonymiseExpiredCompanies: Inquiries from the public form (no company)', () => {
   it('anonymises one filed more than two years ago, with its proposal file, and keeps a recent one', async () => {
     await Promise.all([PATH_C, PATH_D].map(put));
-    const { prisma, state } = makeDb({
+    const state = await makeDb({
       companies: [],
       inquiries: [
         { id: 'pub-old', companyId: null, createdAt: OLD, contactAnonymisedAt: null },
@@ -191,9 +231,9 @@ describe('anonymiseExpiredCompanies: Inquiries from the public form (no company)
       ],
     });
 
-    const result = await anonymiseExpiredCompanies(prisma, NOW);
+    const result = await anonymiseExpiredCompanies(db, NOW);
 
-    expect(state.anonymisedByRaw).toEqual(['pub-old']);
+    expect(await state.anonymisedAt(NOW)).toEqual(['pub-old']);
     expect(result.anonymisedInquiryCount).toBe(1);
     expect(await exists(PATH_C)).toBe(false);
     expect(await exists(PATH_D)).toBe(true);
@@ -201,29 +241,31 @@ describe('anonymiseExpiredCompanies: Inquiries from the public form (no company)
 
   it('uses the same cutoff as a company: two years minus a day is kept, two years plus a day is not', async () => {
     const filed = new Date('2024-11-10T00:00:00Z');
-    const { prisma, state } = makeDb({
+    const state = await makeDb({
       companies: [],
       inquiries: [{ id: 'pub', companyId: null, createdAt: filed, contactAnonymisedAt: null }],
       documents: [],
     });
 
-    await anonymiseExpiredCompanies(prisma, NOW);
-    expect(state.anonymisedByRaw).toEqual([]);
+    await anonymiseExpiredCompanies(db, NOW);
+    expect((await state.inquiry('pub')).contactAnonymisedAt).toBeNull();
 
-    await anonymiseExpiredCompanies(prisma, new Date('2026-11-12T00:00:00Z'));
-    expect(state.anonymisedByRaw).toEqual(['pub']);
+    const later = new Date('2026-11-12T00:00:00Z');
+    await anonymiseExpiredCompanies(db, later);
+    // The stamp is the run's own instant, in UTC, as Prisma wrote it.
+    expect(await state.anonymisedAt(later)).toEqual(['pub']);
   });
 
   it('does not touch a public Inquiry that is already anonymised', async () => {
-    const { prisma, state } = makeDb({
+    const state = await makeDb({
       companies: [],
       inquiries: [{ id: 'pub', companyId: null, createdAt: OLD, contactAnonymisedAt: OLD }],
       documents: [],
     });
 
-    const result = await anonymiseExpiredCompanies(prisma, NOW);
+    const result = await anonymiseExpiredCompanies(db, NOW);
 
     expect(result.anonymisedInquiryCount).toBe(0);
-    expect(state.anonymisedByRaw).toEqual([]);
+    expect(await state.inquiry('pub')).toMatchObject({ contactName: 'Orang', contactAnonymisedAt: OLD });
   });
 });
