@@ -57,6 +57,15 @@ const NOW = new Date('2026-09-25T12:00:00Z');
 const YESTERDAY = new Date('2026-09-24T12:00:00Z');
 const TOMORROW = new Date('2026-09-26T12:00:00Z');
 
+/** A Prayer nobody moderated away, whose Donation settled with real money. */
+const PUBLIC_PRAYER = {
+  hidden: false,
+  deletedAt: null,
+  donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
+};
+/** The Campaigns a platform-wide feed may name, before the Demo rule (zakat is off by default). */
+const FEED_CAMPAIGN = { lifecycleStatus: { in: ['ACTIVE', 'EXPIRED', 'COMPLETED'] }, kind: { not: 'ZAKAT' } };
+
 function campaign(slug: string, overrides: Partial<CampaignRow> = {}): CampaignRow {
   return campaignRow({ id: slug, slug, title: slug, lifecycleStatus: 'ACTIVE', ...overrides });
 }
@@ -141,7 +150,7 @@ describe('the home page and a Demo Campaign', () => {
     await HomePage();
 
     const { where } = holder.prayerFindMany.mock.calls[0][0];
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { isDemo: false } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
   });
 });
 
@@ -165,7 +174,7 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS on (prd-compliance 56)', () => 
     expect(campaignsPassedTo(page, UrgentCampaigns)[0].sort()).toEqual(['active', 'demo-urgent']);
 
     const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: {} });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN });
   });
 });
 
@@ -196,7 +205,7 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
     expect(campaignsPassedTo(page, UrgentCampaigns)).toEqual([['demo-urgent']]);
     expect(campaignsPassedTo(page, CampaignGrid)).toEqual([['demo-urgent'], ['demo-urgent']]);
     const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: {} });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN });
   });
 
   it('shows no Demo Campaign in any list, and the Prayer Wall names none, once a real Campaign is Active', async () => {
@@ -213,7 +222,7 @@ describe('the home page with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
     expect(campaignsPassedTo(page, UrgentCampaigns)).toEqual([['real']]);
     expect(campaignsPassedTo(page, CampaignGrid)).toEqual([['real'], ['real']]);
     const { where } = holder.prayerFindMany.mock.calls.at(-1)![0];
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { isDemo: false } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
   });
 
   it('decides once for the whole page, with one bounded read of the Campaigns', async () => {
@@ -338,7 +347,7 @@ describe('the home page uses the Admin curation (PKS pemenuhan 15)', () => {
     const page = await HomePage();
 
     const { where } = holder.highlightFindMany.mock.calls[0][0];
-    expect(where).toEqual({ prayer: { hidden: false, deletedAt: null, campaign: { isDemo: false } } });
+    expect(where).toEqual({ prayer: { ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } } });
     const [props] = elementsOf<{ prayers: Array<{ id: string }> }>(page, PrayerHighlights);
     expect(props.prayers.map((p) => p.id)).toEqual(['p2', 'p1']);
   });

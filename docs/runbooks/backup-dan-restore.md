@@ -68,7 +68,24 @@ Tujuan: satu salinan di luar host dan di luar akun/disk yang sama. Alat dan tuju
 1. Enkripsi dump **sebelum** keluar dari host, dengan alat dan kunci milik owner (misalnya `age` atau `gpg`). Dump berisi data pribadi, termasuk kolom terenkripsi aplikasi. Kunci enkripsi backup disimpan **terpisah** dari backup dan dari host.
 2. Salin berkas terenkripsi beserta `.sha256`-nya ke tujuan offsite dengan kredensial yang hanya punya hak tulis/tambah (bukan hak hapus) bila penyedianya mendukung.
 3. Retensi di sisi offsite diatur oleh kebijakan penyimpanan di sana (lifecycle), bukan oleh skrip di host, agar host yang terkompromi tidak bisa menghapus semuanya.
-4. Salin juga volume **uploads** (berkas unggahan tidak ada dalam dump database): arsipkan isi volume `uploads` (di compose: `/app/public/uploads`) dengan `tar` lewat container sementara yang memasang volume itu read-only, lalu enkripsi dan salin dengan cara yang sama. Contoh: `docker run --rm -v <nama-volume-uploads>:/data:ro -v "$OUT":/out alpine tar czf /out/$(date -u +%Y%m%d)-uploads.tgz -C /data .`
+4. Salin juga **kedua volume berkas**; isinya tidak ada dalam dump database:
+
+   | Volume di compose | Isi | Nama volume di host |
+   | --- | --- | --- |
+   | `uploads` (`/app/public/uploads`) | gambar publik Campaign dan lembaga | lihat `docker-compose.prod.yml` |
+   | `private_documents` (`/app/private-documents`) | KTP, akta, dan dokumen verifikasi atau pencairan | `ffi_private_documents` |
+
+   Arsipkan masing-masing dengan `tar` lewat container sementara yang memasang volume itu read-only, lalu enkripsi dan salin dengan cara yang sama:
+
+   ```bash
+   umask 077
+   for v in <nama-volume-uploads> ffi_private_documents; do
+     docker volume inspect "$v" > /dev/null || exit 1   # tanpa ini, nama yang salah ketik membuat volume kosong baru
+     docker run --rm -v "$v":/data:ro -v "$OUT":/out alpine tar czf "/out/$(date -u +%Y%m%d)-$v.tgz" -C /data .
+   done
+   ```
+
+   `private_documents` berisi dokumen identitas: arsipnya **wajib** terenkripsi sebelum keluar dari host, dan salinan yang belum terenkripsi dihapus dari host setelah salinan offsite terverifikasi. Bila volume ini hilang, baris `Document` tetap ada tetapi berkasnya tidak bisa dibuka lagi.
 5. Simpan **key `FIELD_*`** (lihat `restore.md`) di tempat aman yang terpisah. Dump tanpa key itu terpulihkan tetapi kolom terenkripsi tidak terbaca.
 
 Tambahkan langkah salin offsite ke akhir skrip (atau unit systemd terpisah) supaya satu kegagalan terlihat di `backup.log`.
@@ -129,7 +146,7 @@ Pemeriksaan yang diharapkan (rinci di `restore.md`, langkah 4 sampai 6):
 
    Keduanya harus sama persis. Selisih berapa pun adalah temuan serius: hentikan, jangan menandai drill lulus, dan telusuri dengan `docs/runbooks/payment-reconciliation.md`.
 4. **Migrasi lengkap**: `SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL;` harus 0, dan jumlah barisnya sama dengan jumlah folder di `prisma/migrations` pada commit yang berjalan.
-5. **Uploads**: pulihkan arsip uploads ke volume sementara dan cocokkan jumlah berkas dengan produksi (`find . -type f | wc -l` di kedua sisi).
+5. **Uploads dan dokumen privat**: pulihkan kedua arsip ke volume sementara dan cocokkan jumlah berkas dengan produksi (`find . -type f | wc -l` di kedua sisi). Hapus volume sementara dokumen privat segera setelah drill.
 6. **Kunci**: bila aplikasi dijalankan terhadap hasil restore, uji dekripsi satu baris dengan key `FIELD_*` (lihat `restore.md`, langkah 7).
 
 Bersihkan: `docker rm -f ffi-drill`, hapus dump dan salinan dekripsinya dari mesin kerja. Catat hasil (tanggal, umur dump, durasi, hasil tiap pemeriksaan, pelaksana) tanpa data pribadi dan tanpa nilai rahasia.

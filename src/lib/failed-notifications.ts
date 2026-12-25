@@ -9,7 +9,7 @@ import {
   payloadAad,
 } from '@/lib/mail/failed-queue';
 import { NotificationNotFoundError, NotificationNotResendableError } from '@/lib/money/errors';
-import { WEBHOOK_OUTCOMES_NEEDING_REVIEW } from '@/lib/money/payment-reconciliation';
+import { webhookEventNeedsReviewWhere } from '@/lib/money/payment-reconciliation';
 import { publicUrl } from '@/lib/public-url';
 
 export { MAX_NOTIFICATION_ATTEMPTS };
@@ -369,8 +369,8 @@ async function purgeExpired(now: Date): Promise<number> {
  * The scheduled-jobs phase (src/lib/scheduled-jobs.ts): retry what is due, then
  * tell the Admins at most once an hour per kind if
  *  - `notification_queue`: a notification is DEAD (or PENDING rows pile up), or
- *  - `webhook_review`: a webhook event needing review, or a charge with no
- *    Payment, arrived in the last day and nobody has closed it.
+ *  - `webhook_review`: a webhook event needing review (unfinished ones
+ *    included), or a charge with no Payment, arrived in the last day and nobody has closed it.
  * Also deletes rows past retention (purgeExpired).
  * Sent from this phase rather than from the webhook handler, so the handler's
  * hot path is untouched and the delay is one job interval (15 minutes).
@@ -391,10 +391,10 @@ export async function runNotificationQueuePhase(
     prisma.failedNotification.count({ where: { status: 'PENDING' } }),
     prisma.failedNotification.count({ where: { status: 'DEAD' } }),
     prisma.webhookEvent.count({
-      where: { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] }, resolvedAt: null, receivedAt: { gte: since } },
+      where: { ...webhookEventNeedsReviewWhere(now), receivedAt: { gte: since } },
     }),
     prisma.chargeWriteFailure.count({ where: { resolvedAt: null, createdAt: { gte: since } } }),
-    prisma.webhookEvent.count({ where: { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] }, resolvedAt: null } }),
+    prisma.webhookEvent.count({ where: webhookEventNeedsReviewWhere(now) }),
     prisma.chargeWriteFailure.count({ where: { resolvedAt: null } }),
   ]);
 

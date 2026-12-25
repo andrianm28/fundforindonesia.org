@@ -15,11 +15,16 @@ const GOOD: Record<string, string> = {
   FIELD_HMAC_KEY: HMAC,
   FIELD_HMAC_KEY_ID: 'hmac-k1',
   JOBS_SECRET: 'jobs-secret-long-enough',
+  SMTP_HOST: 'smtp.example.test',
+  SMTP_PORT: '465',
+  SMTP_USER: 'relay-user',
+  SMTP_PASSWORD: 'relay-password',
+  MAIL_FROM: 'no-reply@example.test',
 };
 
 /** Stub the whole relevant environment: GOOD, then overrides ('' unsets). */
 function env(overrides: Record<string, string> = {}) {
-  const all = { RATE_LIMIT_SECRET: '', ALLOW_LOCAL_AUTH_URL: '', ...GOOD, ...overrides };
+  const all = { RATE_LIMIT_SECRET: '', ALLOW_LOCAL_AUTH_URL: '', BETA_SANDBOX: '', MAIL_PROVIDER: '', SMTP_SECURE: '', ...GOOD, ...overrides };
   for (const [k, v] of Object.entries(all)) vi.stubEnv(k, v);
 }
 
@@ -50,6 +55,39 @@ describe('assertProductionEnv', () => {
       });
       expect(() => assertProductionEnv()).not.toThrow();
     }
+  });
+
+  describe('email: the only way an Admin or Verifier signs in (ADR 0026)', () => {
+    it.each(['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM'])('fails when %s is missing', (name) => {
+      env({ [name]: '' });
+      expect(() => assertProductionEnv()).toThrow(new RegExp(`login codes.*${name}`));
+    });
+
+    it('fails for a Mailer that delivers nothing or does not exist', () => {
+      env({ MAIL_PROVIDER: 'mock' });
+      expect(() => assertProductionEnv()).toThrow(/MAIL_PROVIDER/);
+      env({ MAIL_PROVIDER: 'sendgrid' });
+      expect(() => assertProductionEnv()).toThrow(/MAIL_PROVIDER/);
+    });
+
+    it('names a malformed variable without echoing what it holds', () => {
+      env({ SMTP_PORT: 'a-password-pasted-here' });
+      expect(() => assertProductionEnv()).toThrow(/SMTP_PORT/);
+      try {
+        assertProductionEnv();
+      } catch (e) {
+        expect(String(e)).not.toContain('a-password-pasted-here');
+      }
+    });
+
+    it.each([
+      ['the beta and staging, where nobody real signs in', { BETA_SANDBOX: 'true' }],
+      ['CI and the image smoke test on localhost', { ALLOW_LOCAL_AUTH_URL: '1' }],
+    ])('is not demanded of %s', (_label, marker) => {
+      env({ SMTP_HOST: '', SMTP_USER: '', SMTP_PASSWORD: '', MAIL_FROM: '', ...marker });
+      // The beta has requirements of its own; none of them may be email.
+      expect(() => assertProductionEnv()).not.toThrow(/login codes|MAIL_PROVIDER/);
+    });
   });
 
   describe('field keys (ADR 0012)', () => {

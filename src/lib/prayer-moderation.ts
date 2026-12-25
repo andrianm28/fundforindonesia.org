@@ -4,21 +4,29 @@ import type { Prisma } from '@/generated/prisma/client';
  * Prayer (doa) moderation (PKS Pasal 3.7c). A Verifier or an Admin may hide a
  * Prayer, show it again, or delete it (a soft delete: the row stays, with who
  * and when). A hidden or deleted Prayer is out of every public list.
- *
- * `publicPrayerWhere()` is THE public rule: every reader that shows Prayers to
- * visitors (the Campaign page and Prayer Wall feeds, the home page, Aamiin)
- * spreads it into its query; nobody writes `hidden: false` themselves.
  */
 export const PRAYER_MODERATION_ACTIONS = ['hide', 'show', 'delete'] as const;
 export type PrayerModerationAction = (typeof PRAYER_MODERATION_ACTIONS)[number];
 
-export function publicPrayerWhere(): Prisma.PrayerWhereInput {
-  return { hidden: false, deletedAt: null };
-}
-
-/** The same rule for a Prayer already in hand. */
-export function isPublicPrayer(prayer: { hidden: boolean; deletedAt: Date | null }): boolean {
-  return !prayer.hidden && !prayer.deletedAt;
+/**
+ * THE public Prayer rule. Every reader that shows Prayers to visitors (the
+ * Campaign page and Prayer Wall feeds, the home page, Aamiin) spreads it into
+ * its query; nobody writes `hidden: false` themselves. A Prayer is public when
+ *  - no moderator hid or deleted it;
+ *  - its Donation settled with real money. The row is written at checkout,
+ *    before anything is paid (src/app/api/donations/route.ts), so the rule, not
+ *    the row's existence, is what makes it a Donor's. A sandbox Payment does
+ *    not count (src/lib/money/counted-payment.ts).
+ *
+ * Which Campaigns a platform-wide feed may name is a separate rule:
+ * `feedCampaignWhere` in src/lib/subject-guard.ts.
+ */
+export function publicPrayerWhere() {
+  return {
+    hidden: false,
+    deletedAt: null,
+    donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
+  } satisfies Prisma.PrayerWhereInput;
 }
 
 /**

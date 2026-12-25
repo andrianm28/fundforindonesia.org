@@ -22,6 +22,15 @@ const mockFindMany = vi.mocked(prisma.prayer.findMany);
 const mockCount = vi.mocked(prisma.prayer.count);
 const mockRealActive = vi.mocked(prisma.campaign.findFirst);
 
+/** A Prayer nobody moderated away, whose Donation settled with real money. */
+const PUBLIC_PRAYER = {
+  hidden: false,
+  deletedAt: null,
+  donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
+};
+/** The Campaigns a platform-wide feed may name, before the Demo rule (zakat is off by default). */
+const FEED_CAMPAIGN = { lifecycleStatus: { in: ['ACTIVE', 'EXPIRED', 'COMPLETED'] }, kind: { not: 'ZAKAT' } };
+
 function createRequest(url: string): NextRequest {
   return new NextRequest(new URL(url, 'http://localhost:3000'));
 }
@@ -252,8 +261,8 @@ describe('GET /api/prayers', () => {
     // Every entry in this feed links to the Campaign it names, so the feed
     // may not name one that no public list shows (CONTEXT.md, Demo Campaign).
     const { where } = mockFindMany.mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { isDemo: false } });
-    expect(mockCount).toHaveBeenCalledWith({ where: { hidden: false, deletedAt: null, campaign: { isDemo: false } } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
+    expect(mockCount).toHaveBeenCalledWith({ where: { ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } } });
   });
 
   it('answers about the one Campaign asked for by slug, Demo or not', async () => {
@@ -266,7 +275,7 @@ describe('GET /api/prayers', () => {
     // That Campaign's own page is still open and badges itself, so its
     // Prayers stay where the page shows them.
     const { where } = mockFindMany.mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { slug: 'bantu-anak' } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { slug: 'bantu-anak' } });
   });
 
   it('returns 500 on database error', async () => {
@@ -304,8 +313,8 @@ describe('GET /api/prayers with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
     await GET(createRequest('http://localhost:3000/api/prayers'));
 
     const { where } = mockFindMany.mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: {} });
-    expect(mockCount).toHaveBeenCalledWith({ where: { hidden: false, deletedAt: null, campaign: {} } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN });
+    expect(mockCount).toHaveBeenCalledWith({ where: { ...PUBLIC_PRAYER, campaign: FEED_CAMPAIGN } });
   });
 
   it('names none once a real Campaign is Active', async () => {
@@ -314,15 +323,15 @@ describe('GET /api/prayers with SHOW_DEMO_CAMPAIGNS=auto (rilis-1 91)', () => {
     await GET(createRequest('http://localhost:3000/api/prayers'));
 
     const { where } = mockFindMany.mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { isDemo: false } });
-    expect(mockCount).toHaveBeenCalledWith({ where: { hidden: false, deletedAt: null, campaign: { isDemo: false } } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } });
+    expect(mockCount).toHaveBeenCalledWith({ where: { ...PUBLIC_PRAYER, campaign: { ...FEED_CAMPAIGN, isDemo: false } } });
   });
 
   it('answers about the one Campaign asked for by slug without asking whether a real one is Active', async () => {
     await GET(createRequest('http://localhost:3000/api/prayers?campaignSlug=bantu-anak'));
 
     const { where } = mockFindMany.mock.calls[0][0] as { where: Record<string, unknown> };
-    expect(where).toEqual({ hidden: false, deletedAt: null, campaign: { slug: 'bantu-anak' } });
+    expect(where).toEqual({ ...PUBLIC_PRAYER, campaign: { slug: 'bantu-anak' } });
     expect(mockRealActive).not.toHaveBeenCalled();
   });
 });

@@ -192,7 +192,7 @@ describe("docker-compose.prod.yml env passthrough", () => {
   /** Files that read env by a computed key or a whole `process.env`, and what they read. */
   const DYNAMIC_READERS: Record<string, string[]> = {
     // requireEnv(key) with literal callers, plus PARTNERSHIP_TEAM_EMAIL_ENV.
-    "src/lib/mail/index.ts": ["SMTP_PORT", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM"],
+    "src/lib/mail/config.ts": ["SMTP_PORT", "SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM"],
     "src/lib/payments/index.ts": ["MOCK_MIDTRANS_SERVER_KEY"],
     // The two Merchant Accounts' Sumopod variables (pks-pemenuhan/04, ADR 0027):
     // firstSetEnv(keys) reads them by a computed key, the keys spelled out in the

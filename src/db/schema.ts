@@ -196,7 +196,7 @@ export const webhookEvent = pgTable("WebhookEvent", {
 	receivedAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),
 	processedAt: timestamp({ precision: 3, mode: 'date' }),
 	outcome: text(),
-	merchantEntity: merchantEntity().notNull(),
+	merchantEntity: merchantEntity().default('YAYASAN').notNull(),
 	resolutionNote: text(),
 	resolvedAt: timestamp({ precision: 3, mode: 'date' }),
 	resolvedById: text(),
@@ -358,7 +358,7 @@ export const ledgerEntry = pgTable("LedgerEntry", {
 	providerWithdrawalId: text(),
 	campaignTransferId: text(),
 	sandbox: boolean().default(false).notNull(),
-	merchantEntity: merchantEntity().notNull(),
+	merchantEntity: merchantEntity().default('YAYASAN').notNull(),
 	collectingEntityId: text(),
 	actorId: text(),
 }, (table) => [
