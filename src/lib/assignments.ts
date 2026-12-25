@@ -1,5 +1,9 @@
-import { Assignment, Prisma } from "@/generated/prisma/client";
-import type { AssignmentGrantRequest, PrismaClient, UserAssignment } from "@/generated/prisma/client";
+import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import type { Database } from "@/db";
+import { isUniqueViolation } from "@/db/errors";
+import type { DrizzleReader } from "@/db/reader";
+import { assignmentAuditEntry, assignmentGrantRequest, notification, userAssignment } from "@/db/schema";
+import { Assignment } from "@/generated/prisma/client";
 import {
   AssignmentAlreadyGrantedError,
   AssignmentGrantAlreadyPendingError,
@@ -52,6 +56,53 @@ import {
 
 const MAX_REASON_LENGTH = 500;
 
+export type UserAssignment = typeof userAssignment.$inferSelect;
+export type AssignmentGrantRequest = typeof assignmentGrantRequest.$inferSelect;
+
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** The row a user holds for one assignment. */
+function holding(userId: string, assignment: Assignment) {
+  return and(eq(userAssignment.userId, userId), eq(userAssignment.assignment, assignment));
+}
+
+/** Holds the assignment afterwards, whether or not it was held before; an existing row is left as it was. */
+async function holdAssignment(tx: Tx, userId: string, assignment: Assignment): Promise<UserAssignment> {
+  const [row] = await tx
+    .insert(userAssignment)
+    .values({ userId, assignment, assignedAt: new Date() })
+    .onConflictDoUpdate({ target: [userAssignment.userId, userAssignment.assignment], set: { userId } })
+    .returning();
+  return row!;
+}
+
+async function recordAudit(
+  tx: Tx,
+  entry: Omit<typeof assignmentAuditEntry.$inferInsert, "id" | "actedAt">
+): Promise<void> {
+  await tx.insert(assignmentAuditEntry).values({ ...entry, actedAt: new Date() });
+}
+
+async function findRequest(tx: Tx, id: string): Promise<AssignmentGrantRequest> {
+  const [request] = await tx.select().from(assignmentGrantRequest).where(eq(assignmentGrantRequest.id, id)).limit(1);
+  if (!request) throw new AssignmentGrantRequestNotFoundError();
+  return request;
+}
+
+/** Decides a request only while it is still PENDING: of two decisions racing, one finds no row. */
+async function closePendingRequest(
+  tx: Tx,
+  id: string,
+  decision: Partial<typeof assignmentGrantRequest.$inferInsert>
+): Promise<void> {
+  const closed = await tx
+    .update(assignmentGrantRequest)
+    .set(decision)
+    .where(and(eq(assignmentGrantRequest.id, id), eq(assignmentGrantRequest.outcome, "PENDING")))
+    .returning({ id: assignmentGrantRequest.id });
+  if (closed.length === 0) throw new AssignmentGrantNotPendingError();
+}
+
 /** An optional free-text reason: trimmed, null when blank or absent. */
 function optionalReason(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
@@ -63,29 +114,28 @@ function optionalReason(raw: unknown): string | null {
 
 /** A single Admin's direct grant of VERIFIER (ticket 07/20 decision). */
 export async function grantVerifierAssignment(
-  prisma: PrismaClient,
+  db: Database,
   params: { userId: string; grantedById: string; reason?: unknown }
 ): Promise<UserAssignment> {
   const reason = optionalReason(params.reason);
-  return prisma.$transaction(async (tx) => {
-    const assignment = await tx.userAssignment.upsert({
-      where: { userId_assignment: { userId: params.userId, assignment: Assignment.VERIFIER } },
-      create: { userId: params.userId, assignment: Assignment.VERIFIER },
-      update: {},
+  return db.transaction(async (tx) => {
+    const assignment = await holdAssignment(tx, params.userId, Assignment.VERIFIER);
+
+    await recordAudit(tx, {
+      userId: params.userId,
+      assignment: Assignment.VERIFIER,
+      action: "GRANTED",
+      actedById: params.grantedById,
+      reason,
     });
 
-    await tx.assignmentAuditEntry.create({
-      data: { userId: params.userId, assignment: Assignment.VERIFIER, action: "GRANTED", actedById: params.grantedById, reason },
-    });
-
-    await tx.notification.create({
-      data: {
-        type: "assignment_granted",
-        title: "Assignment Granted",
-        message: "You have been granted the VERIFIER assignment.",
-        userId: params.userId,
-        link: "/akun",
-      },
+    await tx.insert(notification).values({
+      type: "assignment_granted",
+      title: "Assignment Granted",
+      message: "You have been granted the VERIFIER assignment.",
+      userId: params.userId,
+      link: "/akun",
+      createdAt: new Date(),
     });
 
     return assignment;
@@ -100,39 +150,43 @@ export async function grantVerifierAssignment(
  * cannot show that a second person was asked").
  */
 export async function proposeAdminGrant(
-  prisma: PrismaClient,
+  db: Database,
   params: { userId: string; proposedById: string; reason?: unknown }
 ): Promise<AssignmentGrantRequest> {
   const reason = optionalReason(params.reason);
-  return prisma.$transaction(async (tx) => {
-    const held = await tx.userAssignment.findUnique({
-      where: { userId_assignment: { userId: params.userId, assignment: Assignment.ADMIN } },
-    });
+  return db.transaction(async (tx) => {
+    const [held] = await tx.select().from(userAssignment).where(holding(params.userId, Assignment.ADMIN)).limit(1);
     if (held) throw new AssignmentAlreadyGrantedError();
 
-    const pending = await tx.assignmentGrantRequest.findFirst({
-      where: { userId: params.userId, outcome: "PENDING" },
-    });
+    const [pending] = await tx
+      .select({ id: assignmentGrantRequest.id })
+      .from(assignmentGrantRequest)
+      .where(and(eq(assignmentGrantRequest.userId, params.userId), eq(assignmentGrantRequest.outcome, "PENDING")))
+      .limit(1);
     if (pending) throw new AssignmentGrantAlreadyPendingError();
 
-    // The findFirst above is the friendly refusal; the partial unique index
+    // The select above is the friendly refusal; the partial unique index
     // "AssignmentGrantRequest_userId_pending_key" is the rule. Two proposals
-    // racing past the check both reach this create, and the index keeps the
-    // first: the loser's P2002 is the same refusal.
-    const request = await tx.assignmentGrantRequest
-      .create({ data: { userId: params.userId, proposedById: params.proposedById, proposedReason: reason } })
+    // racing past the check both reach this insert, and the index keeps the
+    // first: the loser's unique violation is the same refusal.
+    const [request] = await tx
+      .insert(assignmentGrantRequest)
+      .values({ userId: params.userId, proposedById: params.proposedById, proposedReason: reason, proposedAt: new Date() })
+      .returning()
       .catch((error: unknown) => {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-          throw new AssignmentGrantAlreadyPendingError();
-        }
+        if (isUniqueViolation(error)) throw new AssignmentGrantAlreadyPendingError();
         throw error;
       });
 
-    await tx.assignmentAuditEntry.create({
-      data: { userId: params.userId, assignment: Assignment.ADMIN, action: "PROPOSED", actedById: params.proposedById, reason },
+    await recordAudit(tx, {
+      userId: params.userId,
+      assignment: Assignment.ADMIN,
+      action: "PROPOSED",
+      actedById: params.proposedById,
+      reason,
     });
 
-    return request;
+    return request!;
   });
 }
 
@@ -144,42 +198,41 @@ export async function proposeAdminGrant(
  * request cannot be confirmed twice under a race.
  */
 export async function confirmAdminGrant(
-  prisma: PrismaClient,
+  db: Database,
   params: { requestId: string; confirmedById: string; reason?: unknown }
 ): Promise<AssignmentGrantRequest> {
   const reason = optionalReason(params.reason);
-  return prisma.$transaction(async (tx) => {
-    const request = await tx.assignmentGrantRequest.findUnique({ where: { id: params.requestId } });
-    if (!request) throw new AssignmentGrantRequestNotFoundError();
+  return db.transaction(async (tx) => {
+    const request = await findRequest(tx, params.requestId);
 
     if (params.confirmedById === request.proposedById || params.confirmedById === request.userId) {
       throw new AssignmentSelfConfirmationError();
     }
 
-    const closed = await tx.assignmentGrantRequest.updateMany({
-      where: { id: request.id, outcome: "PENDING" },
-      data: { outcome: "CONFIRMED", decidedById: params.confirmedById, decidedAt: new Date(), decidedReason: reason },
-    });
-    if (closed.count === 0) throw new AssignmentGrantNotPendingError();
-
-    await tx.userAssignment.upsert({
-      where: { userId_assignment: { userId: request.userId, assignment: Assignment.ADMIN } },
-      create: { userId: request.userId, assignment: Assignment.ADMIN },
-      update: {},
+    await closePendingRequest(tx, request.id, {
+      outcome: "CONFIRMED",
+      decidedById: params.confirmedById,
+      decidedAt: new Date(),
+      decidedReason: reason,
     });
 
-    await tx.assignmentAuditEntry.create({
-      data: { userId: request.userId, assignment: Assignment.ADMIN, action: "GRANTED", actedById: params.confirmedById, reason },
+    await holdAssignment(tx, request.userId, Assignment.ADMIN);
+
+    await recordAudit(tx, {
+      userId: request.userId,
+      assignment: Assignment.ADMIN,
+      action: "GRANTED",
+      actedById: params.confirmedById,
+      reason,
     });
 
-    await tx.notification.create({
-      data: {
-        type: "assignment_granted",
-        title: "Assignment Granted",
-        message: "You have been granted the ADMIN assignment.",
-        userId: request.userId,
-        link: "/akun",
-      },
+    await tx.insert(notification).values({
+      type: "assignment_granted",
+      title: "Assignment Granted",
+      message: "You have been granted the ADMIN assignment.",
+      userId: request.userId,
+      link: "/akun",
+      createdAt: new Date(),
     });
 
     return { ...request, outcome: "CONFIRMED", decidedById: params.confirmedById, decidedReason: reason };
@@ -188,19 +241,14 @@ export async function confirmAdminGrant(
 
 /** The proposer withdraws their own PENDING AssignmentGrantRequest. */
 export async function withdrawAdminGrant(
-  prisma: PrismaClient,
+  db: Database,
   params: { requestId: string; actorId: string }
 ): Promise<AssignmentGrantRequest> {
-  return prisma.$transaction(async (tx) => {
-    const request = await tx.assignmentGrantRequest.findUnique({ where: { id: params.requestId } });
-    if (!request) throw new AssignmentGrantRequestNotFoundError();
+  return db.transaction(async (tx) => {
+    const request = await findRequest(tx, params.requestId);
     if (request.proposedById !== params.actorId) throw new AssignmentGrantNotOwnProposalError();
 
-    const closed = await tx.assignmentGrantRequest.updateMany({
-      where: { id: request.id, outcome: "PENDING" },
-      data: { outcome: "WITHDRAWN", decidedById: params.actorId, decidedAt: new Date() },
-    });
-    if (closed.count === 0) throw new AssignmentGrantNotPendingError();
+    await closePendingRequest(tx, request.id, { outcome: "WITHDRAWN", decidedById: params.actorId, decidedAt: new Date() });
 
     return { ...request, outcome: "WITHDRAWN", decidedById: params.actorId };
   });
@@ -217,7 +265,7 @@ export async function withdrawAdminGrant(
  * rowset is what serialises two concurrent revokes of two different admins.
  */
 export async function revokeAssignment(
-  prisma: PrismaClient,
+  db: Database,
   params: { userId: string; assignment: Assignment; revokedById: string; reason?: unknown }
 ): Promise<UserAssignment> {
   if (params.revokedById === params.userId) {
@@ -225,34 +273,42 @@ export async function revokeAssignment(
   }
   const reason = optionalReason(params.reason);
 
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.userAssignment.findUnique({
-      where: { userId_assignment: { userId: params.userId, assignment: params.assignment } },
-    });
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(userAssignment).where(holding(params.userId, params.assignment)).limit(1);
     if (!existing) throw new AssignmentNotHeldError();
 
     if (params.assignment === Assignment.ADMIN) {
-      await tx.$queryRaw`SELECT "userId" FROM "UserAssignment" WHERE assignment = 'ADMIN' FOR UPDATE`;
-      const adminCount = await tx.userAssignment.count({ where: { assignment: Assignment.ADMIN } });
-      if (adminCount <= 1) throw new LastAdminAssignmentError();
+      await tx.execute(sql`SELECT "userId" FROM "UserAssignment" WHERE assignment = 'ADMIN' FOR UPDATE`);
+      const [{ admins }] = await tx
+        .select({ admins: count() })
+        .from(userAssignment)
+        .where(eq(userAssignment.assignment, Assignment.ADMIN));
+      if (admins <= 1) throw new LastAdminAssignmentError();
     }
 
-    await tx.userAssignment.delete({
-      where: { userId_assignment: { userId: params.userId, assignment: params.assignment } },
+    const removed = await tx
+      .delete(userAssignment)
+      .where(holding(params.userId, params.assignment))
+      .returning({ userId: userAssignment.userId });
+    // Another revoke of the same row committed first. Prisma's delete threw
+    // here, which rolled the audit entry and notification back with it.
+    if (removed.length === 0) throw new Error(`Assignment ${params.assignment} of ${params.userId} was already revoked`);
+
+    await recordAudit(tx, {
+      userId: params.userId,
+      assignment: params.assignment,
+      action: "REVOKED",
+      actedById: params.revokedById,
+      reason,
     });
 
-    await tx.assignmentAuditEntry.create({
-      data: { userId: params.userId, assignment: params.assignment, action: "REVOKED", actedById: params.revokedById, reason },
-    });
-
-    await tx.notification.create({
-      data: {
-        type: "assignment_revoked",
-        title: "Assignment Revoked",
-        message: `Your ${params.assignment} assignment has been revoked.`,
-        userId: params.userId,
-        link: "/akun",
-      },
+    await tx.insert(notification).values({
+      type: "assignment_revoked",
+      title: "Assignment Revoked",
+      message: `Your ${params.assignment} assignment has been revoked.`,
+      userId: params.userId,
+      link: "/akun",
+      createdAt: new Date(),
     });
 
     return existing;
@@ -272,23 +328,21 @@ export type PendingAdminGrantRequest = {
 };
 
 /** Every PENDING AssignmentGrantRequest, oldest first: the Admin queue. */
-export async function pendingAdminGrantRequests(
-  prisma: Pick<PrismaClient, "assignmentGrantRequest">
-): Promise<PendingAdminGrantRequest[]> {
-  const requests = await prisma.assignmentGrantRequest.findMany({
-    where: { outcome: "PENDING" },
-    orderBy: { proposedAt: "asc" },
-    include: {
-      user: { select: { name: true } },
-      proposedBy: { select: { name: true } },
+export async function pendingAdminGrantRequests(db: DrizzleReader): Promise<PendingAdminGrantRequest[]> {
+  const requests = await db.query.assignmentGrantRequest.findMany({
+    where: eq(assignmentGrantRequest.outcome, "PENDING"),
+    orderBy: asc(assignmentGrantRequest.proposedAt),
+    with: {
+      user_userId: { columns: { name: true } },
+      user_proposedById: { columns: { name: true } },
     },
   });
   return requests.map((request) => ({
     id: request.id,
     userId: request.userId,
-    userName: request.user.name,
+    userName: request.user_userId.name,
     proposedById: request.proposedById,
-    proposedByName: request.proposedBy.name,
+    proposedByName: request.user_proposedById.name,
     proposedAt: request.proposedAt,
     proposedReason: request.proposedReason,
   }));
@@ -310,21 +364,18 @@ export type AssignmentAuditTrailEntry = {
  * Who proposed, granted or revoked which assignment of `userId`, and when
  * (ticket 42/44): every AssignmentAuditEntry about that user, newest first.
  */
-export async function assignmentAuditTrail(
-  prisma: Pick<PrismaClient, "assignmentAuditEntry">,
-  userId: string
-): Promise<AssignmentAuditTrailEntry[]> {
-  const entries = await prisma.assignmentAuditEntry.findMany({
-    where: { userId },
-    orderBy: { actedAt: "desc" },
-    include: { actedBy: { select: { name: true } } },
+export async function assignmentAuditTrail(db: DrizzleReader, userId: string): Promise<AssignmentAuditTrailEntry[]> {
+  const entries = await db.query.assignmentAuditEntry.findMany({
+    where: eq(assignmentAuditEntry.userId, userId),
+    orderBy: desc(assignmentAuditEntry.actedAt),
+    with: { user_actedById: { columns: { name: true } } },
   });
   return entries.map((entry) => ({
     id: entry.id,
-    assignment: entry.assignment,
+    assignment: entry.assignment as Assignment,
     action: entry.action,
     actedById: entry.actedById,
-    actedByName: entry.actedBy.name,
+    actedByName: entry.user_actedById.name,
     actedAt: entry.actedAt,
     reason: entry.reason,
   }));

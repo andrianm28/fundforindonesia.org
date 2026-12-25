@@ -432,9 +432,14 @@ function usesHierarchy(source: string): boolean {
   );
 }
 
+/** A Drizzle read or write of the assignment rows (drizzle-migration 04). */
+const DRIZZLE_ASSIGNMENT_ROWS =
+  /\.(from|insert|update|delete|innerJoin|leftJoin)\(\s*(schema\.)?userAssignment\b|\bquery\.userAssignment\b/;
+
 function usesAssignment(source: string): boolean {
   return (
     source.includes("prisma.userAssignment") ||
+    DRIZZLE_ASSIGNMENT_ROWS.test(source) ||
     source.includes("Assignment.VERIFIER") ||
     source.includes("Assignment.ADMIN")
   );
@@ -456,6 +461,19 @@ describe("roles expand scope", () => {
       .filter((file) => usesAssignment(readFileSync(file, "utf8")));
 
     expect(readers.sort()).toEqual([...ASSIGNMENT_GUARDED_ROUTES].sort());
+  });
+
+  it("catches a Drizzle read of the assignment rows (the guard's own check)", () => {
+    for (const source of [
+      "db.select().from(userAssignment)",
+      "tx\n  .insert( userAssignment )",
+      "tx.delete(schema.userAssignment)",
+      "query.innerJoin(userAssignment, eq(a, b))",
+      "db.query.userAssignment.findMany()",
+    ]) {
+      expect(usesAssignment(source), source).toBe(true);
+    }
+    expect(usesAssignment("db.select().from(assignmentAuditEntry)")).toBe(false);
   });
 
   it("catches a legacy Admin grant (the guard's own check)", () => {

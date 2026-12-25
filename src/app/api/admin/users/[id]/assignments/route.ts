@@ -1,5 +1,5 @@
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { getServerSession } from "@/lib/auth";
@@ -36,11 +36,11 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
 
   try {
     if (assignment === "VERIFIER") {
-      await grantVerifierAssignment(prisma, { userId: id, grantedById: actedById, reason });
+      await grantVerifierAssignment(db, { userId: id, grantedById: actedById, reason });
       return NextResponse.json({ userId: id, assignment, action: "GRANTED" }, { status: 201 });
     }
 
-    const request = await proposeAdminGrant(prisma, { userId: id, proposedById: actedById, reason });
+    const request = await proposeAdminGrant(db, { userId: id, proposedById: actedById, reason });
     return NextResponse.json(
       { userId: id, assignment, action: "PROPOSED", requestId: request.id },
       { status: 202 }
@@ -71,7 +71,7 @@ export const DELETE = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Ne
   const actedById = session!.user.id as string;
 
   try {
-    await revokeAssignment(prisma, { userId: id, assignment: assignment as Assignment, revokedById: actedById, reason });
+    await revokeAssignment(db, { userId: id, assignment: assignment as Assignment, revokedById: actedById, reason });
     return NextResponse.json({ userId: id, assignment, action: "REVOKED" }, { status: 200 });
   } catch (error) {
     const refusal = domainErrorToHttp(error);
@@ -87,6 +87,6 @@ export const DELETE = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Ne
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (_req: NextRequest, context: { params: Promise<{ id: string }> }) => {
   const { id } = await context.params;
-  const entries = await assignmentAuditTrail(prisma, id);
+  const entries = await assignmentAuditTrail(db, id);
   return NextResponse.json({ entries }, { status: 200 });
 });

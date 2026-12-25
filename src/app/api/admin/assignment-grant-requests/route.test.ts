@@ -1,5 +1,8 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
+import type { Database } from "@/db";
+import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../tests/support/assignment-world";
 
 /**
  * GET /api/admin/assignment-grant-requests (ticket 07/20): the Admin queue
@@ -8,36 +11,32 @@ import { NextRequest } from "next/server";
  */
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { assignmentGrantRequest: { findMany: vi.fn() } },
+const holder = vi.hoisted(() => ({}) as { db: Database });
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { GET } from "./route";
 
+const world = setUpAssignmentDb("queue", holder);
 const mockSession = getServerSession as unknown as Mock;
-const mockFindMany = prisma.assignmentGrantRequest.findMany as unknown as Mock;
 
 function get(): Promise<Response> {
   return GET(new NextRequest("http://localhost:3000/api/admin/assignment-grant-requests"));
 }
 
-describe("GET /api/admin/assignment-grant-requests", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/admin/assignment-grant-requests", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: "admin-1", assignments: ["ADMIN"] } });
-    mockFindMany.mockResolvedValue([
-      {
-        id: "req-1",
-        userId: "user-2",
-        proposedById: "admin-2",
-        proposedAt: new Date("2026-09-28T00:00:00Z"),
-        proposedReason: null,
-        user: { name: "User Two" },
-        proposedBy: { name: "Admin Two" },
-      },
-    ]);
+    await world.reset({
+      requests: [
+        { id: "req-1", userId: "user-2", proposedById: "admin-2", proposedAt: new Date("2026-09-28T00:00:00Z") },
+      ],
+    });
   });
 
   it("returns 401 when unauthenticated", async () => {
