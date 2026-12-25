@@ -64,6 +64,8 @@ function generateSlug(title: string): string {
 // The columns the public list carries, named one by one so that a new column is
 // public only by being added here. What only the Verifier and the Fundraiser see
 // (PKS pasal 3.2, 3.4: beneficiaryRelationship, rejectionFinal) is not among them.
+// Nor are beneficiaryName (only for duplicate hints, CONTEXT.md, Campaign), the
+// Fundraiser's account id, or when the deadline reminder went out.
 const PUBLIC_COLUMNS = {
   id: campaignTable.id,
   slug: campaignTable.slug,
@@ -80,15 +82,12 @@ const PUBLIC_COLUMNS = {
   isUrgent: campaignTable.isUrgent,
   isDemo: campaignTable.isDemo,
   deadline: campaignTable.deadline,
-  deadlineReminderSentAt: campaignTable.deadlineReminderSentAt,
   createdAt: campaignTable.createdAt,
   updatedAt: campaignTable.updatedAt,
-  creatorId: campaignTable.creatorId,
   collectingEntityId: campaignTable.collectingEntityId,
   location: campaignTable.location,
   province: campaignTable.province,
   regency: campaignTable.regency,
-  beneficiaryName: campaignTable.beneficiaryName,
   beneficiaryDescription: campaignTable.beneficiaryDescription,
   beneficiaryCount: campaignTable.beneficiaryCount,
 };
