@@ -1,9 +1,7 @@
-import type {
-  Prisma,
-  PrismaClient,
-  VerificationChecklistAuditAction,
-  VerificationChecklistItem,
-} from "@/generated/prisma/client";
+import { asc, eq, isNull, or, sql } from "drizzle-orm";
+import type { Database } from "@/db";
+import type { DrizzleReader } from "@/db/reader";
+import { verificationChecklistAuditEntry, verificationChecklistItem } from "@/db/schema";
 import { KINDS, type CampaignKind } from "./campaign-kind";
 
 /**
@@ -25,8 +23,34 @@ import { KINDS, type CampaignKind } from "./campaign-kind";
 
 export const MAX_LABEL_LENGTH = 300;
 
+/** One row as this module answers it; a NULL `requestKinds` reads as empty, as Prisma read a list column. */
+export type ChecklistItem = Omit<typeof verificationChecklistItem.$inferSelect, "requestKinds"> & {
+  requestKinds: NonNullable<(typeof verificationChecklistItem.$inferSelect)["requestKinds"]>;
+};
+
+function toItem(row: typeof verificationChecklistItem.$inferSelect): ChecklistItem {
+  return { ...row, requestKinds: row.requestKinds ?? [] };
+}
+
+/** Every item matching `where`, in checklist order. */
+async function itemsInOrder(db: DrizzleReader, where?: ReturnType<typeof or>): Promise<ChecklistItem[]> {
+  const rows = await db.select().from(verificationChecklistItem).where(where).orderBy(asc(verificationChecklistItem.position));
+  return rows.map(toItem);
+}
+
+/** Updates one item and returns it; no row is an error, as Prisma's update made it. */
+async function updateItem(tx: Tx, itemId: string, data: Partial<ItemState>): Promise<ChecklistItem> {
+  const [row] = await tx
+    .update(verificationChecklistItem)
+    .set(data)
+    .where(eq(verificationChecklistItem.id, itemId))
+    .returning();
+  if (!row) throw new ChecklistItemNotFoundError();
+  return toItem(row);
+}
+
 /** The audited shape of an item: everything but its id. */
-type ItemState = Pick<VerificationChecklistItem, "label" | "required" | "position" | "active" | "kind" | "requiresDocument">;
+type ItemState = Pick<typeof verificationChecklistItem.$inferSelect, "label" | "required" | "position" | "active" | "kind" | "requiresDocument">;
 
 export class ChecklistItemNotFoundError extends Error {
   constructor() {
@@ -51,18 +75,19 @@ export function checklistErrorToHttp(error: unknown): { status: number; error: s
 
 /** Every item, active or not, in checklist order: what the editor shows. */
 export async function listChecklistItems(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   filter?: { kind?: CampaignKind | null }
-): Promise<VerificationChecklistItem[]> {
+): Promise<ChecklistItem[]> {
   // No filter is every item; a Kind is its own items plus the general ones,
   // the same set a submission of that Kind snapshots.
+  const { kind } = verificationChecklistItem;
   const where =
     filter?.kind === undefined
-      ? {}
+      ? undefined
       : filter.kind === null
-        ? { kind: null }
-        : { OR: [{ kind: null }, { kind: filter.kind }] };
-  return prisma.verificationChecklistItem.findMany({ where, orderBy: { position: "asc" } });
+        ? isNull(kind)
+        : or(isNull(kind), eq(kind, filter.kind));
+  return itemsInOrder(db, where);
 }
 
 function stateOf(item: ItemState): ItemState {
@@ -108,21 +133,20 @@ function cleanKind(value: unknown): CampaignKind | null {
   return value as CampaignKind;
 }
 
-type Tx = Prisma.TransactionClient;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type AuditAction = (typeof verificationChecklistAuditEntry.$inferInsert)["action"];
 
 async function audit(
   tx: Tx,
-  entry: { itemId: string; action: VerificationChecklistAuditAction; before: ItemState | null; after: ItemState; actorId: string; now: Date }
+  entry: { itemId: string; action: AuditAction; before: ItemState | null; after: ItemState; actorId: string; now: Date }
 ) {
-  await tx.verificationChecklistAuditEntry.create({
-    data: {
-      itemId: entry.itemId,
-      action: entry.action,
-      before: entry.before ?? undefined,
-      after: entry.after,
-      actedById: entry.actorId,
-      actedAt: entry.now,
-    },
+  await tx.insert(verificationChecklistAuditEntry).values({
+    itemId: entry.itemId,
+    action: entry.action,
+    before: entry.before ?? undefined,
+    after: entry.after,
+    actedById: entry.actorId,
+    actedAt: entry.now,
   });
 }
 
@@ -135,14 +159,14 @@ async function audit(
  * reads, so `submitCampaign` snapshotting the checklist never waits on it.
  */
 async function lockChecklist(tx: Tx) {
-  await tx.$executeRaw`LOCK TABLE "VerificationChecklistItem" IN SHARE ROW EXCLUSIVE MODE`;
+  await tx.execute(sql`LOCK TABLE "VerificationChecklistItem" IN SHARE ROW EXCLUSIVE MODE`);
 }
 
 /** Adds an item, active, after the last one. `kind` scopes it to one Kind; absent is general. */
 export async function addChecklistItem(
-  prisma: PrismaClient,
+  db: Database,
   params: { actorId: string; label: unknown; required: unknown; kind?: unknown; requiresDocument?: unknown; now?: Date }
-): Promise<VerificationChecklistItem> {
+): Promise<ChecklistItem> {
   const label = cleanLabel(params.label);
   const required = cleanFlag(params.required, "Wajib");
   const kind = cleanKind(params.kind);
@@ -151,11 +175,15 @@ export async function addChecklistItem(
     params.requiresDocument === undefined ? false : cleanFlag(params.requiresDocument, "Butuh dokumen");
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await lockChecklist(tx);
-    const items = await tx.verificationChecklistItem.findMany({ orderBy: { position: "asc" } });
+    const items = await itemsInOrder(tx);
     const position = items.length === 0 ? 1 : items[items.length - 1].position + 1;
-    const item = await tx.verificationChecklistItem.create({ data: { label, required, position, active: true, kind, requiresDocument } });
+    const [created] = await tx
+      .insert(verificationChecklistItem)
+      .values({ label, required, position, active: true, kind, requiresDocument })
+      .returning();
+    const item = toItem(created!);
     await audit(tx, { itemId: item.id, action: "CREATED", before: null, after: stateOf(item), actorId: params.actorId, now });
     return item;
   });
@@ -169,14 +197,14 @@ export async function addChecklistItem(
  * item as it was writes no audit entry.
  */
 export async function editChecklistItem(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     actorId: string;
     itemId: string;
     changes: { label?: unknown; required?: unknown; kind?: unknown; active?: unknown; requiresDocument?: unknown };
     now?: Date;
   }
-): Promise<VerificationChecklistItem> {
+): Promise<ChecklistItem> {
   const { changes } = params;
   const data: Partial<ItemState> = {};
   if (changes.label !== undefined) data.label = cleanLabel(changes.label);
@@ -191,17 +219,17 @@ export async function editChecklistItem(
   }
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     // Lock the row so `before` is the state this change actually replaces.
-    await tx.$queryRaw`SELECT id FROM "VerificationChecklistItem" WHERE id = ${params.itemId} FOR UPDATE`;
-    const current = await tx.verificationChecklistItem.findUnique({ where: { id: params.itemId } });
+    await tx.execute(sql`SELECT id FROM "VerificationChecklistItem" WHERE id = ${params.itemId} FOR UPDATE`);
+    const [current] = await itemsInOrder(tx, eq(verificationChecklistItem.id, params.itemId));
     if (!current) throw new ChecklistItemNotFoundError();
 
     const before = stateOf(current);
     const after = { ...before, ...data };
     if (sameState(before, after)) return current;
 
-    const item = await tx.verificationChecklistItem.update({ where: { id: current.id }, data });
+    const item = await updateItem(tx, current.id, data);
     await audit(tx, { itemId: item.id, action: "UPDATED", before, after: stateOf(item), actorId: params.actorId, now });
     return item;
   });
@@ -216,18 +244,18 @@ export type MoveDirection = "up" | "down";
  * changes gets its own audit entry.
  */
 export async function moveChecklistItem(
-  prisma: PrismaClient,
+  db: Database,
   params: { actorId: string; itemId: string; direction: unknown; now?: Date }
-): Promise<VerificationChecklistItem[]> {
+): Promise<ChecklistItem[]> {
   const { direction } = params;
   if (direction !== "up" && direction !== "down") {
     throw new InvalidChecklistChangeError("Arah pindah harus up atau down.");
   }
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await lockChecklist(tx);
-    const items = await tx.verificationChecklistItem.findMany({ orderBy: { position: "asc" } });
+    const items = await itemsInOrder(tx);
     const index = items.findIndex((item) => item.id === params.itemId);
     if (index === -1) throw new ChecklistItemNotFoundError();
     const neighbourIndex = direction === "up" ? index - 1 : index + 1;
@@ -235,9 +263,9 @@ export async function moveChecklistItem(
     if (!neighbour) return items;
 
     const moving = items[index];
-    const moved: VerificationChecklistItem[] = [];
+    const moved: ChecklistItem[] = [];
     for (const [item, position] of [[moving, neighbour.position], [neighbour, moving.position]] as const) {
-      const updated = await tx.verificationChecklistItem.update({ where: { id: item.id }, data: { position } });
+      const updated = await updateItem(tx, item.id, { position });
       await audit(tx, { itemId: item.id, action: "UPDATED", before: stateOf(item), after: stateOf(updated), actorId: params.actorId, now });
       moved.push(updated);
     }

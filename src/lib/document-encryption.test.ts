@@ -3,6 +3,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { Database } from '@/db';
 import { readDocument, uploadDocument } from './documents';
 import { encryptStoredDocuments } from './document-encryption';
 
@@ -32,29 +35,40 @@ function noKeys() {
   }
 }
 
-function fakePrisma() {
+/**
+ * A Drizzle stand-in for the store's three tables. Every read here is by id,
+ * so the id is the condition's first parameter; the access rules and the real
+ * queries are proven in documents.test.ts, on a real Postgres.
+ */
+function fakeDb() {
   const documents: Record<string, unknown>[] = [];
-  return {
-    documents,
-    prisma: {
-      campaign: {
-        findUnique: vi.fn(async () => ({ id: 'c1', creatorId: 'fr', kind: 'SOSIAL', lifecycleStatus: 'ACTIVE' })),
-      },
-      verificationChecklistItem: {
-        findUnique: vi.fn(async () => ({ id: 'i1', label: 'KTP', active: true, requiresDocument: true, kind: null })),
-      },
-      document: {
-        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
-          const row = { id: `d${documents.length + 1}`, uploadedAt: new Date(), ...data };
-          documents.push(row);
-          return row;
-        }),
-        findUnique: vi.fn(
-          async ({ where }: { where: { id: string } }) => documents.find((d) => d.id === where.id) ?? null,
-        ),
-      },
-    },
+  const rows: Record<string, () => Record<string, unknown>[]> = {
+    Campaign: () => [{ id: 'c1', creatorId: 'fr', kind: 'DONATION', lifecycleStatus: 'ACTIVE' }],
+    VerificationChecklistItem: () => [{ id: 'i1', label: 'KTP', active: true, requiresDocument: true, kind: null }],
+    Document: () => documents,
   };
+  const db = {
+    select: () => ({
+      from: (table: Table) => ({
+        where: (condition: SQL) => ({
+          limit: async () => {
+            const [id] = new PgDialect().sqlToQuery(condition).params;
+            return rows[getTableName(table)]!().filter((row) => row.id === id);
+          },
+        }),
+      }),
+    }),
+    insert: () => ({
+      values: (data: Record<string, unknown>) => ({
+        returning: async () => {
+          const row = { id: `d${documents.length + 1}`, ...data };
+          documents.push(row);
+          return [row];
+        },
+      }),
+    }),
+  };
+  return { documents, db: db as unknown as Database };
 }
 
 const viewer = { id: 'fr', assignments: undefined };
@@ -72,13 +86,13 @@ describe('document bytes at rest', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function upload(db = fakePrisma()) {
-    await uploadDocument(db.prisma as never, { actor: viewer, file, target, root });
+  async function upload(db = fakeDb()) {
+    await uploadDocument(db.db, { actor: viewer, file, target, root });
     const row = db.documents[db.documents.length - 1];
     return { db, row, path: join(root, row.storagePath as string) };
   }
-  const read = (db: ReturnType<typeof fakePrisma>, id: string) =>
-    readDocument(db.prisma as never, { documentId: id, viewer, root });
+  const read = (db: ReturnType<typeof fakeDb>, id: string) =>
+    readDocument(db.db, { documentId: id, viewer, root });
 
   it('writes ciphertext, not the plaintext, and reads it back unchanged', async () => {
     const { db, row, path } = await upload();
@@ -93,10 +107,10 @@ describe('document bytes at rest', () => {
   });
 
   it('still refuses content that is not what it claims, before anything is written', async () => {
-    const db = fakePrisma();
+    const db = fakeDb();
     const html = new TextEncoder().encode('<html></html>');
     await expect(
-      uploadDocument(db.prisma as never, {
+      uploadDocument(db.db, {
         actor: viewer,
         file: { bytes: html, declaredType: 'application/pdf', size: html.length },
         target,
@@ -108,8 +122,8 @@ describe('document bytes at rest', () => {
 
   it('refuses to store (503) rather than write plaintext when no key is configured', async () => {
     noKeys();
-    const db = fakePrisma();
-    await expect(uploadDocument(db.prisma as never, { actor: viewer, file, target, root })).rejects.toMatchObject({
+    const db = fakeDb();
+    await expect(uploadDocument(db.db, { actor: viewer, file, target, root })).rejects.toMatchObject({
       status: 503,
     });
     expect(await readdir(root)).toEqual([]);
@@ -246,12 +260,12 @@ describe('encryptStoredDocuments (migration of old files)', () => {
     await encryptStoredDocuments(root);
     expect((await stat(join(root, rel))).mode & 0o777).toBe(0o640);
     useKeys();
-    const db = fakePrisma();
+    const db = fakeDb();
     db.documents.push({
       id: 'd1', uploadedById: 'fr', campaignId: null, partnerOrganisationId: null,
       contentType: 'application/pdf', storagePath: rel,
     });
-    const got = await readDocument(db.prisma as never, { documentId: 'd1', viewer, root });
+    const got = await readDocument(db.db, { documentId: 'd1', viewer, root });
     expect(new Uint8Array(got!.bytes)).toEqual(PDF);
   });
 });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { guardRoute } from '@/lib/rate-limit-guard';
 import { DocumentRefusedError, MAX_DOCUMENT_SIZE, uploadDocument, type DocumentTarget } from '@/lib/documents';
 import { readCappedBody as readCapped } from '@/lib/inquiry-request';
@@ -86,7 +86,7 @@ export async function POST(request: NextRequest) {
       throw new DocumentRefusedError('Ukuran berkas terlalu besar. Maksimal 10MB.', 413);
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const document = await uploadDocument(prisma, {
+    const document = await uploadDocument(db, {
       actor: { id: session.user.id, assignments: session.user.assignments },
       file: { bytes, declaredType: file.type, size: bytes.byteLength },
       target,

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable } from '@/db/schema';
 import { effectiveStatus } from '@/lib/subject-guard';
 import { isPubliclyViewable } from '@/lib/campaign-visibility';
 import { campaignNotFound } from '@/lib/campaign-visibility-route';
@@ -21,10 +23,11 @@ export async function POST(_request: NextRequest, context: { params: Promise<{ s
   try {
     const { slug } = await context.params;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, lifecycleStatus: true, deadline: true },
-    });
+    const [campaign] = await db
+      .select({ id: campaignTable.id, lifecycleStatus: campaignTable.lifecycleStatus, deadline: campaignTable.deadline })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug))
+      .limit(1);
     if (!campaign || !isPubliclyViewable(effectiveStatus(campaign, new Date()))) return campaignNotFound();
 
     const codes = await ensureShareLinks(campaign.id);

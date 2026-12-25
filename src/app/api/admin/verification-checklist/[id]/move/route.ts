@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { moveChecklistItem } from "@/lib/verification-checklist";
 import { checklistRoute } from "@/lib/verification-checklist-route";
 
@@ -9,6 +9,6 @@ import { checklistRoute } from "@/lib/verification-checklist-route";
  * new order. ADMIN only; audited (verification-request 04).
  */
 export const POST = checklistRoute(async ({ actorId, params, body }) => {
-  const items = await moveChecklistItem(prisma, { actorId, itemId: params.id, direction: body.direction });
+  const items = await moveChecklistItem(db, { actorId, itemId: params.id, direction: body.direction });
   return NextResponse.json({ items });
 });

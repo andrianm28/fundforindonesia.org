@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { documentExtension, readDocument } from '@/lib/documents';
 
 /**
@@ -23,7 +23,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   let found: Awaited<ReturnType<typeof readDocument>>;
   try {
-    found = await readDocument(prisma, {
+    found = await readDocument(db, {
       documentId: id,
       viewer: { id: session.user.id, assignments: session.user.assignments },
     });

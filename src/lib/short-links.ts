@@ -1,5 +1,8 @@
 import { randomInt } from 'node:crypto';
-import { prisma } from '@/lib/prisma';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
+import { campaign, shortLink } from '@/db/schema';
 import { effectiveStatus } from '@/lib/subject-guard';
 import { isPubliclyViewable } from '@/lib/campaign-visibility';
 
@@ -46,10 +49,6 @@ export function shortLinkPath(code: string): string {
   return `/s/${code}`;
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
-}
-
 /**
  * One code per share channel for this Campaign: the existing ones, plus a
  * new one for each channel that has none yet. Stable once made, so a link
@@ -61,10 +60,10 @@ function isUniqueViolation(error: unknown): boolean {
  * code colliding, and gets a fresh code.
  */
 export async function ensureShareLinks(campaignId: string): Promise<Record<ShareChannel, string>> {
-  const existing = await prisma.shortLink.findMany({
-    where: { campaignId, source: { in: [...SHARE_CHANNELS] } },
-    select: { source: true, code: true },
-  });
+  const existing = await db
+    .select({ source: shortLink.source, code: shortLink.code })
+    .from(shortLink)
+    .where(and(eq(shortLink.campaignId, campaignId), inArray(shortLink.source, [...SHARE_CHANNELS])));
   const codes = new Map(existing.map((row) => [row.source, row.code]));
 
   for (const source of SHARE_CHANNELS) {
@@ -82,14 +81,16 @@ async function createShareLink(campaignId: string, source: ShareChannel): Promis
   for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
     const code = generateShortCode();
     try {
-      await prisma.shortLink.create({ data: { campaignId, source, code } });
+      // createdAt set here, as Prisma's client did, not left to the column default.
+      await db.insert(shortLink).values({ campaignId, source, code, createdAt: new Date() });
       return code;
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
-      const winner = await prisma.shortLink.findUnique({
-        where: { campaignId_source: { campaignId, source } },
-        select: { code: true },
-      });
+      const [winner] = await db
+        .select({ code: shortLink.code })
+        .from(shortLink)
+        .where(and(eq(shortLink.campaignId, campaignId), eq(shortLink.source, source)))
+        .limit(1);
       if (winner) return winner.code;
     }
   }
@@ -108,19 +109,26 @@ async function createShareLink(campaignId: string, source: ShareChannel): Promis
 export async function followShortLink(code: string, now: Date): Promise<string | null> {
   if (!isWellFormedShortCode(code)) return null;
 
-  const link = await prisma.shortLink.findUnique({
-    where: { code },
-    select: {
-      id: true,
-      source: true,
-      campaign: { select: { slug: true, lifecycleStatus: true, deadline: true } },
-    },
-  });
+  const [link] = await db
+    .select({
+      id: shortLink.id,
+      source: shortLink.source,
+      campaign: { slug: campaign.slug, lifecycleStatus: campaign.lifecycleStatus, deadline: campaign.deadline },
+    })
+    .from(shortLink)
+    .innerJoin(campaign, eq(campaign.id, shortLink.campaignId))
+    .where(eq(shortLink.code, code))
+    .limit(1);
   if (!link) return null;
   if (!isPubliclyViewable(effectiveStatus(link.campaign, now))) return null;
 
   try {
-    await prisma.shortLink.update({ where: { id: link.id }, data: { clickCount: { increment: 1 } } });
+    const counted = await db
+      .update(shortLink)
+      .set({ clickCount: sql`${shortLink.clickCount} + 1` })
+      .where(eq(shortLink.id, link.id))
+      .returning({ id: shortLink.id });
+    if (counted.length !== 1) throw new Error(`Short link ${link.id} is gone`);
   } catch (error) {
     console.error('Error counting short link visit:', error);
   }

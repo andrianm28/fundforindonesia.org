@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { KINDS, type CampaignKind } from '@/lib/campaign-kind';
 import { documentChecklistItems } from '@/lib/documents';
 
@@ -20,6 +20,6 @@ export async function GET(request: NextRequest) {
   if (!kind || !(KINDS as readonly string[]).includes(kind)) {
     return NextResponse.json({ error: 'Kind tidak dikenal.' }, { status: 400 });
   }
-  const items = await documentChecklistItems(prisma, kind as CampaignKind, session.user.id);
+  const items = await documentChecklistItems(db, kind as CampaignKind, session.user.id);
   return NextResponse.json({ items });
 }
