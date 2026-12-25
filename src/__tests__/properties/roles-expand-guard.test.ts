@@ -217,12 +217,14 @@ import { join } from "node:path";
  * That one file names the assignment, so it joins the list as a non-route; the
  * routes and the page /admin/zakat (behind the Admin layout) name none.
  *
- * NOTE (review 25 December 2026): every page under /admin and /moderasi asks
+ * NOTE (review 25 December 2026): every server page under /admin and /moderasi asks
  * for its own assignment through requireAssignmentPage
  * (src/lib/require-assignment-page.ts), because Next.js runs a page even when
  * its layout refuses. The pages the notes above call "behind the layout" are in
  * this list for that reason; operator-pages-check-assignment.test.ts is what
- * runs each of them without the assignment.
+ * runs each of them without the assignment. The three client pages (users,
+ * verification-checklist, partnership-inquiries) hold no data of their own: they
+ * read guarded APIs, so they are not in this list.
  */
 
 const ASSIGNMENT_GUARDED_ROUTES = [
