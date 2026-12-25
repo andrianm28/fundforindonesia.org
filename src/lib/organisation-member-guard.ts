@@ -1,3 +1,6 @@
+import { eq, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { organisationMember } from '@/db/schema';
 import type { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { TeamMemberMoneyAccessError } from './money/errors';
 
@@ -33,4 +36,22 @@ export async function requireNotTeamMember(db: Db, userId: string): Promise<void
 export async function requireNotTeamMemberLocked(tx: Prisma.TransactionClient, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
   await requireNotTeamMember(tx, userId);
+}
+
+/**
+ * The Drizzle twin of requireNotTeamMemberLocked, for the Bank Account
+ * commands (./bank-account-verification.ts): the same User row lock, then the
+ * same membership read. The Prisma version above stays for money/payouts.ts
+ * until drizzle-migration 07 moves it.
+ */
+export async function requireNotTeamMemberLockedDrizzle(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  userId: string,
+): Promise<void> {
+  await tx.execute(sql`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`);
+  const [member] = await tx
+    .select({ id: organisationMember.id })
+    .from(organisationMember)
+    .where(eq(organisationMember.userId, userId));
+  if (member) throw new TeamMemberMoneyAccessError();
 }

@@ -1,18 +1,22 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
 import {
   bankAccountRow,
   bankAccountVerificationRequestRow,
-  makeCampaignDb,
   userRow,
 } from "../../../../../tests/support/in-memory-campaign-db";
+import { setUpBankAccountDb, TEST_DATABASE_URL } from "../../../../../tests/support/bank-account-world";
 
 /** The Verifier queue (ticket 16, flow step 3): gated on the VERIFIER assignment, masked number only. */
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+const world = setUpBankAccountDb("api_moderasi_bankaccounts_rout", holder);
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: new Proxy({}, { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] }),
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { GET } from "./route";
@@ -25,9 +29,9 @@ function get(): Promise<Response> {
   return GET(new NextRequest(URL));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  state.db = makeCampaignDb({
+  await world.reset({
     users: [userRow({ id: "owner-1", name: "Siti Fundraiser" })],
     bankAccounts: [bankAccountRow()],
     bankAccountVerificationRequests: [bankAccountVerificationRequestRow()],
@@ -35,7 +39,7 @@ beforeEach(() => {
   mockSession.mockResolvedValue({ user: { id: "verifier-1", assignments: ["VERIFIER"] } });
 });
 
-describe("GET /api/moderasi/bank-accounts", () => {
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/moderasi/bank-accounts", () => {
   it("answers 401 when signed out", async () => {
     mockSession.mockResolvedValue(null);
     expect((await get()).status).toBe(401);
@@ -60,7 +64,7 @@ describe("GET /api/moderasi/bank-accounts", () => {
   });
 
   it("does not list an already-decided request", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow()],
       bankAccountVerificationRequests: [bankAccountVerificationRequestRow({ outcome: "APPROVED" })],
     });

@@ -1,16 +1,20 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
 import {
   bankAccountRow,
   bankAccountVerificationRequestRow,
-  makeCampaignDb,
 } from "../../../../../../tests/support/in-memory-campaign-db";
+import { setUpBankAccountDb, TEST_DATABASE_URL } from "../../../../../../tests/support/bank-account-world";
 
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+const world = setUpBankAccountDb("api_moderasi_bankaccounts_requ", holder);
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: new Proxy({}, { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] }),
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { POST } from "./route";
@@ -24,16 +28,16 @@ function post(id: string, body: unknown): Promise<Response> {
   return POST(new NextRequest(url(id), { method: "POST", body: JSON.stringify(body) }), ctx(id));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  state.db = makeCampaignDb({
+  await world.reset({
     bankAccounts: [bankAccountRow()],
     bankAccountVerificationRequests: [bankAccountVerificationRequestRow()],
   });
   mockSession.mockResolvedValue({ user: { id: "verifier-1", assignments: ["VERIFIER"] } });
 });
 
-describe("POST /api/moderasi/bank-accounts/[requestId]", () => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/moderasi/bank-accounts/[requestId]", () => {
   it("answers 401 when signed out", async () => {
     mockSession.mockResolvedValue(null);
     expect((await post("bank-account-verification-1", { decision: "approve" })).status).toBe(401);
@@ -53,7 +57,7 @@ describe("POST /api/moderasi/bank-accounts/[requestId]", () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).request).toMatchObject({ outcome: "APPROVED" });
-    expect(state.db.bankAccount("bank-account-1").verifiedAt).not.toBeNull();
+    expect((await world.account("bank-account-1")).verifiedAt).not.toBeNull();
   });
 
   it("rejects with a reason, leaving verifiedAt null", async () => {
@@ -61,7 +65,7 @@ describe("POST /api/moderasi/bank-accounts/[requestId]", () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).request).toMatchObject({ outcome: "REJECTED" });
-    expect(state.db.bankAccount("bank-account-1").verifiedAt).toBeNull();
+    expect((await world.account("bank-account-1")).verifiedAt).toBeNull();
   });
 
   it("answers 422 for an approval missing the checked fields", async () => {
@@ -81,7 +85,7 @@ describe("POST /api/moderasi/bank-accounts/[requestId]", () => {
   });
 
   it("refuses a Verifier deciding their own account (ADR 0018)", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow({ ownerId: "verifier-1" })],
       bankAccountVerificationRequests: [bankAccountVerificationRequestRow()],
     });

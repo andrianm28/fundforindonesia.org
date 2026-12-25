@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { bankAccountRoute } from "@/lib/bank-account-route";
 import { deleteBankAccount } from "@/lib/bank-account-verification";
 
@@ -10,7 +10,7 @@ import { deleteBankAccount } from "@/lib/bank-account-verification";
  */
 export const DELETE = bankAccountRoute(
   async ({ actorId, params }) => {
-    await deleteBankAccount(prisma, { accountId: params.id, ownerId: actorId });
+    await deleteBankAccount(db, { accountId: params.id, ownerId: actorId });
     return new NextResponse(null, { status: 204 });
   },
   { readsBody: false }

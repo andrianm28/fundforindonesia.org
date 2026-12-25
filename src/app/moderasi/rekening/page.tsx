@@ -1,5 +1,5 @@
 import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { readBankAccountNumber } from "@/lib/contact-fields";
 import { maskBankAccountNumber } from "@/lib/bank-account-mask";
 import {
@@ -34,9 +34,9 @@ export default async function ModerasiRekeningPage() {
   await requireAssignmentPage(Assignment.VERIFIER);
 
   const [requests, verified, revoked] = await Promise.all([
-    pendingBankAccountVerifications(prisma),
-    verifiedBankAccounts(prisma),
-    revokedBankAccounts(prisma),
+    pendingBankAccountVerifications(db),
+    verifiedBankAccounts(db),
+    revokedBankAccounts(db),
   ]);
 
   const maskedNumber = (account: { accountNumberCiphertext: string; accountNumberKeyId: string }) =>
