@@ -67,6 +67,8 @@ export type ScrutinyOutcome = {
  * leaves behind whatever they call for. Called by the Settlement webhook
  * inside the settlement's transaction, after `collectedAmount` has been
  * incremented, so the Gross it reads is the Gross including this Donation.
+ * (Only a counter already full at the end of its 32-bit column is not
+ * incremented; it is far past every amount limit by then.)
  *
  * At most one Verifikasi Tambahan is ever raised per Campaign, and it is
  * raised by the Donation that crosses the threshold rather than by every

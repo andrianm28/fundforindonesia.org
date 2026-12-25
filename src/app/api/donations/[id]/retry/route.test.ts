@@ -14,6 +14,7 @@ vi.mock('@/lib/donations', async () => {
 vi.mock('@/lib/prisma', () => {
   const prisma: Record<string, unknown> = {
     donation: { findUnique: vi.fn() },
+    campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount: 0 }) },
     siteSetting: { findUnique: vi.fn().mockResolvedValue(null) },
     paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(null) },
     payment: { updateMany: vi.fn(), create: vi.fn() },

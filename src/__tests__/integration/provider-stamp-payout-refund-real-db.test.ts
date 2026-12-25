@@ -289,7 +289,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     // expected figures below come from this scenario's inputs alone.
     await prisma.$executeRawUnsafe('TRUNCATE "LedgerEntry" CASCADE');
     const campaign = await makeCampaign();
-    // Settlement debits GATEWAY_CLEARING by GROSS (300_000) per Payment.
+    // Each Payment brings the GROSS (300_000) less the provider's fee (15_000).
     await seedPayment(campaign.id, 'mock');
     const sumopodPayment = await seedPayment(campaign.id, 'sumopod');
     await seedPayment(campaign.id, 'sumopod');
@@ -329,11 +329,11 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     });
 
     const pot = await pots();
-    expect(pot).toEqual({ mock: 300_000, sumopod: 2 * 300_000 - 277_500 - 300_000 });
+    expect(pot).toEqual({ mock: 285_000, sumopod: 2 * 285_000 - 277_500 - 300_000 });
     expect(pot.UNNAMED).toBeUndefined();
 
     const report = await prisma.$transaction((tx) => withdrawals.reconcileProviderBalances(tx));
-    expect(report.map((r) => [r.provider, r.pot.balance])).toEqual([['mock', 300_000]]);
+    expect(report.map((r) => [r.provider, r.pot.balance])).toEqual([['mock', 285_000]]);
     // perProviderIsExact in the reconcile route is exactly "unnamed bucket balance === 0".
     const unnamed = (await prisma.$transaction((tx) => ledger.providerBalances(tx))).find((p) => p.provider === null);
     expect((unnamed?.balance ?? 0) === 0).toBe(true);

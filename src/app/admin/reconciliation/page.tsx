@@ -247,6 +247,7 @@ export default async function AdminReconciliationPage() {
           </p>
         )}
         <p className="mt-3 text-xs text-gray-500">
+          Kolom Keluar sudah termasuk biaya penyedia, jadi saldonya bisa dicocokkan langsung dengan dashboard penyedia.
           Total di penyedia {formatRupiah(providerReport.providerBalanceTotal)}. Sudah sampai di rekening{' '}
           {formatRupiah(providerReport.collectionAccountBalance)}. Penyedia yang belum pernah dicatat penarikannya belum
           diperiksa, bukan lolos.

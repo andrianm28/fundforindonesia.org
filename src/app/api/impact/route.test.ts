@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { manualContributionReceivedLegs } from '@/lib/money/ledger';
+import { manualContributionReceivedLegs, reverseEntriesLegs } from '@/lib/money/ledger';
 import { ledgerFixture, makeImpactDb, type ImpactDbData } from '../../../../tests/support/in-memory-impact-db';
 
 /**
@@ -153,6 +153,27 @@ describe('GET /api/impact -- the six lines add up to what was collected', () => 
 
     expect(body.disbursedToFundraisers).toBe(60_000);
     expect(body.availableInCampaignBalance).toBe(40_000);
+  });
+
+  it('leaves out a Payout the bank refused: the money is available again and counted once', async () => {
+    const ledger = ledgerFixture();
+    ledger.settle({ paymentId: 'payment-1', campaignId: 'campaign-1', gross: 100_000, providerFee: 0, platformFee: 0 });
+    ledger.release({ paymentId: 'payment-1', campaignId: 'campaign-1', amount: 100_000 });
+    ledger.payoutInstruction({ payoutId: 'payout-1', campaignId: 'campaign-1', amount: 60_000 });
+    // failPayout posts the instruction back, mirrored, under the same Payout.
+    ledger.raw(reverseEntriesLegs(ledger.rows.filter((r) => r.payoutId === 'payout-1') as never), { payoutId: 'payout-1' });
+    holder.db = makeImpactDb({
+      campaigns: [CAMPAIGN],
+      payments: [{ id: 'payment-1', campaignId: 'campaign-1' }],
+      payouts: [{ id: 'payout-1', campaignId: 'campaign-1', amount: 60_000, status: 'FAILED' }],
+      ledgerEntries: ledger.rows,
+    });
+
+    const body = await getBreakdown();
+
+    expect(lines(body).disbursedToFundraisers).toBe(0);
+    expect(lines(body).availableInCampaignBalance).toBe(100_000);
+    expect(body.disbursedNotYetCompleted).toBe(0);
   });
 
   it('reports the part of a disbursement not yet marked COMPLETED, without taking it out of the disbursed line', async () => {

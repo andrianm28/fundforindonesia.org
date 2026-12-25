@@ -344,7 +344,10 @@ export async function impactBreakdown(
     const payouts = await tx.payout.findMany({
       // Real Payouts only (ticket 94): a simulated Payout moved test money, and
       // test money is excluded permanently from every figure on this page.
-      where: { campaignId: { in: campaignIds }, sandbox: false },
+      // A FAILED Payout is out for the reason a FAILED Refund is, above: failPayout
+      // posted its instruction back, so the money is in the Campaign's balance
+      // again and counting it as disbursed too would count it twice.
+      where: { campaignId: { in: campaignIds }, sandbox: false, status: { not: 'FAILED' } },
       select: { id: true, amount: true, status: true },
     });
     const payoutIds = payouts.map((p) => p.id);
