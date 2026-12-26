@@ -1,8 +1,7 @@
 import { desc } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { isDrizzle, type DrizzleReader } from '@/db/reader';
+import type { DrizzleReader } from '@/db/reader';
 import { paymentProviderSetting } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from './index';
 import { paymentProviderProductionRefusal } from './production-readiness';
 import {
@@ -26,12 +25,9 @@ import type { MerchantEntity } from './merchant';
  * provider whose variables are missing cannot be switched on at all.
  */
 
-type SettingDb = Pick<PrismaClient, 'paymentProviderSetting'>;
-
 /** The Admin's latest choice, or nothing when none was ever made. */
-function settingInForce(db: SettingDb | DrizzleReader) {
-  if (isDrizzle(db)) return db.query.paymentProviderSetting.findFirst({ orderBy: desc(paymentProviderSetting.setAt) });
-  return db.paymentProviderSetting.findFirst({ orderBy: { setAt: 'desc' } });
+function settingInForce(db: DrizzleReader) {
+  return db.query.paymentProviderSetting.findFirst({ orderBy: desc(paymentProviderSetting.setAt) });
 }
 
 /** Every PaymentMethod value, the vocabulary an Admin may switch on. */
@@ -62,7 +58,7 @@ export interface ActivePaymentProvider {
  * Admin's row says what was valid when it was written, not what is valid now.
  */
 export async function resolveActivePaymentProvider(
-  db: SettingDb | DrizzleReader,
+  db: DrizzleReader,
   merchant: MerchantEntity = 'YAYASAN',
 ): Promise<ActivePaymentProvider> {
   const row = await settingInForce(db);

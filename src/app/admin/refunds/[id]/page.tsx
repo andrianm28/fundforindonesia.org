@@ -1,6 +1,8 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { refund as refundTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { formatIndonesianDate } from '@/lib/utils/date';
 import { loadRefundSubject } from '@/lib/refund-subject-lookup';
@@ -57,28 +59,42 @@ export default async function AdminRefundDetailPage({ params }: RouteContext) {
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const refund = await prisma.refund.findUnique({
-    where: { id },
-    include: {
-      requestedBy: { select: { name: true } },
-      approvedBy: { select: { name: true } },
-      completedBy: { select: { name: true } },
-      rejectedBy: { select: { name: true } },
-      failedBy: { select: { name: true } },
+  const name = { columns: { name: true } } as const;
+  const row = await db.query.refund.findFirst({
+    where: eq(refundTable.id, id),
+    with: {
+      user_requestedById: name,
+      user_approvedById: name,
+      user_completedById: name,
+      user_rejectedById: name,
+      user_failedById: name,
       payment: {
-        select: {
-          amount: true,
-          donation: { select: { campaignId: true, donorId: true } },
-          registration: { select: { batch: { select: { tripId: true } } } },
+        columns: { amount: true },
+        with: {
+          donation: { columns: { campaignId: true, donorId: true } },
+          registration: { columns: {}, with: { volunteerBatch: { columns: { tripId: true } } } },
         },
       },
     },
   });
+  const refund = row && {
+    ...row,
+    requestedBy: row.user_requestedById,
+    approvedBy: row.user_approvedById,
+    completedBy: row.user_completedById,
+    rejectedBy: row.user_rejectedById,
+    failedBy: row.user_failedById,
+    payment: {
+      amount: row.payment.amount,
+      donation: row.payment.donation,
+      registration: row.payment.registration && { batch: row.payment.registration.volunteerBatch },
+    },
+  };
   if (!refund) {
     notFound();
   }
 
-  const subject = await loadRefundSubject(prisma, refund);
+  const subject = await loadRefundSubject(db, refund);
   if (!subject) {
     notFound();
   }

@@ -1,8 +1,9 @@
 import { and, count, desc, eq, gt, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { isDrizzle, type DrizzleTransaction } from '@/db/reader';
+import type { DrizzleTransaction } from '@/db/reader';
 import {
   notification,
+  payment as paymentTable,
   registration as registrationTable,
   volunteerBatch,
   volunteerTrip,
@@ -16,10 +17,6 @@ import {
   VolunteerTripStatus,
   VolunteerTripStatusChangeAction,
   type Assignment,
-  type Payment,
-  type Prisma,
-  type PrismaClient,
-  type Refund,
   type Registration,
   type VolunteerBatch,
   type VolunteerTrip,
@@ -27,9 +24,9 @@ import {
 import { LifecycleValidationError, SameAdminLiftError } from '@/lib/campaign-lifecycle-errors';
 import { fundraiserOnlyRefusal, judgeCapacity, requireAssignmentFor } from '@/lib/capacity';
 import { recordIdentityVerificationDrizzle } from '@/lib/identity-verification';
-import { createRefund } from '@/lib/money/refunds';
+import { createRefund, refundTransaction } from '@/lib/money/refunds';
 import { issueCertificates } from './certificate';
-import { lockAndLoad, lockAndLoadTripDrizzle, type SubjectState } from '@/lib/subject-guard';
+import { lockAndLoadTripDrizzle, type SubjectState } from '@/lib/subject-guard';
 import {
   AlreadyRegisteredError,
   BatchAlreadyCompletedError,
@@ -135,21 +132,13 @@ export const TRIP_EDITABLE_STATUSES: readonly VolunteerTripStatus[] = [
   VolunteerTripStatus.REJECTED,
 ];
 
-/**
- * The Volunteer cancel, the Batch cancel and the late Settlement call
- * `createRefund`, so they run on Prisma until drizzle-migration 07. The rest
- * run on Drizzle. The locks they share branch only at the statement.
- */
-type Tx = Prisma.TransactionClient;
-type AnyTx = Tx | DrizzleTransaction;
-const isDrizzleTx = (tx: AnyTx): tx is DrizzleTransaction => isDrizzle(tx);
+type Payment = typeof paymentTable.$inferSelect;
+type Refund = Awaited<ReturnType<typeof createRefund>>;
 type Client = Pick<Database, 'transaction'>;
 type LockedTrip = Extract<SubjectState, { kind: 'trip' }>;
 
-async function lockTrip(tx: AnyTx, tripId: string, now: Date): Promise<LockedTrip> {
-  const subject = isDrizzleTx(tx)
-    ? await lockAndLoadTripDrizzle(tx, tripId)
-    : await lockAndLoad(tx, { type: 'trip', tripId }, now);
+async function lockTrip(tx: DrizzleTransaction, tripId: string): Promise<LockedTrip> {
+  const subject = await lockAndLoadTripDrizzle(tx, tripId);
   if (!subject || subject.kind !== 'trip') throw new TripNotFoundError(tripId);
   return subject;
 }
@@ -219,7 +208,7 @@ export async function submitTrip(
 ): Promise<TripResult> {
   const { tripId, actor, edits, now = new Date() } = params;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     const capacity = judgeCapacity(trip, actor, StatusChangeCapacity.FUNDRAISER);
     const current = trip.effectiveStatus;
     if (!TRIP_EDITABLE_STATUSES.includes(current)) throw new TripNotEditableError(current);
@@ -297,7 +286,7 @@ export async function decideTripSubmission(
   // A rejection carries its reason; an approval stores none, whatever was sent.
   const reason = params.decision === 'reject' ? cleanRejectionReason(params.reason) : null;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     const capacity = judgeCapacity(trip, actor, StatusChangeCapacity.VERIFIER, VERIFIER_ONLY);
     if (trip.effectiveStatus !== VolunteerTripStatus.SUBMITTED) throw new TripNotSubmittedError();
     const updated = await transition(
@@ -420,7 +409,7 @@ export async function suspendTrip(
   requireAssignmentFor(actor, StatusChangeCapacity.ADMIN, ADMIN_ONLY_SUSPEND);
   const reason = requireSuspensionReason(params.reason);
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     judgeCapacity(trip, actor, StatusChangeCapacity.ADMIN, ADMIN_ONLY_SUSPEND);
     const current = trip.effectiveStatus;
     if (current !== VolunteerTripStatus.ACTIVE) throw new TripNotSuspendableError(current);
@@ -459,7 +448,7 @@ export async function liftTripSuspension(
   requireAssignmentFor(actor, StatusChangeCapacity.ADMIN, ADMIN_ONLY_LIFT);
   const reason = requireSuspensionReason(params.reason);
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     judgeCapacity(trip, actor, StatusChangeCapacity.ADMIN, ADMIN_ONLY_LIFT);
     const current = trip.effectiveStatus;
     if (current !== VolunteerTripStatus.SUSPENDED) throw new TripNotSuspendedError(current);
@@ -588,7 +577,7 @@ export async function createBatch(
 ): Promise<BatchResult> {
   const { tripId, actor, fields, now = new Date() } = params;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     judgeBatchAuthority(trip, actor);
     if (!BATCH_ADDABLE_STATUSES.includes(trip.effectiveStatus)) {
       throw new TripNotAcceptingBatchesError(trip.effectiveStatus);
@@ -610,58 +599,43 @@ type BatchOperation = { tripId: string; batchId: string; actor: TripActor; now?:
  * read only once held. Only a Batch of this Trip counts, and only while
  * OPEN: no Batch operation acts on one that is closed, cancelled or done.
  */
-async function lockOpenBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
+async function lockOpenBatch(tx: DrizzleTransaction, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
   const batch = await lockBatch(tx, trip, batchId);
   if (batch.status !== VolunteerBatchStatus.OPEN) throw new BatchNotOpenError(batch.status);
   return batch;
 }
 
-/** The second lock in the order, whatever the Batch's status. Exported for the client parity test. */
-export async function lockBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
+/** The second lock in the order, whatever the Batch's status. Exported for its real-database test. */
+export async function lockBatch(tx: DrizzleTransaction, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
   // Scoped to the Trip in the lock itself, so an id from another Trip locks
   // nothing: no Batch is ever locked without its own Trip's lock held.
-  if (isDrizzleTx(tx)) {
-    const { rows } = await tx.execute(
-      sql`SELECT id FROM "VolunteerBatch" WHERE id = ${batchId} AND "tripId" = ${trip.id} FOR UPDATE`,
-    );
-    if (rows.length === 0) throw new BatchNotFoundError(batchId);
-    const [batch] = await tx.select().from(volunteerBatch).where(eq(volunteerBatch.id, batchId));
-    return found(batch, 'VolunteerBatch');
-  }
-  const locked = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM "VolunteerBatch" WHERE id = ${batchId} AND "tripId" = ${trip.id} FOR UPDATE
-  `;
-  if (locked.length === 0) throw new BatchNotFoundError(batchId);
-  return tx.volunteerBatch.findUniqueOrThrow({ where: { id: batchId } });
+  const { rows } = await tx.execute(
+    sql`SELECT id FROM "VolunteerBatch" WHERE id = ${batchId} AND "tripId" = ${trip.id} FOR UPDATE`,
+  );
+  if (rows.length === 0) throw new BatchNotFoundError(batchId);
+  const [batch] = await tx.select().from(volunteerBatch).where(eq(volunteerBatch.id, batchId));
+  return found(batch, 'VolunteerBatch');
 }
 
 /**
  * Write a Batch, predicated on it still being OPEN, as it was read under
  * the lock; a miss means a writer that skipped the lock, and is refused
- * rather than overwritten. Exported for the client parity test.
+ * rather than overwritten. Exported for its real-database test.
  */
 export async function writeOpenBatch(
-  tx: AnyTx,
+  tx: DrizzleTransaction,
   batch: VolunteerBatch,
   data: Partial<BatchFields> & { status?: VolunteerBatchStatus },
 ): Promise<VolunteerBatch> {
-  if (isDrizzleTx(tx)) {
-    const open = and(eq(volunteerBatch.id, batch.id), eq(volunteerBatch.status, VolunteerBatchStatus.OPEN));
-    // Nothing to set writes nothing, not even updatedAt (Drizzle refuses an empty SET).
-    const written =
-      Object.keys(data).length === 0
-        ? await tx.select({ id: volunteerBatch.id }).from(volunteerBatch).where(open)
-        : await tx.update(volunteerBatch).set(data).where(open).returning({ id: volunteerBatch.id });
-    if (written.length === 0) throw new BatchNotOpenError(batch.status);
-    const [after] = await tx.select().from(volunteerBatch).where(eq(volunteerBatch.id, batch.id));
-    return found(after, 'VolunteerBatch');
-  }
-  const written = await tx.volunteerBatch.updateMany({
-    where: { id: batch.id, status: VolunteerBatchStatus.OPEN },
-    data,
-  });
-  if (written.count === 0) throw new BatchNotOpenError(batch.status);
-  return tx.volunteerBatch.findUniqueOrThrow({ where: { id: batch.id } });
+  const open = and(eq(volunteerBatch.id, batch.id), eq(volunteerBatch.status, VolunteerBatchStatus.OPEN));
+  // Nothing to set writes nothing, not even updatedAt (Drizzle refuses an empty SET).
+  const written =
+    Object.keys(data).length === 0
+      ? await tx.select({ id: volunteerBatch.id }).from(volunteerBatch).where(open)
+      : await tx.update(volunteerBatch).set(data).where(open).returning({ id: volunteerBatch.id });
+  if (written.length === 0) throw new BatchNotOpenError(batch.status);
+  const [after] = await tx.select().from(volunteerBatch).where(eq(volunteerBatch.id, batch.id));
+  return found(after, 'VolunteerBatch');
 }
 
 /**
@@ -688,7 +662,7 @@ export async function editBatch(
 ): Promise<BatchResult> {
   const { tripId, batchId, actor, edits, now = new Date() } = params;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     judgeBatchAuthority(trip, actor);
     const batch = await lockOpenBatch(tx, trip, batchId);
     const changed = Object.fromEntries(
@@ -761,7 +735,7 @@ export async function completeBatch(
 ): Promise<BatchResult> {
   const { tripId, batchId, actor, attendedRegistrationIds, now = new Date() } = params;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     judgeCapacity(trip, actor, StatusChangeCapacity.FUNDRAISER);
     const batch = await lockOpenBatch(tx, trip, batchId);
     if (batch.endDate > now) throw new BatchNotEndedError();
@@ -817,28 +791,20 @@ export type CancelBatchResult = BatchResult & { refunds: BatchCancelRefund[] };
  * The third lock in the order: every live (HOLD or CONFIRMED) Registration
  * on the Batch, in id order, in one statement. A settlement that commits
  * before this lock is taken is seen here as CONFIRMED and refunded; one
- * that waits on it finds a cancelled Registration afterwards. Exported for the
- * client parity test.
+ * that waits on it finds a cancelled Registration afterwards. Exported for its
+ * real-database test.
  */
 export async function lockLiveRegistrations(
-  tx: AnyTx,
+  tx: DrizzleTransaction,
   batchId: string,
 ): Promise<Array<{ id: string; status: RegistrationStatus }>> {
-  if (isDrizzleTx(tx)) {
-    const { rows } = await tx.execute<{ id: string; status: RegistrationStatus }>(sql`
-      SELECT id, status FROM "Registration"
-      WHERE "batchId" = ${batchId} AND status IN ('HOLD', 'CONFIRMED')
-      ORDER BY id
-      FOR UPDATE
-    `);
-    return rows;
-  }
-  return tx.$queryRaw<Array<{ id: string; status: RegistrationStatus }>>`
+  const { rows } = await tx.execute<{ id: string; status: RegistrationStatus }>(sql`
     SELECT id, status FROM "Registration"
     WHERE "batchId" = ${batchId} AND status IN ('HOLD', 'CONFIRMED')
     ORDER BY id
     FOR UPDATE
-  `;
+  `);
+  return rows;
 }
 
 /**
@@ -856,10 +822,10 @@ export async function lockLiveRegistrations(
  * NotAuthorizedError (403); BatchNotOpenError (409), also for a second
  * cancel, so no Registration is refunded twice; BatchMinQuotaMetError (400).
  */
-export async function cancelBatch(prisma: PrismaClient, params: BatchOperation): Promise<CancelBatchResult> {
+export async function cancelBatch(db: Database, params: BatchOperation): Promise<CancelBatchResult> {
   const { tripId, batchId, actor, now = new Date() } = params;
-  return prisma.$transaction(async (tx: Tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+  return refundTransaction(db, async (tx) => {
+    const trip = await lockTrip(tx, tripId);
     judgeBatchAuthority(trip, actor);
     const batch = await lockOpenBatch(tx, trip, batchId);
     const live = await lockLiveRegistrations(tx, batch.id);
@@ -867,18 +833,19 @@ export async function cancelBatch(prisma: PrismaClient, params: BatchOperation):
     if (confirmedIds.length >= batch.minQuota) throw new BatchMinQuotaMetError();
 
     const cancelled = await writeOpenBatch(tx, batch, { status: VolunteerBatchStatus.CANCELLED });
-    const paid = await tx.registration.findMany({
-      where: { id: { in: confirmedIds } },
-      include: { payment: true },
+    // In no stated order: each Refund is for its own Payment.
+    const paid = await tx.query.registration.findMany({
+      where: inArray(registrationTable.id, confirmedIds),
+      with: { payments: true },
     });
-    await tx.registration.updateMany({
-      where: { id: { in: live.map((r) => r.id) } },
-      data: { status: RegistrationStatus.CANCELLED },
-    });
+    await tx
+      .update(registrationTable)
+      .set({ status: RegistrationStatus.CANCELLED })
+      .where(inArray(registrationTable.id, live.map((r) => r.id)));
 
     const refunds: BatchCancelRefund[] = [];
     for (const registration of paid) {
-      const payment = paymentOfConfirmed(registration);
+      const payment = paymentOfConfirmed({ id: registration.id, payment: registration.payments[0] ?? null });
       const refund = await refundTripFee(tx, trip, { batch, payment }, 'batch cancel', actor.userId, now);
       // A full Refund of a settled Trip Fee is never zero.
       if (refund) refunds.push({ registrationId: registration.id, refundId: refund.id, amount: refund.amount });
@@ -967,7 +934,7 @@ export async function holdRegistration(
 ): Promise<HoldRegistrationResult> {
   const { tripId, batchId, volunteerId, now = new Date() } = params;
   return db.transaction(async (tx) => {
-    const trip = await lockTrip(tx, tripId, now);
+    const trip = await lockTrip(tx, tripId);
     // The Fundraiser never takes a seat on their own Trip: they would hold
     // both sides of the Trip Fee and of its tiered Refund (ticket 48).
     if (volunteerId === trip.ownerId) throw new OwnTripRegistrationError();
@@ -1032,22 +999,25 @@ type LockedRegistration = Registration & { batch: VolunteerBatch; payment: Payme
  * lock (`beforeLocking` may refuse on them); neither ever changes.
  */
 async function lockRegistration(
-  tx: Tx,
+  tx: DrizzleTransaction,
   registrationId: string,
-  now: Date,
-  beforeLocking?: (registration: Registration) => void,
+  beforeLocking?: (registration: { volunteerId: string }) => void,
 ): Promise<{ trip: LockedTrip; registration: LockedRegistration }> {
-  const found = await tx.registration.findUnique({ where: { id: registrationId }, include: { batch: true } });
-  if (!found) throw new RegistrationNotFoundError(registrationId);
-  beforeLocking?.(found);
-  const trip = await lockTrip(tx, found.batch.tripId, now);
-  await tx.$queryRaw`SELECT id FROM "Registration" WHERE id = ${registrationId} FOR UPDATE`;
-  const registration = await tx.registration.findUnique({
-    where: { id: registrationId },
-    include: { batch: true, payment: true },
+  const before = await tx.query.registration.findFirst({
+    where: eq(registrationTable.id, registrationId),
+    with: { volunteerBatch: { columns: { tripId: true } } },
   });
-  if (!registration) throw new RegistrationNotFoundError(registrationId);
-  return { trip, registration };
+  if (!before) throw new RegistrationNotFoundError(registrationId);
+  beforeLocking?.(before);
+  const trip = await lockTrip(tx, before.volunteerBatch.tripId);
+  await tx.execute(sql`SELECT id FROM "Registration" WHERE id = ${registrationId} FOR UPDATE`);
+  const row = await tx.query.registration.findFirst({
+    where: eq(registrationTable.id, registrationId),
+    with: { volunteerBatch: true, payments: true },
+  });
+  if (!row) throw new RegistrationNotFoundError(registrationId);
+  const { volunteerBatch: batch, payments, ...registration } = row;
+  return { trip, registration: { ...registration, batch, payment: payments[0] ?? null } };
 }
 
 /**
@@ -1056,16 +1026,17 @@ async function lockRegistration(
  * than overwritten.
  */
 async function writeRegistrationStatus(
-  tx: Tx,
+  tx: DrizzleTransaction,
   registration: Registration,
   to: RegistrationStatus,
   onMiss: () => Error,
 ): Promise<Registration> {
-  const written = await tx.registration.updateMany({
-    where: { id: registration.id, status: registration.status },
-    data: { status: to },
-  });
-  if (written.count === 0) throw onMiss();
+  const written = await tx
+    .update(registrationTable)
+    .set({ status: to })
+    .where(and(eq(registrationTable.id, registration.id), eq(registrationTable.status, registration.status)))
+    .returning({ id: registrationTable.id });
+  if (written.length === 0) throw onMiss();
   return { ...registration, status: to };
 }
 
@@ -1083,7 +1054,7 @@ function paymentOfConfirmed(registration: { id: string; payment: Payment | null 
  * already held.
  */
 async function refundTripFee(
-  tx: Tx,
+  tx: DrizzleTransaction,
   trip: LockedTrip,
   paid: { batch: VolunteerBatch; payment: Payment },
   refundCase: TripFeeRefundCase,
@@ -1119,12 +1090,12 @@ export type CancelRegistrationResult = { registration: Registration; refund: Ref
  * refunded twice; BatchAlreadyCompletedError (400).
  */
 export async function cancelRegistration(
-  prisma: PrismaClient,
+  db: Database,
   params: { registrationId: string; actor: { userId: string }; now?: Date },
 ): Promise<CancelRegistrationResult> {
   const { registrationId, actor, now = new Date() } = params;
-  return prisma.$transaction(async (tx: Tx) => {
-    const { trip, registration } = await lockRegistration(tx, registrationId, now, (found) => {
+  return refundTransaction(db, async (tx) => {
+    const { trip, registration } = await lockRegistration(tx, registrationId, (found) => {
       // Not the caller's own reads as not existing: a 403 here would tell
       // anyone probing ids which ones exist.
       if (found.volunteerId !== actor.userId) throw new RegistrationNotFoundError(registrationId);
@@ -1251,12 +1222,12 @@ export async function expireRegistrationHold(tx: DrizzleTransaction, params: { r
  * throws RefundExceedsRemainingError instead of being written.
  */
 export async function refundLateSettlement(
-  prisma: PrismaClient,
+  db: Database,
   params: { registrationId: string; now?: Date },
 ): Promise<{ refund: Refund | null }> {
   const { registrationId, now = new Date() } = params;
-  return prisma.$transaction(async (tx: Tx) => {
-    const { trip, registration } = await lockRegistration(tx, registrationId, now);
+  return refundTransaction(db, async (tx) => {
+    const { trip, registration } = await lockRegistration(tx, registrationId);
     const refundCase: TripFeeRefundCase | null =
       registration.status === RegistrationStatus.CANCELLED
         ? 'late settlement'

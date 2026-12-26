@@ -2,6 +2,9 @@ import 'dotenv/config';
 import { randomUUID } from 'crypto';
 import { PrismaClient, Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus, type User } from '@/generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { db } from '@/db';
+import { getPool } from '@/db/pool';
+import { payment as paymentTable } from '@/db/schema';
 import { hashPassword } from '@/lib/password-hash';
 import { PASSWORD_HASH_COST } from '@/lib/password-hash-cost';
 import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
@@ -358,9 +361,10 @@ async function main() {
       // Ledger entries are written in the same transaction as the Payment
       // they describe -- posting them separately is how a ledger ends up
       // describing money that was never actually settled.
-      await prisma.$transaction(async (tx) => {
-        const payment = await tx.payment.create({
-          data: {
+      await db.transaction(async (tx) => {
+        const [payment] = await tx
+          .insert(paymentTable)
+          .values({
             donationId: donation.id,
             provider: 'mock',
             method: providerMethod,
@@ -370,8 +374,8 @@ async function main() {
             status: PaymentStatus.PAID,
             paidAt: createdAt,
             escrowReleaseAt: addDays(createdAt, 7),
-          },
-        });
+          })
+          .returning({ id: paymentTable.id });
 
         await postTransaction(
           tx,
@@ -381,7 +385,7 @@ async function main() {
             providerFee,
           }),
           // Seed donations are yayasan money, like every donation (ADR 0027).
-          { paymentId: payment.id, merchantEntity: 'YAYASAN' },
+          { paymentId: payment!.id, merchantEntity: 'YAYASAN' },
         );
       });
       paymentCount++;
@@ -541,9 +545,11 @@ async function main() {
 main()
   .then(async () => {
     await prisma.$disconnect();
+    await getPool().end();
   })
   .catch(async (e) => {
     console.error('❌ Seeding failed:', e);
     await prisma.$disconnect();
+    await getPool().end();
     process.exit(1);
   });

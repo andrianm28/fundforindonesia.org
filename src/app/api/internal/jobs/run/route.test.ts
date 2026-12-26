@@ -33,6 +33,8 @@ vi.mock('@/db', async (importOriginal) => {
       }),
       query: { campaign: { findMany: vi.fn() }, kindAuthorisation: { findMany: vi.fn() } },
       transaction: vi.fn(),
+      // The refund sweep's one raw read of its candidates.
+      execute: async (query: unknown) => ({ rows: await prisma.$queryRaw(query as never) }),
     },
   };
 });

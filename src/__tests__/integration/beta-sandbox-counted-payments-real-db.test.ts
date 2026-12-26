@@ -144,7 +144,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
         status: 'PAID',
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({
@@ -155,8 +155,8 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
         }),
         { merchantEntity: 'YAYASAN', paymentId: payment.id },
       );
-      await tx.campaign.update({ where: { id: campaignId }, data: { collectedAmount: { increment: gross } } });
     });
+    await prisma.campaign.update({ where: { id: campaignId }, data: { collectedAmount: { increment: gross } } });
     return payment;
   }
 
@@ -204,7 +204,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     const beta = await seedSettled(campaignId, 100_000, true);
     // An entry with no paymentId and no refundId (what a Payout or a Manual
     // Contribution leaves): SQL's NOT over a NULL comparison would drop it.
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 7_000 },
         { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: 7_000, campaignId },
@@ -248,16 +248,21 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     expect(await counted.testDonationAmountForCampaign(reads.db, campaignId)).toBeNull();
   });
 
-  it('countedPaymentWhere selects the same rows the helpers do', async () => {
+  it('countedPaymentCondition selects the same rows the helpers do', async () => {
     const campaignId = await makeCampaign(`beta-where-${process.pid}`);
     await seedSettled(campaignId, 40_000, false);
     await seedSettled(campaignId, 60_000, true);
-    const scope = { donation: { campaignId } };
+    const counting = () =>
+      reads.db
+        .select({ amount: payment.amount })
+        .from(payment)
+        .innerJoin(donation, eq(donation.id, payment.donationId))
+        .where(and(eq(donation.campaignId, campaignId), counted.countedPaymentCondition()));
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    expect(await prisma.payment.count({ where: { ...scope, ...counted.countedPaymentWhere() } })).toBe(1);
+    expect(await counting()).toEqual([{ amount: 40_000 }]);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    expect(await prisma.payment.count({ where: { ...scope, ...counted.countedPaymentWhere() } })).toBe(1);
+    expect(await counting()).toEqual([{ amount: 40_000 }]);
   });
 });

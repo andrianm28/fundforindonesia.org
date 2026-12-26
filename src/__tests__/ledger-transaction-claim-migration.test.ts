@@ -3,10 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Client } from "pg";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/generated/prisma/client";
 import { DuplicateLedgerTransactionError, postTransaction, type LedgerLeg } from "@/lib/money/ledger";
-import { isPrismaUniqueConstraintViolation } from "@/lib/prisma-errors";
+import { isUniqueViolation } from "@/db/errors";
+import { ledgerEntry } from "@/db/schema";
+import { appDrizzleOver } from "../../tests/support/real-drizzle-db";
+import { endPool } from "../../tests/support/end-pool";
 
 /**
  * The ledger transaction claim migration (prd-compliance 28b), executed.
@@ -414,16 +415,16 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
   }, TIMEOUT);
 
   describe("and the code that has to hear about it", () => {
-    const prismaClients: PrismaClient[] = [];
+    const clients: Array<ReturnType<typeof appDrizzleOver>> = [];
 
     afterAll(async () => {
-      await Promise.all(prismaClients.map((c) => c.$disconnect()));
+      await Promise.all(clients.map((c) => endPool(c.pool)));
     });
 
-    function prismaFor(url: string): PrismaClient {
-      const client = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
-      prismaClients.push(client);
-      return client;
+    function drizzleFor(url: string) {
+      const client = appDrizzleOver(url);
+      clients.push(client);
+      return client.db;
     }
 
     // Platform-level accounts only, so the fixture needs no Campaign row to
@@ -439,40 +440,31 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
         // be the migrated one -- which is also the state every deployment
         // reaches.
         await client.query(CLAIM_SQL);
-        const prisma = prismaFor(url);
-        const post = () => prisma.$transaction((tx) => postTransaction(tx, BALANCED, { merchantEntity: 'YAYASAN', transactionId: "evt-1" }));
+        const db = drizzleFor(url);
+        const post = () => db.transaction((tx) => postTransaction(tx, BALANCED, { merchantEntity: 'YAYASAN', transactionId: "evt-1" }));
 
         expect(await post()).toBe("evt-1");
-        // A real P2002 from a real partial index, not a hand-built error
-        // object: this is the error Prisma actually raises, so the mapping in
-        // postTransaction is checked against the thing it will meet.
+        // A real 23505 from a real partial index, not a hand-built error
+        // object: the mapping in postTransaction is checked against the
+        // thing it will meet.
         await expect(post()).rejects.toThrow(DuplicateLedgerTransactionError);
         await expect(post()).rejects.toMatchObject({ transactionId: "evt-1" });
         // Still one transaction, both legs: a refusal must never mean posting
         // it twice, and must never leave half of one behind.
-        const rows = await prisma.ledgerEntry.findMany({
-          where: { transactionId: "evt-1" },
-          orderBy: { legIndex: "asc" },
-        });
-        expect(rows.map((r) => r.legIndex)).toEqual([0, 1]);
-        // And the ledger still balances, so a retry storm cannot unbalance it.
-        const totals = await prisma.ledgerEntry.groupBy({
-          by: ["direction"],
-          where: { transactionId: "evt-1" },
-          _sum: { amount: true },
-        });
-        // Keyed, not compared in order: groupBy promises no ordering.
-        expect(Object.fromEntries(totals.map((t) => [t.direction, t._sum.amount]))).toEqual({
-          DEBIT: 100_000,
-          CREDIT: 100_000,
-        });
+        const { rows } = await client.query(
+          `SELECT "legIndex", direction, amount FROM "LedgerEntry" WHERE "transactionId" = 'evt-1' ORDER BY "legIndex"`,
+        );
+        expect(rows).toEqual([
+          { legIndex: 0, direction: "DEBIT", amount: 100_000 },
+          { legIndex: 1, direction: "CREDIT", amount: 100_000 },
+        ]);
       });
     }, TIMEOUT);
 
     it("raises an error whose shape the code above was written against", async () => {
       await withPreMigrationLedger(async ({ client, url }) => {
         await client.query(CLAIM_SQL);
-        const prisma = prismaFor(url);
+        const db = drizzleFor(url);
         const legs = BALANCED.map((leg, legIndex) => ({
           account: leg.account,
           direction: leg.direction,
@@ -482,24 +474,17 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
           merchantEntity: "YAYASAN" as const,
         }));
 
-        await prisma.ledgerEntry.createMany({ data: legs });
+        await db.insert(ledgerEntry).values(legs);
         // Caught here rather than through postTransaction, so the error
         // itself is visible: this is the object the duplicate is recognised
-        // from, and it is the shape the fake in ledger.test.ts imitates.
-        const error = await prisma.ledgerEntry
-          .createMany({ data: legs })
+        // from.
+        const error = await db
+          .insert(ledgerEntry)
+          .values(legs)
           .then(() => null)
           .catch((err: unknown) => err);
         expect(error).not.toBeNull();
-        expect(isPrismaUniqueConstraintViolation(error)).toBe(true);
-        // Prisma 7 over the pg driver adapter names the index under the
-        // adapter's own nesting and reports no `target` at all -- which is
-        // why the predicate above matches on `code` alone.
-        expect(error).toMatchObject({
-          code: "P2002",
-          meta: { driverAdapterError: { cause: { constraint: { index: "LedgerEntry_transactionId_claim_key" } } } },
-        });
-        expect((error as { meta: { target?: unknown } }).meta.target).toBeUndefined();
+        expect(isUniqueViolation(error)).toBe(true);
       });
     }, TIMEOUT);
   });

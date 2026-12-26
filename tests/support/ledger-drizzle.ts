@@ -50,3 +50,26 @@ export function ledgerReader(ledgerRows: readonly unknown[], sweeps: readonly un
   });
   return { select } as unknown as DrizzleReader;
 }
+
+/**
+ * The same reader, plus the one write `postTransaction` makes: its insert is
+ * handed to `createMany`, without the createdAt stamp.
+ */
+export function ledgerTx(
+  ledgerRows: readonly unknown[],
+  createMany: (args: { data: never[] }) => Promise<unknown>,
+) {
+  return {
+    ...ledgerReader(ledgerRows),
+    insert: () => ({
+      values: async (values: Row[]) => {
+        const data = values.map((row) => {
+          const leg = { ...row };
+          delete leg.createdAt;
+          return leg;
+        });
+        await createMany({ data: data as never[] });
+      },
+    }),
+  };
+}

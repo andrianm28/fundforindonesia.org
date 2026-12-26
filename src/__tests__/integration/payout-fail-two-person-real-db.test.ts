@@ -122,7 +122,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
         approvedAt: new Date(),
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(tx, [
         { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 500_000 },
         { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: 500_000, campaignId },

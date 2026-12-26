@@ -1,8 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { db, type Database } from '@/db';
 import { campaign, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
-import { prisma } from '@/lib/prisma';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { formatRupiah } from '@/lib/utils/currency';
 
 /**
@@ -87,12 +85,12 @@ export async function notifyCampaignUpdate(params: {
   const { campaignId, campaignTitle, updateTitle } = params;
 
   // Get all unique donors for this campaign
-  const donors = await prisma.donation.findMany({
-    where: { campaignId, paymentStatus: 'confirmed', donorId: { not: null } },
-    select: { donorId: true },
-    distinct: ['donorId'],
-  });
+  const donors = await db
+    .selectDistinct({ donorId: donation.donorId })
+    .from(donation)
+    .where(and(eq(donation.campaignId, campaignId), eq(donation.paymentStatus, 'confirmed'), isNotNull(donation.donorId)));
 
+  const createdAt = new Date();
   const notifications = donors
     .filter((d) => d.donorId)
     .map((d) => ({
@@ -101,11 +99,16 @@ export async function notifyCampaignUpdate(params: {
       message: `${campaignTitle}: ${updateTitle}`,
       userId: d.donorId!,
       link: `/campaign/${campaignId}`,
+      createdAt,
     }));
 
-  if (notifications.length > 0) {
-    await prisma.notification.createMany({ data: notifications });
-  }
+  if (notifications.length === 0) return;
+  // In slices, as Prisma's createMany did by itself: one statement takes 65,535 parameters.
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < notifications.length; i += 1_000) {
+      await tx.insert(notification).values(notifications.slice(i, i + 1_000));
+    }
+  });
 }
 
 /**
@@ -140,23 +143,22 @@ export async function notifyPaymentLapsed(params: {
 /**
  * Tell a registered Donor that their Refund has been transferred (PKS pasal
  * 3.10(1)). Takes the client explicitly because completeRefund receives its
- * own PrismaClient; a Guest or anonymised Donor (donorId null) creates nothing.
+ * own Database; a Guest or anonymised Donor (donorId null) creates nothing.
  */
 export async function notifyRefundCompleted(
-  client: Pick<PrismaClient, 'notification'>,
+  client: Pick<Database, 'insert'>,
   params: { donorId: string | null; campaignId: string; amount: number },
 ) {
   const { donorId, campaignId, amount } = params;
   if (!donorId) return;
 
-  await client.notification.create({
-    data: {
-      type: 'refund_completed',
-      title: 'Refund Selesai',
-      message: `Dana sebesar ${formatRupiah(amount)} telah dikembalikan ke rekening Anda.`,
-      userId: donorId,
-      link: `/campaign/${campaignId}`,
-    },
+  await client.insert(notification).values({
+    type: 'refund_completed',
+    title: 'Refund Selesai',
+    message: `Dana sebesar ${formatRupiah(amount)} telah dikembalikan ke rekening Anda.`,
+    userId: donorId,
+    link: `/campaign/${campaignId}`,
+    createdAt: new Date(),
   });
 }
 

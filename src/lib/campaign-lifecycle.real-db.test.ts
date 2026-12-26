@@ -49,7 +49,6 @@ import {
   fundraisersExemptFromActiveLimitDrizzle,
   resolveAbuseThresholdsDrizzle,
 } from './abuse-thresholds';
-import { lockAndLoad, lockAndLoadCampaignDrizzle } from './subject-guard';
 import { loadCampaignStatusHistory } from './campaign-status-history';
 import { sealUserEmail } from './contact-fields';
 import { MockMailer } from './mail';
@@ -269,14 +268,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
       await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }),
     ).toEqual(new Map());
     expect((await approve(request.id)).campaign.lifecycleStatus).toBe('ACTIVE');
-  });
-
-  it('judges the same rows the same way through the Prisma and Drizzle twins', async () => {
-    for (const id of ['campaign-1', 'missing']) {
-      const drizzle = await world.db.transaction((tx) => lockAndLoadCampaignDrizzle(tx, id, LATER));
-      const fromPrisma = await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'campaign', campaignId: id }, LATER));
-      expect(drizzle).toEqual(fromPrisma);
-    }
   });
 
   it('snapshots the same checklist for an amount review as for a submission', async () => {

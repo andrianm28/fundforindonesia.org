@@ -3,19 +3,20 @@ import { NextRequest } from 'next/server';
 import { POST } from './route';
 import { sealRefundDonorAccountNumber } from '@/lib/contact-fields';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    refund: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
-    $transaction: vi.fn(),
-  },
+const prisma = vi.hoisted(() => ({
+  campaign: { findUnique: vi.fn() },
+  refund: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
+  $transaction: vi.fn(),
 }));
+vi.mock('@/db', async () => {
+  const { refundDb } = await import('../../../../../../../../tests/support/refund-db-mock');
+  return { db: refundDb(prisma) };
+});
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;

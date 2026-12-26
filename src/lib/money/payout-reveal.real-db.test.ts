@@ -181,7 +181,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
   });
 
   it.each(['campaign', 'trip'] as const)(
-    'waits for the %s lock a Prisma command holds, then refuses the Payout it marked failed',
+    'waits for the %s lock another command holds, then refuses the Payout it marked failed',
     async (kind) => {
       const id = await addPayout('p', kind === 'trip' ? { campaignId: null, volunteerTripId: ids.trip } : {});
       const subject =
@@ -190,7 +190,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
           : ({ type: 'campaign', campaignId: ids.campaign } as const);
       let pending: Promise<unknown> | undefined;
 
-      await prisma.$transaction(async (tx) => {
+      await world.db.transaction(async (tx) => {
         await lockAndLoad(tx, subject, new Date());
         pending = reveal(id).catch((error: unknown) => error);
         // Until the reveal is queued behind this lock.
@@ -201,7 +201,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
           );
           waiting = result.rows[0].n as number;
         }
-        await tx.payout.update({ where: { id }, data: { status: 'FAILED' } });
+        await tx.update(payout).set({ status: 'FAILED' }).where(eq(payout.id, id));
       });
 
       expect(await pending).toMatchObject({ name: 'InvalidPayoutStatusError' });

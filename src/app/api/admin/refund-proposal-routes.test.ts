@@ -10,7 +10,11 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: { campaign: { findUnique: vi.fn() } } }));
+const prisma = vi.hoisted(() => ({ campaign: { findUnique: vi.fn() } }));
+vi.mock('@/db', async () => {
+  const { refundDb } = await import('../../../../tests/support/refund-db-mock');
+  return { db: refundDb(prisma) };
+});
 vi.mock('@/lib/money/campaign-refund-proposals', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/campaign-refund-proposals')>();
   return { ...actual, proposeCampaignRefunds: vi.fn(), proposeLateSettlementRefund: vi.fn() };
@@ -19,7 +23,6 @@ vi.mock('@/lib/money/campaign-refund-proposals', async (importOriginal) => {
 import { POST as BULK } from './campaigns/[slug]/refund-proposals/route';
 import { POST as LATE } from './refunds/late-settlements/route';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
 import { proposeCampaignRefunds, proposeLateSettlementRefund } from '@/lib/money/campaign-refund-proposals';
 import { CampaignNotClosedForRefundProposalError, LateSettlementNotProposableError } from '@/lib/money/errors';
 

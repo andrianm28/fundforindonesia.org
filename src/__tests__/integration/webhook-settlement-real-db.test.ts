@@ -549,11 +549,11 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
       const transactionId = `webhook:mock:${eventId}`;
       if (failure === 'ledger claim') {
         const { postTransaction, paymentSettledLegs } = await import('@/lib/money/ledger');
-        await postTransaction(
-          prisma,
+        await appDb!.transaction((tx) => postTransaction(
+          tx,
           paymentSettledLegs({ subject: { type: 'campaign', campaignId: donation.campaignId }, grossAmount: 1, providerFee: 0 }),
           { sandbox: false, transactionId, merchantEntity: 'YAYASAN' },
-        );
+        ));
       } else {
         await prisma.$executeRawUnsafe(
           `CREATE FUNCTION test_refuse_counter() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'counter refused for test'; END $$ LANGUAGE plpgsql`,

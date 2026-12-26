@@ -1,9 +1,8 @@
 import { and, asc, eq, inArray, isNull, lt, or, type SQL } from 'drizzle-orm';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import type { Database } from '@/db';
-import { isDrizzle, type DrizzleWriter } from '@/db/reader';
+import type { DrizzleWriter } from '@/db/reader';
 import { chargeWriteFailure, webhookEvent } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
   WebhookEventNotFoundError,
@@ -145,7 +144,7 @@ export interface ChargeWriteFailureParams {
  * the database is the thing that is down, the structured log line is the record.
  */
 export async function recordChargeWriteFailure(
-  db: Pick<PrismaClient, 'chargeWriteFailure'> | DrizzleWriter,
+  db: DrizzleWriter,
   params: ChargeWriteFailureParams,
 ): Promise<void> {
   // Drizzle's error message is the whole statement; the refusal itself is its cause.
@@ -163,8 +162,7 @@ export async function recordChargeWriteFailure(
     errorMessage,
   };
   try {
-    if (isDrizzle(db)) await db.insert(chargeWriteFailure).values({ ...row, createdAt: new Date() });
-    else await db.chargeWriteFailure.create({ data: row });
+    await db.insert(chargeWriteFailure).values({ ...row, createdAt: new Date() });
   } catch (err) {
     console.error(
       `[reconciliation] could not record the charge without a Payment (ref=${params.providerRef}); the line above is the only record: ${sanitizeError(err)}`,

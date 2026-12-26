@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
-  countedPaymentWhere,
+  countedPaymentCondition,
   isCountedPayment,
   currentPaymentSandboxStamp,
   testDonationAmountForCampaign,
@@ -34,7 +34,7 @@ describe('"Payment yang dihitung" in the beta', () => {
   });
 
   it('leaves sandbox Payments out even while the marker is on', () => {
-    expect(countedPaymentWhere()).toEqual({ sandbox: false });
+    expect(new PgDialect().sqlToQuery(countedPaymentCondition()).params).toEqual([false]);
     expect(isCountedPayment({ sandbox: true })).toBe(false);
     expect(isCountedPayment({ sandbox: false })).toBe(true);
   });
@@ -61,7 +61,7 @@ describe('"Payment yang dihitung" in the beta', () => {
 
 describe('"Payment yang dihitung" live', () => {
   it('leaves sandbox-stamped Payments out', () => {
-    expect(countedPaymentWhere()).toEqual({ sandbox: false });
+    expect(new PgDialect().sqlToQuery(countedPaymentCondition()).params).toEqual([false]);
     expect(isCountedPayment({ sandbox: true })).toBe(false);
     expect(isCountedPayment({ sandbox: false })).toBe(true);
   });

@@ -1,8 +1,6 @@
 // @vitest-environment node
 import { asc, eq, sql, type SQL } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { PrismaClient } from '@/generated/prisma/client';
 import { ledgerEntry, payment, refund } from '@/db/schema';
 import {
   campaignBalance,
@@ -33,12 +31,10 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     world = await createRealDrizzleDb('ledger');
-    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     // The subjects the entries name are not what is under test, so every
     // optional reference can carry a made-up id.
     await world.db.execute(sql`
@@ -50,7 +46,6 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
   }, 120_000);
 
   afterAll(async () => {
-    await prisma?.$disconnect();
     await world?.drop();
   }, 60_000);
 
@@ -58,9 +53,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     await world.db.execute(sql`TRUNCATE "LedgerEntry", "Payment", "Refund" CASCADE`);
   });
 
-  const viaPrisma = (legs: LedgerLeg[], options: PostOptions) =>
-    prisma.$transaction((tx) => postTransaction(tx, legs, options));
-  const viaDrizzle = (legs: LedgerLeg[], options: PostOptions) =>
+  const post = (legs: LedgerLeg[], options: PostOptions) =>
     world.db.transaction((tx) => postTransaction(tx, legs, options));
 
   const rowsOf = async (transactionId: string) =>
@@ -96,44 +89,44 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       },
     ],
     ['every option omitted', {}],
-  ])('writes the same columns through both clients, %s', async (_name, extra) => {
+  ])('writes these columns, %s', async (_name, extra) => {
     const before = Date.now();
-    await viaPrisma(settlement, { merchantEntity: 'BADAN_USAHA', transactionId: 'tx-prisma', ...extra });
-    await viaDrizzle(settlement, { merchantEntity: 'BADAN_USAHA', transactionId: 'tx-drizzle', ...extra });
+    await post(settlement, { merchantEntity: 'BADAN_USAHA', transactionId: 'tx-1', ...extra });
 
-    const prismaRows = await rowsOf('tx-prisma');
-    const drizzleRows = await rowsOf('tx-drizzle');
-    expect(drizzleRows).toHaveLength(settlement.length);
-    expect(comparable(drizzleRows)).toEqual(comparable(prismaRows));
-    for (const rows of [prismaRows, drizzleRows]) {
-      expect(new Set(rows.map((r) => r.createdAt.getTime())).size).toBe(1);
-      expect(rows[0]!.createdAt.getTime()).toBeGreaterThanOrEqual(before - 1_000);
-      expect(rows[0]!.createdAt.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
-      expect(rows.map((r) => r.id)).toEqual([...rows.map((r) => r.id)].sort());
-    }
+    const rows = await rowsOf('tx-1');
+    const none = {
+      paymentId: null, refundId: null, payoutId: null, manualContributionId: null, campaignTransferId: null,
+      providerWithdrawalId: null, provider: null, collectingEntityId: null, actorId: null, sandbox: false,
+    };
+    expect(comparable(rows)).toEqual(
+      settlement.map((leg, legIndex) => ({
+        campaignId: null, volunteerTripId: null, programId: null, memo: null,
+        ...none, ...extra, ...leg, merchantEntity: 'BADAN_USAHA', legIndex,
+      })),
+    );
+    expect(new Set(rows.map((r) => r.createdAt.getTime())).size).toBe(1);
+    expect(rows[0]!.createdAt.getTime()).toBeGreaterThanOrEqual(before - 1_000);
+    expect(rows[0]!.createdAt.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    expect(rows.map((r) => r.id)).toEqual([...rows.map((r) => r.id)].sort());
   });
 
-  it.each<[string, typeof viaPrisma, typeof viaPrisma]>([
-    ['Drizzle after Drizzle', viaDrizzle, viaDrizzle],
-    ['Drizzle after Prisma', viaPrisma, viaDrizzle],
-    ['Prisma after Drizzle', viaDrizzle, viaPrisma],
-  ])('refuses a second posting of one transactionId, %s', async (_name, first, second) => {
-    await first(settlement, { merchantEntity: 'YAYASAN', transactionId: 'once' });
-    await expect(second(settlement, { merchantEntity: 'YAYASAN', transactionId: 'once' })).rejects.toBeInstanceOf(
+  it('refuses a second posting of one transactionId', async () => {
+    await post(settlement, { merchantEntity: 'YAYASAN', transactionId: 'once' });
+    await expect(post(settlement, { merchantEntity: 'YAYASAN', transactionId: 'once' })).rejects.toBeInstanceOf(
       DuplicateLedgerTransactionError,
     );
     expect(await rowsOf('once')).toHaveLength(settlement.length);
   });
 
-  it('two Drizzle postings of one transactionId at once leave exactly one', async () => {
+  it('two postings of one transactionId at once leave exactly one', async () => {
     const results = await Promise.allSettled(
-      [0, 1].map(() => viaDrizzle(settlement, { merchantEntity: 'YAYASAN', transactionId: 'race' })),
+      [0, 1].map(() => post(settlement, { merchantEntity: 'YAYASAN', transactionId: 'race' })),
     );
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(await rowsOf('race')).toHaveLength(settlement.length);
   });
 
-  it('a rolled back Drizzle transaction leaves no entry', async () => {
+  it('a rolled back transaction leaves no entry', async () => {
     await expect(
       world.db.transaction(async (tx) => {
         await postTransaction(tx, settlement, { merchantEntity: 'YAYASAN', transactionId: 'gone' });
@@ -185,7 +178,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     ]);
   }
 
-  it('reads every balance the same through both clients, and only its own rows', async () => {
+  it('reads every balance in and out of a transaction, and only its own rows', async () => {
     await seedBalances();
     const reads = async (tx: Parameters<typeof campaignBalance>[0]) => ({
       campaign: await campaignBalance(tx, 'camp-1'),
@@ -201,7 +194,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     });
 
     const drizzle = await world.db.transaction((tx) => reads(tx));
-    expect(drizzle).toEqual(await prisma.$transaction((tx) => reads(tx)));
+    expect(drizzle).toEqual(await reads(world.db));
     const providers = {
       providers: await providerBalances(world.db),
       providersYayasan: await providerBalances(world.db, false, 'YAYASAN'),
@@ -233,7 +226,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
   });
 
   it('finds the unbalanced transactions', async () => {
-    await viaDrizzle(settlement, { merchantEntity: 'YAYASAN', transactionId: 'balanced' });
+    await post(settlement, { merchantEntity: 'YAYASAN', transactionId: 'balanced' });
     await world.db.insert(ledgerEntry).values([
       { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 10, transactionId: 'broken', legIndex: 0 },
       { account: 'PROVIDER_FEE', direction: 'CREDIT', amount: 4, transactionId: 'broken', legIndex: 1 },

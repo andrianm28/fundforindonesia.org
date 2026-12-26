@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import {
   PaymentNotFoundError,
@@ -25,7 +25,7 @@ export async function PATCH(
     }
 
     const { id } = await params;
-    const { registration, refund } = await cancelRegistration(prisma, {
+    const { registration, refund } = await cancelRegistration(db, {
       registrationId: id,
       actor: { userId: session.user.id as string },
     });
