@@ -71,6 +71,14 @@ describeDb('sitemap Campaign pages', () => {
   });
 });
 
+describeDb('sitemap support pages', () => {
+  it('lists Stories and Mitra', async () => {
+    const urls = (await sitemap()).map((entry) => entry.url);
+    expect(urls).toContain('https://fundforindonesia.org/stories');
+    expect(urls).toContain('https://fundforindonesia.org/mitra');
+  });
+});
+
 describeDb('sitemap organisation profiles', () => {
   it('lists every Partner Organisation profile page (PKS Pasal 12(5))', async () => {
     const urls = (await sitemap()).map((entry) => entry.url);
