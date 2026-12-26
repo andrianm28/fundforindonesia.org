@@ -142,11 +142,18 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
 
 type Fields = Record<string, unknown>;
 
+/** A plain object of columns, as opposed to an SQL expression. */
+function isSelection(field: unknown): field is Fields {
+  return typeof field === 'object' && field !== null && Object.getPrototypeOf(field) === Object.prototype;
+}
+
 function project(scope: Scope, from: string, fields: Fields | undefined, matched: number): Row {
   if (!fields) return { ...scope[from]! };
   return Object.fromEntries(
     Object.entries(fields).map(([key, field]) => {
       if (is(field, Column)) return [key, scope[getTableName(field.table)]?.[field.name] ?? null];
+      // A nested selection, such as `campaign: { id, title }`.
+      if (isSelection(field)) return [key, project(scope, from, field, matched)];
       // The only expression a lifecycle statement selects is count().
       return [key, matched];
     }),
@@ -188,7 +195,7 @@ export function drizzleOver(backend: () => DrizzleBackend) {
         }
         return 0;
       });
-      const counted = Object.values(fields ?? {}).some((field) => !is(field, Column));
+      const counted = Object.values(fields ?? {}).some((field) => !is(field, Column) && !isSelection(field));
       let rows = counted
         ? [project({}, from, fields, scopes.length)]
         : scopes.map((scope) => project(scope, from, fields, 0));

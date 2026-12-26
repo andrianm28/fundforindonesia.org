@@ -3,17 +3,13 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    abuseThreshold: { findMany: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../tests/support/db-double';
 import AdminAbuseThresholdsPage from './page';
 
 afterEach(() => {
@@ -31,7 +27,7 @@ afterEach(() => {
  */
 describe('AdminAbuseThresholdsPage', () => {
   it('shows the PRD default for a limit nobody has set', async () => {
-    vi.mocked(prisma.abuseThreshold.findMany).mockResolvedValue([] as never);
+    statements.select.mockResolvedValue([]);
 
     render(await AdminAbuseThresholdsPage());
 
@@ -46,14 +42,14 @@ describe('AdminAbuseThresholdsPage', () => {
   });
 
   it("shows an Admin's latest row for a limit that has been set", async () => {
-    vi.mocked(prisma.abuseThreshold.findMany).mockResolvedValue([
+    statements.select.mockResolvedValue([
       {
         kind: 'DONATION_REVIEW_AMOUNT',
         value: 75_000_000,
         setById: 'admin-1',
         setAt: new Date('2026-09-20T00:00:00.000Z'),
       },
-    ] as never);
+    ]);
 
     render(await AdminAbuseThresholdsPage());
 
@@ -61,22 +57,22 @@ describe('AdminAbuseThresholdsPage', () => {
   });
 
   it('shows who last changed a limit and when, and says so for a limit nobody has changed', async () => {
-    vi.mocked(prisma.abuseThreshold.findMany).mockResolvedValue([
+    statements.select.mockResolvedValue([
       {
         kind: 'DONATION_REVIEW_AMOUNT',
         value: 75_000_000,
         setById: 'admin-1',
-        setBy: { name: 'Admin Satu' },
+        setByName: 'Admin Satu',
         setAt: new Date('2026-09-20T03:00:00.000Z'),
       },
       {
         kind: 'DONATION_REVIEW_AMOUNT',
         value: 60_000_000,
         setById: 'admin-2',
-        setBy: { name: 'Admin Dua' },
+        setByName: 'Admin Dua',
         setAt: new Date('2026-09-10T03:00:00.000Z'),
       },
-    ] as never);
+    ]);
 
     render(await AdminAbuseThresholdsPage());
 

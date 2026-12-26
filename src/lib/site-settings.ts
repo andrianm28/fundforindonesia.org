@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import type { DrizzleReader } from "@/db/reader";
 import { SITE_IDENTITY } from "@/lib/site-identity";
 
@@ -13,6 +12,8 @@ import { SITE_IDENTITY } from "@/lib/site-identity";
  *   footer   the "Tentang" paragraph in the footer
  *   hero     the homepage banner slides
  *   pages    copy of the Tentang Kami page and the Media / Karir contact emails
+ *
+ * The Admin's write is in site-setting-write.ts.
  *
  * Public content only. Payment providers, fees, thresholds and anything
  * secret have their own Admin screens and never pass through here.
@@ -153,9 +154,6 @@ export class InvalidSiteSettingError extends Error {
   }
 }
 
-/** The Admin write; moves to Drizzle with ticket 05. */
-type SettingWriteDb = Pick<PrismaClient, "siteSetting">;
-
 export function isSiteSettingKey(key: unknown): key is SiteSettingKey {
   return typeof key === "string" && (SITE_SETTING_KEYS as string[]).includes(key);
 }
@@ -183,30 +181,6 @@ export async function resolveSiteSettingsOrDefaults(db: DrizzleReader): Promise<
   } catch {
     return structuredClone(DEFAULT_SITE_SETTINGS);
   }
-}
-
-/** An Admin replaces one section. Validated here, so the route and any later caller agree. */
-export async function setSiteSetting(
-  db: SettingWriteDb,
-  params: { key: unknown; value: unknown; actorId: string },
-): Promise<{ key: SiteSettingKey; value: unknown }> {
-  const { key } = params;
-  if (!isSiteSettingKey(key)) {
-    throw new InvalidSiteSettingError(`Pengaturan tidak dikenal. Pilih salah satu dari: ${SITE_SETTING_KEYS.join(", ")}.`);
-  }
-  const parsed = SITE_SETTING_SCHEMAS[key].safeParse(params.value);
-  if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    const where = first.path.length > 0 ? ` (${first.path.join(".")})` : "";
-    throw new InvalidSiteSettingError(`${first.message}${where}`);
-  }
-  const value = parsed.data as Prisma.InputJsonValue;
-  await db.siteSetting.upsert({
-    where: { key },
-    create: { key, value, updatedById: params.actorId },
-    update: { value, updatedById: params.actorId },
-  });
-  return { key, value: parsed.data };
 }
 
 export function siteSettingErrorToHttp(error: unknown): { status: number; error: string } | null {

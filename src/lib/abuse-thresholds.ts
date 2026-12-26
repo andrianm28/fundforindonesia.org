@@ -4,7 +4,6 @@ import { abuseThreshold, campaign as campaignTable, payout, usageReport } from "
 import {
   AbuseThresholdKind,
   CampaignStatus,
-  type AbuseThreshold,
   type PrismaClient,
 } from "@/generated/prisma/client";
 import { effectiveStatus } from "./subject-guard";
@@ -42,6 +41,7 @@ import { effectiveStatus } from "./subject-guard";
 
 type ThresholdDb = Pick<PrismaClient, "abuseThreshold">;
 type DrizzleDb = Pick<Database, "select">;
+type AbuseThreshold = typeof abuseThreshold.$inferSelect;
 
 /** The PRD's numbers, in rupiah, for an Admin who has set none of them. */
 export const ABUSE_THRESHOLD_DEFAULTS = {
@@ -129,7 +129,7 @@ function thresholdsInForce(rows: ReadonlyArray<{ kind: AbuseThresholdKind; value
  * limit in force differ from the one the Admin read on the panel.
  */
 export async function setAbuseThreshold(
-  db: ThresholdDb,
+  db: Pick<Database, "insert">,
   params: {
     kind: AbuseThresholdKind;
     value: number;
@@ -149,9 +149,11 @@ export async function setAbuseThreshold(
     );
   }
 
-  return db.abuseThreshold.create({
-    data: { kind, value, setById: params.actorId, setAt: params.now ?? new Date() },
-  });
+  const [row] = await db
+    .insert(abuseThreshold)
+    .values({ kind, value, setById: params.actorId, setAt: params.now ?? new Date() })
+    .returning();
+  return row!;
 }
 
 /** The HTTP answer for a refusal from this module, or null for anything else. */
@@ -185,23 +187,6 @@ export function abuseThresholdErrorToHttp(error: unknown): { status: number; err
  * answer a question about one person would make the cost of a Verifier's click
  * grow with the size of the catalogue.
  */
-export async function activeCampaignCountsByFundraiser(
-  db: Pick<PrismaClient, "campaign">,
-  params: { now?: Date; excludeCampaignId?: string; fundraiserId?: string }
-): Promise<Map<string, number>> {
-  const { now = new Date(), excludeCampaignId, fundraiserId } = params;
-  const campaigns = await db.campaign.findMany({
-    where: {
-      lifecycleStatus: CampaignStatus.ACTIVE,
-      isDemo: false,
-      ...(fundraiserId === undefined ? {} : { creatorId: fundraiserId }),
-    },
-    select: { id: true, creatorId: true, lifecycleStatus: true, deadline: true },
-  });
-  return countEffectivelyActive(campaigns, now, excludeCampaignId);
-}
-
-/** The Drizzle twin of activeCampaignCountsByFundraiser. */
 export async function activeCampaignCountsByFundraiserDrizzle(
   db: DrizzleDb,
   params: { now?: Date; excludeCampaignId?: string; fundraiserId?: string }
@@ -252,28 +237,6 @@ function countEffectivelyActive(
  *
  * Empty `fundraiserIds` reads nothing.
  */
-export async function fundraisersExemptFromActiveLimit(
-  db: Pick<PrismaClient, "usageReport">,
-  fundraiserIds: readonly string[]
-): Promise<Set<string>> {
-  if (fundraiserIds.length === 0) return new Set();
-  const reports = await db.usageReport.findMany({
-    where: {
-      sandbox: false,
-      disputedAt: null,
-      payout: { campaign: { isDemo: false, creatorId: { in: [...fundraiserIds] } } },
-    },
-    select: { payout: { select: { campaign: { select: { creatorId: true } } } } },
-  });
-  const exempt = new Set<string>();
-  for (const report of reports) {
-    const creatorId = report.payout.campaign?.creatorId;
-    if (creatorId) exempt.add(creatorId);
-  }
-  return exempt;
-}
-
-/** The Drizzle twin of fundraisersExemptFromActiveLimit. */
 export async function fundraisersExemptFromActiveLimitDrizzle(
   db: DrizzleDb,
   fundraiserIds: readonly string[]
