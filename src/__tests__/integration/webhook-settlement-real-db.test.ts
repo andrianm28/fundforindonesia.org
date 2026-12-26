@@ -2,11 +2,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import type { Database } from '@/db';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * POST /api/webhooks/[provider] settling a Payment, against a REAL Postgres.
@@ -50,6 +55,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
 
   const databaseName = `webhook_settlement_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let webhookForMerchant: typeof import('@/app/api/webhooks/[provider]/[merchant]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
@@ -88,6 +94,9 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
 
     // After the database exists, before anything resolving '@/lib/prisma' loads.
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    pool = new Pool({ connectionString: url });
+    const db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+    vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
       return {
@@ -109,6 +118,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

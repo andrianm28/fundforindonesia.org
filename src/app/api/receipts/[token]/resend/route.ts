@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { readDonationGuestEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
+import { readDonationGuestEmail, readUserEmail } from '@/lib/contact-fields';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { receipt as receiptTable } from '@/db/schema';
+import { receiptByToken } from '@/db/receipt-read';
 import { sendReportingFailure } from '@/lib/mail';
 import { receiptEmail, resolveReceiptRecipient } from '@/lib/mail/receipt';
 import { publicUrl } from '@/lib/public-url';
@@ -21,22 +24,7 @@ export async function POST(
 ) {
   const { token } = await params;
 
-  const receipt = await prisma.receipt.findUnique({
-    where: { token },
-    include: {
-      donation: {
-        include: {
-          // Donation's own scalars (the guest email ciphertext and key id)
-          // come with `include`; naming scalars inside it is a Prisma error.
-          campaign: { include: { collectingEntity: true } },
-          donor: { select: { id: true, name: true, ...SELECT_USER_EMAIL } },
-          // Only the beta stamp is read: a Receipt for a beta Payment says so
-          // whatever the marker is now (receiptNeedsBetaNotice).
-          payments: { select: { sandbox: true } },
-        },
-      },
-    },
-  });
+  const receipt = await receiptByToken(db, token);
 
   if (!receipt) {
     return NextResponse.json({ error: 'Bukti donasi tidak ditemukan' }, { status: 404 });
@@ -101,10 +89,12 @@ export async function POST(
     return NextResponse.json({ error: 'Bukti donasi gagal dikirim ulang' }, { status: 502 });
   }
 
-  await prisma.receipt.update({
-    where: { id: receipt.id },
-    data: { lastSentAt: new Date(), resendCount: receipt.resendCount + 1 },
-  });
+  const stamped = await db
+    .update(receiptTable)
+    .set({ lastSentAt: new Date(), resendCount: receipt.resendCount + 1 })
+    .where(eq(receiptTable.id, receipt.id))
+    .returning({ id: receiptTable.id });
+  if (stamped.length === 0) throw new Error(`Receipt ${receipt.id} is gone`);
 
   return NextResponse.json({ sent: true }, { status: 200 });
 }

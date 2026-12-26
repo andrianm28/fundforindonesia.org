@@ -10,7 +10,6 @@ import { CAMPAIGN_FULL_MESSAGE, donationsEnabled, sandboxInProductionReason, DON
 import { donationsSwitchedOff } from '@/lib/operations';
 import { zakatCheckoutRefusal } from '@/lib/zakat';
 import { campaignAcceptsDonations, donationBlock } from '@/lib/campaign-lifecycle';
-import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
 import { donationRefusalCopy } from '@/lib/campaign-page-status';
 import { checkRateLimit } from '@/lib/rate-limit-guard';
 import { chargeDonation } from '@/lib/money/donation-charge';
@@ -102,18 +101,6 @@ export async function campaignRetryRefusalWithSwitch(
   if (await donationsSwitchedOff(db)) return { status: 503, error: DONATIONS_DISABLED_MESSAGE };
   return await zakatCheckoutRefusal(db, campaign);
 }
-
-/** The Campaign fields {@link campaignRetryRefusal} reads. */
-export const RETRY_CAMPAIGN_SELECT = {
-  id: true,
-  lifecycleStatus: true,
-  deadline: true,
-  title: true,
-  isDemo: true,
-  kind: true,
-  category: true,
-  ...COLLECTING_ENTITY_SELECT,
-} as const;
 
 export type RetryResult = { status: number; body: Record<string, unknown> };
 
