@@ -2,30 +2,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { prayer } from '@/db/schema';
-import { moderatePrayer, publicPrayerWhere } from './prayer-moderation';
+import { moderatePrayer } from './prayer-moderation';
 import { addCampaign, addCategory, addPrayer, addUser } from '../../tests/support/moderation-world';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 
 /**
  * Prayer moderation (PKS Pasal 3.7c): hide, show again, soft delete, each
  * recording who and when, on a real Postgres. Another Prayer sits beside the
- * one moderated, and must not move.
+ * one moderated, and must not move. What the public rule lets through is tested in
+ * src/__tests__/integration/public-prayer-rule-real-db.test.ts.
  */
 
 const NOW = new Date('2026-11-11T03:00:00Z');
 const LATER = new Date('2026-11-12T03:00:00Z');
-
-describe('publicPrayerWhere', () => {
-  // What it lets through is tested on a real database:
-  // src/__tests__/integration/public-prayer-rule-real-db.test.ts.
-  it('leaves out moderated Prayers and those whose Donation has not settled with real money', () => {
-    expect(publicPrayerWhere()).toEqual({
-      hidden: false,
-      deletedAt: null,
-      donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-    });
-  });
-});
 
 describe.skipIf(!TEST_DATABASE_URL)('moderatePrayer -- against real Postgres', () => {
   if (!TEST_DATABASE_URL) {
