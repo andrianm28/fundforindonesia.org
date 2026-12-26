@@ -35,6 +35,7 @@ import {
  * TEST_DATABASE_URL is unset.
  */
 import { endPool } from '../../../tests/support/end-pool';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const MIGRATIONS_DIR = 'prisma/migrations';
@@ -393,14 +394,9 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     await lockHeld;
     const settling = settle(h.registrationId, h.paymentId);
 
-    // Wait until the settlement is provably blocked on a row lock.
-    for (let i = 0; i < 100; i++) {
-      const [{ n }] = await prisma.$queryRaw<Array<{ n: number }>>`
-        SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-      if (n > 0) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    // Release only once the settlement is provably blocked on a row lock.
+    const waiting = await blockedStatements(pool, 1, settling);
+    expect(waiting).toEqual([expect.stringContaining('update "Registration"')]);
     release();
     await completing;
     const settled = await settling;
@@ -448,19 +444,20 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   // The loop above only shows the orders the scheduler happens to pick. This
   // one FORCES the interleaving that breaks an edit without its locks: a
-  // statement-level trigger makes the edit's own UPDATE of the Batch sleep,
-  // which is after it counted the seats (none) and before it writes. A hold
-  // started inside that gap commits first when the edit holds no lock; with
-  // the Trip -> Batch -> Registrations locks the hold waits for the edit.
+  // statement-level trigger stops the edit's own UPDATE of the Batch on an
+  // advisory lock the test holds, which is after it counted the seats (none)
+  // and before it writes. A hold started inside that gap commits first when
+  // the edit holds no lock; with the Trip -> Batch -> Registrations locks the
+  // hold waits for the edit.
   it('forces a hold into the gap between an edit\'s seat count and its write: the hold must wait and see the new date', async () => {
-    const GAP_MS = 900;
     const dba = new Client({ connectionString: databaseUrlFor(databaseName) });
     await dba.connect();
     await dba.query(`
       CREATE FUNCTION ffi_test_edit_gap() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN PERFORM pg_sleep(${GAP_MS / 1000}); RETURN NULL; END $$;
+      BEGIN PERFORM pg_advisory_xact_lock(4801); RETURN NULL; END $$;
       CREATE TRIGGER ffi_test_edit_gap BEFORE UPDATE ON "VolunteerBatch"
         FOR EACH STATEMENT EXECUTE FUNCTION ffi_test_edit_gap();
+      SELECT pg_advisory_lock(4801);
     `);
     try {
       const { tripId, batchId, fundraiserId } = await makeBatch({ maxQuota: 5, departsInDays: 30 });
@@ -474,20 +471,21 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
         batchId,
         actor: { userId: fundraiserId, assignments: [] },
         edits: { startDate: newStart, endDate: newEnd },
-      }).then((r) => ({ r, at: Date.now() }));
-      await new Promise((resolve) => setTimeout(resolve, GAP_MS / 3));
-      const hold = holdRegistration(db, { tripId, batchId, volunteerId }).then((r) => ({ r, at: Date.now() }));
-
-      const [editDone, holdDone] = await Promise.all([edit, hold]);
+      });
+      expect(await blockedStatements(pool, 1, edit)).toHaveLength(1);
+      const hold = holdRegistration(db, { tripId, batchId, volunteerId });
+      // Both wait: the edit on the test's lock, the hold on the edit's.
+      expect(await blockedStatements(pool, 2, hold)).toHaveLength(2);
+      await dba.query('SELECT pg_advisory_unlock(4801)');
+      await Promise.all([edit, hold]);
 
       // Invariant: a live Registration never sits on a Batch whose dates
-      // moved after it was taken, i.e. if the dates moved, the hold finished
-      // after the edit did and so saw them.
+      // moved after it was taken: the hold waited, so it saw the new dates.
       const after = await prisma.volunteerBatch.findUniqueOrThrow({ where: { id: batchId } });
       expect(await prisma.registration.count({ where: { batchId, status: { in: ['HOLD', 'CONFIRMED'] } } })).toBe(1);
       expect(after.startDate).toEqual(newStart);
-      expect(holdDone.at).toBeGreaterThanOrEqual(editDone.at);
     } finally {
+      await dba.query('SELECT pg_advisory_unlock_all()');
       await dba.query('DROP TRIGGER ffi_test_edit_gap ON "VolunteerBatch"; DROP FUNCTION ffi_test_edit_gap();');
       await dba.end();
     }

@@ -616,8 +616,8 @@ async function lockOpenBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Prom
   return batch;
 }
 
-/** The second lock in the order, whatever the Batch's status. */
-async function lockBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
+/** The second lock in the order, whatever the Batch's status. Exported for the client parity test. */
+export async function lockBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Promise<VolunteerBatch> {
   // Scoped to the Trip in the lock itself, so an id from another Trip locks
   // nothing: no Batch is ever locked without its own Trip's lock held.
   if (isDrizzleTx(tx)) {
@@ -638,9 +638,9 @@ async function lockBatch(tx: AnyTx, trip: LockedTrip, batchId: string): Promise<
 /**
  * Write a Batch, predicated on it still being OPEN, as it was read under
  * the lock; a miss means a writer that skipped the lock, and is refused
- * rather than overwritten.
+ * rather than overwritten. Exported for the client parity test.
  */
-async function writeOpenBatch(
+export async function writeOpenBatch(
   tx: AnyTx,
   batch: VolunteerBatch,
   data: Partial<BatchFields> & { status?: VolunteerBatchStatus },
@@ -817,9 +817,10 @@ export type CancelBatchResult = BatchResult & { refunds: BatchCancelRefund[] };
  * The third lock in the order: every live (HOLD or CONFIRMED) Registration
  * on the Batch, in id order, in one statement. A settlement that commits
  * before this lock is taken is seen here as CONFIRMED and refunded; one
- * that waits on it finds a cancelled Registration afterwards.
+ * that waits on it finds a cancelled Registration afterwards. Exported for the
+ * client parity test.
  */
-async function lockLiveRegistrations(
+export async function lockLiveRegistrations(
   tx: AnyTx,
   batchId: string,
 ): Promise<Array<{ id: string; status: RegistrationStatus }>> {

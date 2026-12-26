@@ -172,21 +172,18 @@ const LIVE_REGISTRATIONS_LOCK =
 
 type Where = Record<string, unknown>;
 
-/** Plain equality, `in`, `notIn` and a Date `lte`; anything else throws rather than over-match. */
+/** Plain equality, `in` and `notIn`; anything else throws rather than over-match. */
 function matches(row: object, where: Where): boolean {
   const fields = row as Record<string, unknown>;
   return Object.entries(where).every(([key, filter]) => {
     if (filter === undefined) return true;
-    if (key === 'OR') return (filter as Where[]).some((branch) => matches(row, branch));
     if (filter !== null && typeof filter === 'object' && !(filter instanceof Date)) {
-      const { in: list, notIn, lte, gt, ...rest } = filter as { in?: unknown[]; notIn?: unknown[]; lte?: Date; gt?: Date };
-      if (Object.keys(rest).length > 0 || (!list && !notIn && !lte && !gt)) {
+      const { in: list, notIn, ...rest } = filter as { in?: unknown[]; notIn?: unknown[] };
+      if (Object.keys(rest).length > 0 || (!list && !notIn)) {
         throw new Error(`in-memory trip db does not understand the filter on ${key}`);
       }
       if (list && !list.includes(fields[key])) return false;
       if (notIn && notIn.includes(fields[key])) return false;
-      if (lte && !(fields[key] instanceof Date && fields[key].getTime() <= lte.getTime())) return false;
-      if (gt && !(fields[key] instanceof Date && fields[key].getTime() > gt.getTime())) return false;
       return true;
     }
     return fields[key] === filter;
@@ -304,107 +301,8 @@ export function makeTripDb(seed: Seed = {}) {
           const row = getData().trips.find((t) => matches(t, where));
           return row ? { ...row } : null;
         },
-        findUniqueOrThrow: async ({ where }: { where: Where }) => {
-          const row = getData().trips.find((t) => matches(t, where));
-          if (!row) throw new Error('No VolunteerTrip found');
-          return { ...row };
-        },
-        updateMany: async ({ where, data }: { where: Where; data: Partial<TripRow> }) => {
-          const rows = getData().trips.filter((t) => matches(t, where));
-          for (const row of rows) Object.assign(row, data);
-          return { count: rows.length };
-        },
-      },
-      user: {
-        findMany: async ({ where }: { where: Where }) =>
-          getData()
-            .users.filter((u) => matches(u, where))
-            .map((u) => ({ ...u })),
-      },
-      volunteerCertificate: {
-        findMany: async ({ where }: { where: Where }) =>
-          getData()
-            .certificates.filter((c) => matches(c, where))
-            .map((c) => ({ ...c })),
-        // `skipDuplicates` is ON CONFLICT DO NOTHING on either unique column.
-        createMany: async ({
-          data,
-          skipDuplicates,
-        }: {
-          data: Array<Omit<CertificateRow, 'id' | 'issuedAt'> & { issuedAt?: Date }>;
-          skipDuplicates?: boolean;
-        }) => {
-          let count = 0;
-          for (const input of data) {
-            const clash = getData().certificates.some(
-              (c) => c.registrationId === input.registrationId || c.code === input.code,
-            );
-            if (clash) {
-              if (skipDuplicates) continue;
-              throw new Error('Unique constraint failed on VolunteerCertificate');
-            }
-            getData().certificates.push({ id: `certificate-${nextId++}`, issuedAt: new Date(), ...input });
-            count += 1;
-          }
-          return { count };
-        },
-      },
-      volunteerTripStatusChange: {
-        // The newest row matching `where`, as liftTripSuspension reads the Suspension it undoes.
-        findFirst: async ({ where }: { where: Where; orderBy?: unknown }) => {
-          const rows = getData()
-            .statusChanges.filter((c) => matches(c, where))
-            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
-          return rows[0] ? { ...rows[0] } : null;
-        },
-        create: async ({
-          data,
-        }: {
-          data: Omit<TripStatusChangeRow, 'id' | 'createdAt' | 'reason'> & { reason?: string | null; createdAt?: Date };
-        }) => {
-          const row: TripStatusChangeRow = { id: `change-${nextId++}`, reason: null, createdAt: new Date(), ...data };
-          getData().statusChanges.push(row);
-          return { ...row };
-        },
-      },
-      notification: {
-        create: async ({ data }: { data: Omit<TripNotificationRow, 'id' | 'link'> & { link?: string | null } }) => {
-          const row: TripNotificationRow = { id: `notification-${nextId++}`, link: null, ...data };
-          getData().notifications.push(row);
-          return { ...row };
-        },
-      },
-      identityVerification: {
-        // `skipDuplicates` is ON CONFLICT DO NOTHING on the unique userId.
-        createMany: async ({
-          data,
-          skipDuplicates,
-        }: {
-          data: Omit<IdentityVerificationRow, 'id'>[];
-          skipDuplicates?: boolean;
-        }) => {
-          let count = 0;
-          for (const input of data) {
-            if (getData().identityVerifications.some((v) => v.userId === input.userId)) {
-              if (skipDuplicates) continue;
-              throw new Error('Unique constraint failed on IdentityVerification.userId');
-            }
-            getData().identityVerifications.push({ id: `identity-${nextId++}`, ...input });
-            count += 1;
-          }
-          return { count };
-        },
       },
       volunteerBatch: {
-        create: async ({ data }: { data: Omit<BatchRow, 'id' | 'status'> & { status?: VolunteerBatchStatus } }) => {
-          const row: BatchRow = { id: `batch-${nextId++}`, status: 'OPEN', ...data };
-          getData().batches.push(row);
-          return { ...row };
-        },
-        findUnique: async ({ where }: { where: Where }) => {
-          const row = getData().batches.find((b) => matches(b, where));
-          return row ? { ...row } : null;
-        },
         findUniqueOrThrow: async ({ where }: { where: Where }) => {
           const row = getData().batches.find((b) => matches(b, where));
           if (!row) throw new Error('No VolunteerBatch found');
@@ -417,11 +315,6 @@ export function makeTripDb(seed: Seed = {}) {
         },
       },
       registration: {
-        count: async ({ where }: { where: Where }) => getData().registrations.filter((r) => matches(r, where)).length,
-        findFirst: async ({ where }: { where: Where }) => {
-          const row = getData().registrations.find((r) => matches(r, where));
-          return row ? { ...row } : null;
-        },
         // With the batch and payment includes Registration cancel asks for.
         findUnique: async ({ where, include }: { where: Where; include?: { batch?: boolean; payment?: boolean } }) => {
           const data = getData();
@@ -433,11 +326,6 @@ export function makeTripDb(seed: Seed = {}) {
             ...(include?.batch ? { batch: { ...batch } } : {}),
             ...(include?.payment ? { payment: paymentOf(data, row.id) } : {}),
           };
-        },
-        create: async ({ data }: { data: Omit<RegistrationRow, 'id' | 'attended'> }) => {
-          const row: RegistrationRow = { id: `registration-${nextId++}`, attended: false, ...data };
-          getData().registrations.push(row);
-          return { ...row };
         },
         findMany: async ({ where, include }: { where: Where; include?: { payment?: boolean } }) =>
           getData()
@@ -472,7 +360,6 @@ export function makeTripDb(seed: Seed = {}) {
         },
       },
       ledgerEntry: {
-        count: async ({ where }: { where: Where }) => getData().ledgerEntries.filter((e) => matches(e, where)).length,
         createMany: async ({ data }: { data: LedgerEntryRow[] }) => {
           getData().ledgerEntries.push(...data.map((e) => ({ ...e })));
           return { count: data.length };

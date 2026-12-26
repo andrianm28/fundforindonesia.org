@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { asc, eq, sql } from 'drizzle-orm';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   identityVerification,
   notification,
@@ -34,9 +34,13 @@ import {
   editBatch,
   holdRegistration,
   liftTripSuspension,
+  lockBatch,
+  lockLiveRegistrations,
   submitTrip,
   suspendTrip,
+  writeOpenBatch,
 } from './trip';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 import { addUser } from '../../../tests/support/moderation-world';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
@@ -141,6 +145,33 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     };
   };
 
+  /**
+   * Starts `calls` while a second session holds the row, and lets it go once
+   * all of them are waiting. What they wait on must be the lock itself: without
+   * FOR UPDATE they would only block later, at their own write.
+   */
+  async function whileRowHeld<T>(table: 'VolunteerTrip' | 'VolunteerBatch', id: string, calls: () => Promise<T>[]) {
+    const holder = await world.pool.connect();
+    let started: Promise<T>[] = [];
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT id FROM "${table}" WHERE id = $1 FOR UPDATE`, [id]);
+      started = calls();
+      const outcome = settled(started);
+      const waiting = await blockedStatements(world.pool, started.length, Promise.race(started));
+      expect(waiting).toHaveLength(started.length);
+      for (const statement of waiting) {
+        expect(statement).toMatch(new RegExp(`FROM "${table}" WHERE [^;]* FOR UPDATE`));
+      }
+      await holder.query('COMMIT');
+      return await outcome;
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+      await Promise.allSettled(started);
+    }
+  }
+
   it('writes a submission with its edits and log, and leaves every other Trip as it was', async () => {
     await trip('t1', { status: 'DRAFT' });
     await trip('t2', { status: 'DRAFT' });
@@ -176,7 +207,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
   it('lets only one of two Verifiers decide a Trip, writing one log, one notification and one identity row', async () => {
     await trip('t1', { status: 'SUBMITTED' });
 
-    const { won, lost } = await settled([
+    const { won, lost } = await whileRowHeld<unknown>('VolunteerTrip', 't1', () => [
       decideTripSubmission(world.db, { tripId: 't1', actor: verifier, decision: 'approve', now: NOW }),
       decideTripSubmission(world.db, { tripId: 't1', actor: verifier, decision: 'reject', reason: 'no', now: NOW }),
     ]);
@@ -220,7 +251,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
 
   it('suspends once when two Admins act at once', async () => {
     await trip('t1');
-    const { won, lost } = await settled([
+    const { won, lost } = await whileRowHeld('VolunteerTrip', 't1', () => [
       suspendTrip(world.db, { tripId: 't1', actor: admin, reason: 'a', now: NOW }),
       suspendTrip(world.db, { tripId: 't1', actor: admin2, reason: 'b', now: NOW }),
     ]);
@@ -261,7 +292,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     expect((await trips()).map((t) => t.status)).toEqual(['ACTIVE', 'SUSPENDED']);
   });
 
-  it('adds a Batch as the row Prisma would have written', async () => {
+  it('adds an OPEN Batch with the given fields and returns the row it wrote', async () => {
     await trip('t1');
     const { batch: added } = await createBatch(world.db, {
       tripId: 't1',
@@ -271,6 +302,15 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     });
     expect(await batches()).toEqual([added]);
     expect(added).toMatchObject({ tripId: 't1', status: 'OPEN', maxQuota: 4, minQuota: 2, createdAt: expect.any(Date) });
+  });
+
+  it('waits for the Batch row before judging an edit', async () => {
+    await trip('t1');
+    await batch('b1', 't1');
+    const { won } = await whileRowHeld('VolunteerBatch', 'b1', () => [
+      editBatch(world.db, { tripId: 't1', batchId: 'b1', actor: fundraiser, edits: { maxQuota: 4 }, now: NOW }),
+    ]);
+    expect(won).toHaveLength(1);
   });
 
   it('locks no Batch of another Trip, through either client', async () => {
@@ -499,5 +539,81 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       effectiveStatus: 'SUSPENDED',
     });
     expect(await world.db.transaction((tx) => lockAndLoadTripDrizzle(tx, 'none'))).toBeNull();
+  });
+
+  describe('the pairs that branch on the client', () => {
+    const lockedT1 = { id: 't1' } as Parameters<typeof lockBatch>[1];
+    /** The same work on each client over the same rows: what it returns and the rows it leaves. */
+    async function bothClients(work: (tx: Parameters<typeof lockBatch>[0]) => Promise<unknown>) {
+      const seeded = await batches();
+      const run = async (transaction: () => Promise<unknown>) => {
+        const returned = await transaction().catch((error: unknown) => error);
+        const rows = await batches();
+        for (const row of seeded) await world.db.update(volunteerBatch).set(row).where(eq(volunteerBatch.id, row.id));
+        return { returned, rows };
+      };
+      const viaPrisma = await run(() => prisma.$transaction((tx) => work(tx)));
+      const viaDrizzle = await run(() => world.db.transaction((tx) => work(tx)));
+      expect(viaDrizzle).toStrictEqual(viaPrisma);
+      return viaDrizzle;
+    }
+
+    beforeEach(async () => {
+      // One clock for both clients, so updatedAt compares exactly.
+      vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+      await trip('t1');
+      await trip('t2');
+      await batch('b1', 't1', { createdAt: OLD });
+      await batch('b2', 't2', { createdAt: OLD });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('locks and reads the same Batch, and none of another Trip', async () => {
+      const own = await bothClients((tx) => lockBatch(tx, lockedT1, 'b1'));
+      expect(own.returned).toEqual(own.rows[0]);
+      const other = await bothClients((tx) => lockBatch(tx, lockedT1, 'b2'));
+      expect(other.returned).toBeInstanceOf(BatchNotFoundError);
+    });
+
+    it.each([
+      ['a quota', { maxQuota: 9 }],
+      ['a status', { status: 'CANCELLED' as const }],
+      ['nothing', {}],
+    ])('writes %s the same to an OPEN Batch', async (_, data) => {
+      const [open, decoy] = await batches();
+      const { returned, rows } = await bothClients((tx) => writeOpenBatch(tx, open!, data));
+
+      const updatedAt = Object.keys(data).length === 0 ? OLD : NOW;
+      expect(rows).toEqual([{ ...open, ...data, updatedAt }, decoy]);
+      expect(returned).toEqual(rows[0]);
+    });
+
+    it('refuses the same way to write a Batch that is no longer OPEN', async () => {
+      const [open] = await batches();
+      await world.db.update(volunteerBatch).set({ status: 'COMPLETED' }).where(eq(volunteerBatch.id, 'b1'));
+      const before = await batches();
+
+      const { returned, rows } = await bothClients((tx) => writeOpenBatch(tx, open!, { maxQuota: 9 }));
+
+      expect(returned).toBeInstanceOf(BatchNotOpenError);
+      expect(rows).toEqual(before);
+    });
+
+    it('locks the same live Registrations of that Batch, in id order', async () => {
+      await seat('z-held', 'b1', 'v1', 'HOLD');
+      await seat('a-paid', 'b1', 'v2', 'CONFIRMED');
+      await seat('cancelled', 'b1', 'v3', 'CANCELLED');
+      await seat('expired', 'b1', 'v4', 'EXPIRED');
+      await seat('elsewhere', 'b2', 'v5', 'CONFIRMED');
+
+      const { returned } = await bothClients((tx) => lockLiveRegistrations(tx, 'b1'));
+
+      expect(returned).toEqual([
+        { id: 'a-paid', status: 'CONFIRMED' },
+        { id: 'z-held', status: 'HOLD' },
+      ]);
+    });
   });
 });
