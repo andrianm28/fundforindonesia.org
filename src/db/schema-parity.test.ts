@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as schema from './schema';
+import { endPool } from '../../tests/support/end-pool';
 
 /**
  * src/db/schema.ts against the database prisma/migrations builds (ADR 0029,
@@ -200,7 +201,7 @@ describe.skipIf(!DATABASE_URL)('Drizzle schema matches the migrated database (AD
       expect(read.emailHmac).toBe(written.emailHmac);
     } finally {
       await prisma.$disconnect();
-      await pool.end();
+      await endPool(pool);
     }
   });
 });

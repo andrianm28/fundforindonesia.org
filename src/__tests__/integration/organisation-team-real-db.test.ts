@@ -11,6 +11,7 @@ import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Organisation team members against a REAL Postgres (ticket E4; owner decision
@@ -109,7 +110,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

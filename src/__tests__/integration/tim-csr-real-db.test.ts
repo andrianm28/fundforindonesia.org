@@ -13,6 +13,7 @@ import type { Database } from '@/db';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import { blockedStatements } from '../../../tests/support/lock-wait';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Tim CSR accounts against a REAL Postgres (ticket E9/01, tahap 2; decisions of
@@ -99,7 +100,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
