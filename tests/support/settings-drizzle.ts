@@ -5,7 +5,7 @@ import { rendered } from './db-double';
  * `db` from @/db for unit tests of the settings modules, over one vi.fn per
  * question in the `{ where }` / `{ data }` shape: the SiteSetting row's read,
  * its first insert and its compare-and-set update, and the zakat recipient.
- * The real statements are proven on Postgres (admin-settings.real-db.test.ts).
+ * The real statements are proven on Postgres (src/app/admin/admin-content.real-db.test.tsx).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Fn = (...args: any[]) => unknown;

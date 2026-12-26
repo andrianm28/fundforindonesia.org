@@ -374,12 +374,15 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
       const adminId = await makeUser();
       const pool = new Pool({ connectionString: databaseUrlFor(databaseName) });
       const db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
-      await setOperations(db, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
-      await billing.runRecurringDonationBilling(NOW, mailer);
-      expect(await cyclesOf(rec.id)).toHaveLength(0);
+      try {
+        await setOperations(db, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
+        await billing.runRecurringDonationBilling(NOW, mailer);
+        expect(await cyclesOf(rec.id)).toHaveLength(0);
 
-      await setOperations(db, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
-      await endPool(pool);
+        await setOperations(db, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
+      } finally {
+        await endPool(pool);
+      }
       await billing.runRecurringDonationBilling(NOW, mailer);
       expect(await cyclesOf(rec.id)).toHaveLength(1);
     });

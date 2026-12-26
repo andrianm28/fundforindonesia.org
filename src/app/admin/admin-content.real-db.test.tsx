@@ -96,13 +96,13 @@ describe.skipIf(!TEST_DATABASE_URL)('Admin content and settings -- against real 
   it('lists, adds, renames and deletes Categories, counting only each one its own Campaigns', async () => {
     const { db } = world;
     await db.insert(category).values([
-      { id: 'kosong', slug: 'kosong', name: 'Kosong', icon: 'k', order: 2 },
-      { id: 'sekolah', slug: 'sekolah', name: 'Sekolah', icon: 's', order: 1 },
-      { id: 'air', slug: 'air', name: 'Air', icon: 'a', order: 2 },
+      { id: 'cat-kosong', slug: 'kosong', name: 'Kosong', icon: 'k', order: 2 },
+      { id: 'cat-sekolah', slug: 'sekolah', name: 'Sekolah', icon: 's', order: 1 },
+      { id: 'cat-air', slug: 'air', name: 'Air', icon: 'a', order: 2 },
     ]);
     await db.insert(campaign).values([campaignRow('c-1'), campaignRow('c-2'), campaignRow('c-air', { category: 'air' })]);
-    const all = (id: string, name: string, order: number, campaignCount: number) => ({
-      id, slug: id, name, icon: id[0], order, campaignCount,
+    const all = (slug: string, name: string, order: number, campaignCount: number) => ({
+      id: `cat-${slug}`, slug, name, icon: slug[0], order, campaignCount,
     });
     const listed = [all('sekolah', 'Sekolah', 1, 2), all('air', 'Air', 2, 1), all('kosong', 'Kosong', 2, 0)];
 
@@ -112,7 +112,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Admin content and settings -- against real 
     expect(html.indexOf('Sekolah')).toBeLessThan(html.indexOf('Kosong'));
 
     expect(await categoryExists(db, 'air')).toBe(true);
-    expect(await categoryExists(db, 'tidak-ada')).toBe(false);
+    expect(await categoryExists(db, 'cat-air')).toBe(false);
 
     const bySlug = await categoriesApi.POST(request('POST', { name: 'Lain', slug: 'air', icon: 'x' }));
     expect([bySlug.status, (await bySlug.json()).error]).toEqual([409, 'Slug sudah dipakai kategori lain.']);
@@ -123,14 +123,14 @@ describe.skipIf(!TEST_DATABASE_URL)('Admin content and settings -- against real 
     const { category: created } = await made.json();
     expect(created).toEqual({ id: expect.stringMatching(/^c/), name: 'Baru', slug: 'baru', icon: 'b', order: 0 });
 
-    expect((await categoryApi.PATCH(request('PATCH', { name: 'Air' }), ctx('kosong'))).status).toBe(409);
+    expect((await categoryApi.PATCH(request('PATCH', { name: 'Air' }), ctx('cat-kosong'))).status).toBe(409);
     expect((await categoryApi.PATCH(request('PATCH', { name: 'X' }), ctx('tidak-ada'))).status).toBe(404);
-    const renamed = await categoryApi.PATCH(request('PATCH', { name: 'Air Bersih' }), ctx('air'));
-    expect(await renamed.json()).toEqual({ category: { id: 'air', name: 'Air Bersih', slug: 'air', icon: 'a', order: 2 } });
+    const renamed = await categoryApi.PATCH(request('PATCH', { name: 'Air Bersih' }), ctx('cat-air'));
+    expect(await renamed.json()).toEqual({ category: { id: 'cat-air', name: 'Air Bersih', slug: 'air', icon: 'a', order: 2 } });
 
-    const inUse = await categoryApi.DELETE(request('DELETE'), ctx('air'));
+    const inUse = await categoryApi.DELETE(request('DELETE'), ctx('cat-air'));
     expect((await inUse.json()).error).toBe('Kategori masih dipakai 1 Campaign, jadi tidak bisa dihapus.');
-    expect((await categoryApi.DELETE(request('DELETE'), ctx('kosong'))).status).toBe(204);
+    expect((await categoryApi.DELETE(request('DELETE'), ctx('cat-kosong'))).status).toBe(204);
     expect((await db.select({ name: category.name }).from(category).orderBy(asc(category.name))).map((c) => c.name)).toEqual(
       ['Air Bersih', 'Baru', 'Sekolah'],
     );

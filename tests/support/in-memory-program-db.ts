@@ -63,6 +63,8 @@ export function programRow(overrides: Partial<ProgramRow> = {}): ProgramRow {
 function equalities(condition: SQL | undefined): [string, unknown][] {
   if (!condition) return [];
   const { sql, params } = rendered(condition);
+  const known = /^\(*"Program"\."\w+" = \$\d+(?:\)* and \(*"Program"\."\w+" = \$\d+)*\)*$/;
+  if (!known.test(sql)) throw new Error(`in-memory Program db cannot answer: ${sql}`);
   return Array.from(sql.matchAll(/"Program"\."(\w+)" = \$(\d+)/g), (match) => [match[1]!, params[Number(match[2]) - 1]]);
 }
 
@@ -141,7 +143,12 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
         let newestFirst = false;
         const chain = {
           where: (where?: SQL) => ((condition = where), chain),
-          orderBy: () => ((newestFirst = true), chain),
+          orderBy: (order: SQL) => {
+            const { sql } = rendered(order);
+            if (sql !== '"Program"."createdAt" desc') throw new Error(`in-memory Program db cannot order by: ${sql}`);
+            newestFirst = true;
+            return chain;
+          },
           then: (resolve: (found: unknown[]) => unknown, reject?: (error: unknown) => unknown) => {
             const found = rows.filter(matching(condition));
             if (newestFirst) found.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());

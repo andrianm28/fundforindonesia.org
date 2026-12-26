@@ -7,6 +7,7 @@ vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { POST } from './route';
+import { siteSetting } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { DEFAULT_SITE_SETTINGS } from '@/lib/site-settings';
 import { statements } from '../../../../../tests/support/db-double';
@@ -35,6 +36,7 @@ describe('POST /api/admin/site-settings', () => {
       expect.objectContaining({
         table: 'SiteSetting',
         values: { key: 'footer', value, updatedById: 'admin-1', updatedAt: expect.any(Date) },
+        onConflict: { target: siteSetting.key, set: { value, updatedById: 'admin-1', updatedAt: expect.any(Date) } },
       }),
     );
   });
