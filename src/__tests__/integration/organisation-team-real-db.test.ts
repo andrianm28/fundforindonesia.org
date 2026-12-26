@@ -601,7 +601,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
         data: { ownerId: member, bankCode: 'bca', accountName: 'Yani', accountNumberCiphertext: 'x', accountNumberKeyId: 'k', verifiedAt: new Date() },
       });
       await expect(
-        prisma.$transaction((tx) =>
+        db.transaction((tx) =>
           payouts.requestPayout(tx, {
             subject: { type: 'campaign', campaignId: campaign.id },
             requestedById: member,
@@ -624,7 +624,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
         data: { ownerId: mine.fundraiserId, bankCode: 'bca', accountName: 'Org', accountNumberCiphertext: 'x', accountNumberKeyId: 'k', verifiedAt: new Date() },
       });
       await expect(
-        prisma.$transaction((tx) =>
+        db.transaction((tx) =>
           payouts.requestPayout(tx, {
             subject: { type: 'campaign', campaignId: campaign.id },
             requestedById: member,
@@ -644,7 +644,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
         data: { ownerId: stranger, bankCode: 'bca', accountName: 'Aldo', accountNumberCiphertext: 'x', accountNumberKeyId: 'k', verifiedAt: new Date() },
       });
       await expect(
-        prisma.$transaction((tx) =>
+        db.transaction((tx) =>
           payouts.requestPayout(tx, {
             subject: { type: 'campaign', campaignId: campaign.id },
             requestedById: stranger,
@@ -661,11 +661,11 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
       const person = await makeUser('race@example.org');
       await invite(mine.fundraiserId, 'race@example.org');
       const token = tokenFromLastMail();
-      const { requireNotTeamMemberLocked } = await import('@/lib/organisation-member-guard');
+      const { requireNotTeamMemberLockedDrizzle: requireNotTeamMemberLocked } = await import('@/lib/organisation-member-guard');
 
       let acceptDone = false;
       let acceptPromise: Promise<Response> | undefined;
-      await prisma.$transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         // The money write's side: not a member yet, lock held until commit.
         await requireNotTeamMemberLocked(tx, person);
         acceptPromise = accept(person, token).then((r) => {
@@ -678,7 +678,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
       expect((await acceptPromise!).status).toBe(200);
 
       // And once the membership exists, the locked check refuses.
-      await expect(prisma.$transaction((tx) => requireNotTeamMemberLocked(tx, person))).rejects.toMatchObject({
+      await expect(db.transaction((tx) => requireNotTeamMemberLocked(tx, person))).rejects.toMatchObject({
         code: 'TEAM_MEMBER_NO_MONEY_ACCESS',
       });
     });

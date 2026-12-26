@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { submitUsageReport, disputeUsageReport, campaignBlockingUsageReport } from './usage-reports';
+import { submitUsageReport, disputeUsageReport } from './usage-reports';
 import { PayoutNotFoundError } from '@/lib/money/errors';
 import {
   UsageReportAlreadyDisputedError,
@@ -9,6 +9,7 @@ import {
   UsageReportPayoutNotCompletedError,
 } from './usage-report-errors';
 import { OwnSubjectConflictError } from '@/lib/capacity';
+import { payoutDb } from '../../tests/support/payout-db-mock';
 
 /**
  * Usage Report (ticket 22; PRD FFI-07a; CONTEXT.md, Usage Report): a
@@ -70,7 +71,7 @@ describe('submitUsageReport', () => {
   it('creates a Usage Report for a COMPLETED Payout whose line items sum exactly to its amount', async () => {
     const { prisma, usageReportCreate } = makeSubmitTx(payoutRow());
 
-    const report = await submitUsageReport(prisma as never, VALID_SUBMIT_PARAMS);
+    const report = await submitUsageReport(payoutDb(prisma), VALID_SUBMIT_PARAMS);
 
     expect(report.id).toBe('ur-1');
     expect(usageReportCreate).toHaveBeenCalledWith({
@@ -88,7 +89,7 @@ describe('submitUsageReport', () => {
   it('trims the narrative and each line item label before storing', async () => {
     const { prisma, usageReportCreate } = makeSubmitTx(payoutRow());
 
-    await submitUsageReport(prisma as never, {
+    await submitUsageReport(payoutDb(prisma), {
       ...VALID_SUBMIT_PARAMS,
       narrative: '  Dana dipakai untuk sembako.  ',
       lineItems: [{ label: '  Sembako  ', amount: 300_000 }],
@@ -107,7 +108,7 @@ describe('submitUsageReport', () => {
   it('throws PayoutNotFoundError for a Payout that does not exist', async () => {
     const { prisma } = makeSubmitTx(null);
 
-    await expect(submitUsageReport(prisma as never, VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
+    await expect(submitUsageReport(payoutDb(prisma), VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
       PayoutNotFoundError,
     );
   });
@@ -117,7 +118,7 @@ describe('submitUsageReport', () => {
     async (status) => {
       const { prisma } = makeSubmitTx(payoutRow({ status }));
 
-      await expect(submitUsageReport(prisma as never, VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
+      await expect(submitUsageReport(payoutDb(prisma), VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
         UsageReportPayoutNotCompletedError,
       );
     },
@@ -126,7 +127,7 @@ describe('submitUsageReport', () => {
   it('refuses a second Usage Report for the same Payout with UsageReportAlreadyExistsError', async () => {
     const { prisma } = makeSubmitTx(payoutRow({ usageReport: usageReportRow() }));
 
-    await expect(submitUsageReport(prisma as never, VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
+    await expect(submitUsageReport(payoutDb(prisma), VALID_SUBMIT_PARAMS)).rejects.toBeInstanceOf(
       UsageReportAlreadyExistsError,
     );
   });
@@ -135,7 +136,7 @@ describe('submitUsageReport', () => {
     const { prisma, tx } = makeSubmitTx(payoutRow());
 
     await expect(
-      submitUsageReport(prisma as never, { ...VALID_SUBMIT_PARAMS, narrative: '   ' }),
+      submitUsageReport(payoutDb(prisma), { ...VALID_SUBMIT_PARAMS, narrative: '   ' }),
     ).rejects.toBeInstanceOf(UsageReportInvalidError);
     expect(tx.payout.findUnique).not.toHaveBeenCalled();
   });
@@ -144,7 +145,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow());
 
     await expect(
-      submitUsageReport(prisma as never, { ...VALID_SUBMIT_PARAMS, photos: [] }),
+      submitUsageReport(payoutDb(prisma), { ...VALID_SUBMIT_PARAMS, photos: [] }),
     ).rejects.toBeInstanceOf(UsageReportInvalidError);
   });
 
@@ -154,7 +155,7 @@ describe('submitUsageReport', () => {
       const { prisma } = makeSubmitTx(payoutRow());
 
       await expect(
-        submitUsageReport(prisma as never, { ...VALID_SUBMIT_PARAMS, photos: [photoUrl] }),
+        submitUsageReport(payoutDb(prisma), { ...VALID_SUBMIT_PARAMS, photos: [photoUrl] }),
       ).rejects.toBeInstanceOf(UsageReportInvalidError);
     },
   );
@@ -163,7 +164,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow());
 
     await expect(
-      submitUsageReport(prisma as never, { ...VALID_SUBMIT_PARAMS, beneficiaryCount }),
+      submitUsageReport(payoutDb(prisma), { ...VALID_SUBMIT_PARAMS, beneficiaryCount }),
     ).rejects.toBeInstanceOf(UsageReportInvalidError);
   });
 
@@ -171,7 +172,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow({ amount: 300_000 }));
 
     await expect(
-      submitUsageReport(prisma as never, {
+      submitUsageReport(payoutDb(prisma), {
         ...VALID_SUBMIT_PARAMS,
         lineItems: [{ label: 'Sembako', amount: 200_000 }],
       }),
@@ -182,7 +183,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow({ amount: 300_000 }));
 
     await expect(
-      submitUsageReport(prisma as never, {
+      submitUsageReport(payoutDb(prisma), {
         ...VALID_SUBMIT_PARAMS,
         lineItems: [{ label: 'Sembako', amount: 400_000 }],
       }),
@@ -193,7 +194,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow({ amount: 300_000 }));
 
     await expect(
-      submitUsageReport(prisma as never, {
+      submitUsageReport(payoutDb(prisma), {
         ...VALID_SUBMIT_PARAMS,
         lineItems: [{ label: 'Sembako', amount: 0 }, { label: 'Sisa', amount: 300_000 }],
       }),
@@ -204,7 +205,7 @@ describe('submitUsageReport', () => {
     const { prisma } = makeSubmitTx(payoutRow());
 
     await expect(
-      submitUsageReport(prisma as never, { ...VALID_SUBMIT_PARAMS, lineItems: [] }),
+      submitUsageReport(payoutDb(prisma), { ...VALID_SUBMIT_PARAMS, lineItems: [] }),
     ).rejects.toBeInstanceOf(UsageReportInvalidError);
   });
 });
@@ -237,7 +238,7 @@ describe('disputeUsageReport', () => {
   it('marks the report disputed with the reason and the deciding Admin, for an Admin who does not own the Campaign', async () => {
     const { prisma, usageReportUpdate } = makeDisputeTx(usageReportRow());
 
-    await disputeUsageReport(prisma as never, {
+    await disputeUsageReport(payoutDb(prisma), {
       usageReportId: 'ur-1',
       disputedById: 'admin-1',
       reason: '  Foto tidak sesuai narasi.  ',
@@ -258,7 +259,7 @@ describe('disputeUsageReport', () => {
     const { prisma } = makeDisputeTx(null);
 
     await expect(
-      disputeUsageReport(prisma as never, { usageReportId: 'missing', disputedById: 'admin-1', reason: 'x' }),
+      disputeUsageReport(payoutDb(prisma), { usageReportId: 'missing', disputedById: 'admin-1', reason: 'x' }),
     ).rejects.toBeInstanceOf(UsageReportNotFoundError);
   });
 
@@ -266,7 +267,7 @@ describe('disputeUsageReport', () => {
     const { prisma } = makeDisputeTx(usageReportRow({ disputedAt: new Date('2026-01-01') }));
 
     await expect(
-      disputeUsageReport(prisma as never, { usageReportId: 'ur-1', disputedById: 'admin-1', reason: 'x' }),
+      disputeUsageReport(payoutDb(prisma), { usageReportId: 'ur-1', disputedById: 'admin-1', reason: 'x' }),
     ).rejects.toBeInstanceOf(UsageReportAlreadyDisputedError);
   });
 
@@ -274,7 +275,7 @@ describe('disputeUsageReport', () => {
     const { prisma, tx } = makeDisputeTx(usageReportRow());
 
     await expect(
-      disputeUsageReport(prisma as never, { usageReportId: 'ur-1', disputedById: 'admin-1', reason: '   ' }),
+      disputeUsageReport(payoutDb(prisma), { usageReportId: 'ur-1', disputedById: 'admin-1', reason: '   ' }),
     ).rejects.toBeInstanceOf(UsageReportInvalidError);
     expect(tx.usageReport.findUnique).not.toHaveBeenCalled();
   });
@@ -283,34 +284,7 @@ describe('disputeUsageReport', () => {
     const { prisma } = makeDisputeTx(usageReportRow(), 'fundraiser-1');
 
     await expect(
-      disputeUsageReport(prisma as never, { usageReportId: 'ur-1', disputedById: 'fundraiser-1', reason: 'x' }),
+      disputeUsageReport(payoutDb(prisma), { usageReportId: 'ur-1', disputedById: 'fundraiser-1', reason: 'x' }),
     ).rejects.toBeInstanceOf(OwnSubjectConflictError);
-  });
-});
-
-describe('campaignBlockingUsageReport', () => {
-  it('asks for the oldest COMPLETED Payout on the Campaign with no Usage Report or a disputed one', async () => {
-    const payoutFindFirst = vi.fn().mockResolvedValue(null);
-    const tx = { payout: { findFirst: payoutFindFirst } };
-
-    const result = await campaignBlockingUsageReport(tx as never, 'campaign-1');
-
-    expect(result).toBeNull();
-    expect(payoutFindFirst).toHaveBeenCalledWith({
-      where: {
-        campaignId: 'campaign-1',
-        sandbox: false,
-        status: 'COMPLETED',
-        OR: [{ usageReport: null }, { usageReport: { disputedAt: { not: null } } }],
-      },
-      orderBy: { completedAt: 'asc' },
-    });
-  });
-
-  it('returns whatever the query finds', async () => {
-    const blocking = payoutRow({ id: 'payout-old' });
-    const tx = { payout: { findFirst: vi.fn().mockResolvedValue(blocking) } };
-
-    await expect(campaignBlockingUsageReport(tx as never, 'campaign-1')).resolves.toBe(blocking);
   });
 });

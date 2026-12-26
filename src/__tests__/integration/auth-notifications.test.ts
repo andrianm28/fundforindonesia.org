@@ -419,7 +419,7 @@ describe('Auth & Notifications Integration Tests', () => {
     });
 
     it('should create notifications for disbursements to all donors', async () => {
-      mockDonationFindMany.mockResolvedValue([
+      statements.select.mockResolvedValueOnce([
         { donorId: 'donor-1' },
         { donorId: 'donor-2' },
         { donorId: 'donor-3' },
@@ -431,8 +431,7 @@ describe('Auth & Notifications Integration Tests', () => {
         amount: 10000000,
       });
 
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
+      expect(inserted('Notification')[0]!.values).toEqual([
           {
             type: 'disbursement',
             title: 'Pencairan Dana',
@@ -454,8 +453,7 @@ describe('Auth & Notifications Integration Tests', () => {
             userId: 'donor-3',
             link: '/campaign/campaign-1',
           },
-        ],
-      });
+        ].map((row) => ({ ...row, createdAt: expect.any(Date) })));
     });
 
     it('should skip donor notification for anonymous donations (null donorId)', async () => {

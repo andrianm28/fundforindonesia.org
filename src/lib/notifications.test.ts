@@ -12,8 +12,13 @@ import {
 // The Settlement's notifications write through Drizzle; hand them to the same
 // mocks, one row as `create` and a list as `createMany`, without the createdAt
 // stamp (the columns are proven on a real Postgres in the webhook tests).
-vi.mock('@/db', () => ({
-  db: {
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  const db: Record<string, unknown> = {
+    // notifyPayout reads its donors and writes their rows in one transaction.
+    ...(payoutDb(prisma) as object),
+    transaction: async (run: (tx: unknown) => unknown) => run(db),
     insert: () => ({
       values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
         const { prisma } = await import('@/lib/prisma');
@@ -26,8 +31,9 @@ vi.mock('@/db', () => ({
           : prisma.notification.create({ data: strip(values) as never }));
       },
     }),
-  },
-}));
+  };
+  return { db };
+});
 
 // Mock prisma
 vi.mock('@/lib/prisma', () => ({
@@ -43,6 +49,7 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 import { prisma } from '@/lib/prisma';
+import { payoutDb } from '../../tests/support/payout-db-mock';
 
 const mockNotificationCreateMany = prisma.notification.createMany as unknown as Mock;
 const mockNotificationCreate = prisma.notification.create as unknown as Mock;
@@ -375,7 +382,7 @@ describe('notifications', () => {
         volunteerTrip: { findUnique: vi.fn() },
       };
 
-      await notifyPayoutRevision(client as never, { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'Lampirkan RAB' });
+      await notifyPayoutRevision(payoutDb(client), { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'Lampirkan RAB' });
 
       const data = create.mock.calls[0][0].data;
       expect(data).toMatchObject({ type: 'payout_revision', userId: 'fundraiser-1', link: '/akun/kampanye-saya/sumur-desa/pencairan' });
@@ -390,7 +397,7 @@ describe('notifications', () => {
         volunteerTrip: { findUnique: vi.fn().mockResolvedValue({ slug: 'trip-lombok' }) },
       };
 
-      await notifyPayoutRevision(client as never, { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'x' });
+      await notifyPayoutRevision(payoutDb(client), { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'x' });
 
       expect(create.mock.calls[0][0].data.link).toBe('/akun/volunteer-trip/trip-lombok');
     });

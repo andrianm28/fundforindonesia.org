@@ -32,6 +32,12 @@ vi.mock('@/lib/payments', async () => {
   };
 });
 
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: payoutDb(prisma) };
+});
+
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from '@/lib/payments';

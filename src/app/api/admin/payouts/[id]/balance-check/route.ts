@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -30,7 +30,7 @@ export const POST = withHiddenAssignmentCheck(
     const body = (await request.json().catch(() => undefined)) as Record<string, unknown> | undefined;
 
     try {
-      const check = await recordPayoutBalanceShort(prisma, {
+      const check = await recordPayoutBalanceShort(db, {
         payoutId: id,
         checkedById,
         provider: typeof body?.provider === 'string' ? body.provider : '',

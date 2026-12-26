@@ -67,6 +67,7 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const dbDouble: any = {
   select: (fields?: Record<string, unknown>) => builder('select', { table: '', fields }),
+  selectDistinct: (fields?: Record<string, unknown>) => builder('select', { table: '', fields }),
   insert: (table: Table) => builder('insert', { table: getTableName(table) }),
   update: (table: Table) => builder('update', { table: getTableName(table) }),
   delete: (table: Table) => builder('delete', { table: getTableName(table) }),

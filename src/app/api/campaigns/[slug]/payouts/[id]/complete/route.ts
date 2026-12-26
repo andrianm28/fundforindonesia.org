@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, payout as payoutTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -52,15 +54,15 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
     return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
   }
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
 
-  const payout = await prisma.payout.findUnique({ where: { id }, select: { campaignId: true } });
+  const [payout] = await db.select({ campaignId: payoutTable.campaignId }).from(payoutTable).where(eq(payoutTable.id, id));
   if (!payout || payout.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Payout tidak ditemukan' }, { status: 404 });
   }
@@ -70,7 +72,7 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
     // transfer was made by hand in the provider's dashboard; this only
     // records it. See ADR 0006 and the doc comments on completePayout and
     // approvePayout.
-    const updated = await completePayout(prisma, {
+    const updated = await completePayout(db, {
       payoutId: id,
       completedById,
       proofReference: parsed.data.proofReference,

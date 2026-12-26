@@ -1,5 +1,14 @@
-import type { Payout, PayoutBalanceCheck, PayoutStatus, Prisma, PrismaClient } from '@/generated/prisma/client';
-import type { DrizzleTransaction } from '@/db/reader';
+import { and, asc, eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
+import { transactionWithin } from '@/db/transaction-limits';
+import {
+  bankAccount as bankAccountTable,
+  ledgerEntry,
+  payout as payoutTable,
+  payoutBalanceCheck as payoutBalanceCheckTable,
+} from '@/db/schema';
+import type { PayoutStatus } from '@/generated/prisma/client';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
 import { campaignBalance, tripBalance, MAX_RUPIAH_AMOUNT, payoutInstructedLegs, payoutCompletedLegs, postTransaction, reverseEntriesLegs, type LedgerSubject } from './ledger';
 import { currentSandboxStamp, requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';
@@ -9,7 +18,7 @@ import { assertExactlyOnePayoutSubject, InvalidPayoutSubjectError } from './payo
 import { canonicalPaymentProviderName, UnknownPaymentProviderError } from '@/lib/payments/provider-names';
 import { lockAndLoad, requireNotOwnerAsAdmin, requirePayoutAllowed, type SubjectState } from '@/lib/subject-guard';
 import { NotAuthorizedError, fundraiserOnlyRefusal } from '@/lib/capacity';
-import { requireNotTeamMemberLocked } from '@/lib/organisation-member-guard';
+import { requireNotTeamMemberLockedDrizzle } from '@/lib/organisation-member-guard';
 import { exceedsPayoutBalance } from '@/lib/payout-balance-rule';
 import { validateProofReference, validateProofNote, buildProofImage } from '@/lib/payout-proof';
 import { campaignBlockingUsageReport } from '@/lib/usage-reports';
@@ -83,6 +92,60 @@ export {
 };
 export { UsageReportRequiredError };
 
+type Payout = typeof payoutTable.$inferSelect;
+type PayoutBalanceCheck = typeof payoutBalanceCheckTable.$inferSelect;
+
+/** Prisma's defaults for an interactive transaction, which every Payout command ran under. */
+const TRANSACTION_LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
+
+function transaction<T>(db: Database, run: (tx: DrizzleTransaction) => Promise<T>): Promise<T> {
+  return transactionWithin(db, TRANSACTION_LIMITS, run);
+}
+
+/** The Payout row by id, or undefined. */
+async function findPayout(db: DrizzleReader, id: string): Promise<Payout | undefined> {
+  const [row] = await db.select().from(payoutTable).where(eq(payoutTable.id, id));
+  return row;
+}
+
+/** The Payout row by id, with its Bank Account's two columns the eligibility rule reads. */
+async function findPayoutWithDestination(tx: DrizzleTransaction, id: string) {
+  const [row] = await tx
+    .select({
+      payout: payoutTable,
+      bankAccount: { ownerId: bankAccountTable.ownerId, verifiedAt: bankAccountTable.verifiedAt },
+    })
+    .from(payoutTable)
+    .leftJoin(bankAccountTable, eq(bankAccountTable.id, payoutTable.bankAccountId))
+    .where(eq(payoutTable.id, id));
+  return row && { ...row.payout, bankAccount: row.bankAccount };
+}
+
+/** The Payout as a command left it, read after its transaction committed. */
+async function committedPayout(db: Database, id: string): Promise<Payout> {
+  const row = await findPayout(db, id);
+  if (!row) throw new PayoutNotFoundError(id);
+  return row;
+}
+
+/**
+ * The status write every transition claims: it lands only while the row is
+ * still in `from`, and answers whether it did.
+ */
+async function claimPayout(
+  tx: DrizzleTransaction,
+  payoutId: string,
+  from: PayoutStatus,
+  data: Partial<typeof payoutTable.$inferInsert>,
+): Promise<boolean> {
+  const claimed = await tx
+    .update(payoutTable)
+    .set(data)
+    .where(and(eq(payoutTable.id, payoutId), eq(payoutTable.status, from)))
+    .returning({ id: payoutTable.id });
+  return claimed.length > 0;
+}
+
 /**
  * The subject a Payout's money is for, taken from its row and locked, in
  * the caller's transaction.
@@ -112,7 +175,7 @@ export { UsageReportRequiredError };
  * in practice.
  */
 export async function lockPayoutSubject(
-  tx: Prisma.TransactionClient | DrizzleTransaction,
+  tx: DrizzleTransaction,
   payout: Pick<Payout, 'campaignId' | 'volunteerTripId'>,
 ): Promise<{ subject: LedgerSubject; state: SubjectState | null }> {
   assertExactlyOnePayoutSubject({ campaignId: payout.campaignId, volunteerTripId: payout.volunteerTripId });
@@ -130,7 +193,7 @@ export async function lockPayoutSubject(
  * rather than silently read as a Trip.
  */
 async function subjectBalance(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   subject: LedgerSubject,
   sandbox: boolean,
 ): Promise<number> {
@@ -175,9 +238,8 @@ function cleanSupportingNote(raw: unknown): string | null {
 /**
  * The owning Fundraiser or Campaign creator requests a payout. Creates a
  * DRAFT and posts nothing to the ledger -- a request is not yet a movement
- * of money, only a proposal to make one. This function takes a
- * `Prisma.TransactionClient` because its caller (the route) wraps it in a
- * single `prisma.$transaction`; nothing here does external I/O, so there is
+ * of money, only a proposal to make one. This function takes a transaction
+ * because its caller (the route) wraps it in a single one; nothing here does external I/O, so there is
  * no reason to split it the way approval is split below.
  *
  * Generalized over `subject: LedgerSubject` rather than forked into a
@@ -200,7 +262,7 @@ function cleanSupportingNote(raw: unknown): string | null {
  * move.
  */
 export async function requestPayout(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   params: {
     subject: LedgerSubject;
     requestedById: string;
@@ -231,7 +293,7 @@ export async function requestPayout(
   // owner decision 2026-10-04), and only the subject's own Fundraiser does.
   // Both are asked here, in the domain, so a route or screen that forgets
   // cannot let one through. The team check comes first: it names the reason.
-  await requireNotTeamMemberLocked(tx, requestedById);
+  await requireNotTeamMemberLockedDrizzle(tx, requestedById);
   if (subjectState && subjectState.ownerId !== requestedById) {
     throw new NotAuthorizedError(fundraiserOnlyRefusal(subjectState.kind));
   }
@@ -268,7 +330,10 @@ export async function requestPayout(
     }
   }
 
-  const bankAccount = await tx.bankAccount.findUnique({ where: { id: bankAccountId } });
+  const [bankAccount] = await tx
+    .select({ ownerId: bankAccountTable.ownerId, verifiedAt: bankAccountTable.verifiedAt })
+    .from(bankAccountTable)
+    .where(eq(bankAccountTable.id, bankAccountId));
   if (!bankAccount || bankAccount.ownerId !== requestedById || !bankAccount.verifiedAt) {
     throw new BankAccountNotEligibleError();
   }
@@ -306,8 +371,10 @@ export async function requestPayout(
   const subjectFk = payoutSubjectFk(subject);
   assertExactlyOnePayoutSubject(subjectFk);
 
-  return tx.payout.create({
-    data: {
+  const now = new Date();
+  const [created] = await tx
+    .insert(payoutTable)
+    .values({
       ...subjectFk,
       bankAccountId,
       amount,
@@ -316,8 +383,11 @@ export async function requestPayout(
       requestedById,
       status: 'DRAFT',
       sandbox,
-    },
-  });
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  return created!;
 }
 
 /**
@@ -389,7 +459,7 @@ function canonicalProviderName(typed: string): string {
  * claim to verify the reading, because nothing here can.
  */
 export async function approvePayout(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     payoutId: string;
     approvedById: string;
@@ -461,11 +531,8 @@ export async function approvePayout(
     typeof params.provider === 'string' ? params.provider.trim() : '',
   );
 
-  await prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({
-      where: { id: payoutId },
-      include: { bankAccount: true },
-    });
+  await transaction(db, async (tx) => {
+    const payout = await findPayoutWithDestination(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -573,7 +640,7 @@ export async function approvePayout(
     // Still guarded on status too, even with the campaign lock held: the
     // lock closes the cross-payout balance race above, this closes a second
     // approval of THIS SAME row racing in with a stale read of its own. The
-    // loser sees count 0 and never reaches the ledger post below.
+    // loser claims no row and never reaches the ledger post below.
     //
     // Kept rather than left to the ledger (prd-compliance 28b), even though
     // the ledger now refuses a transactionId twice on its own: the index
@@ -581,17 +648,14 @@ export async function approvePayout(
     // and reporting a duplicate, where the claim above reports what actually
     // happened -- another approval got there first -- and stops the loser
     // before it writes anything at all.
-    const claimed = await tx.payout.updateMany({
-      where: { id: payoutId, status: 'DRAFT' },
-      data: {
-        status: 'APPROVED',
-        approvedById,
-        approvedAt: new Date(),
-        approvedProvider: provider,
-        approvedProviderBalance: providerBalance,
-      },
+    const claimed = await claimPayout(tx, payoutId, 'DRAFT', {
+      status: 'APPROVED',
+      approvedById,
+      approvedAt: new Date(),
+      approvedProvider: provider,
+      approvedProviderBalance: providerBalance,
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       // payout.status above is the pre-update read and is now stale -- some
       // other write got here first, but this function does not re-read to
       // find out what it left behind. The message says so rather than
@@ -605,7 +669,7 @@ export async function approvePayout(
     // the ledger's claim index
     // (LedgerEntry_transactionId_claim_key, prd-compliance 28b) makes that
     // key a one-shot: this post can never happen twice, on top of (not
-    // instead of) the updateMany guard above.
+    // instead of) the conditional claim above.
     await postTransaction(
       tx,
       payoutInstructedLegs({ subject, amount: payout.amount }),
@@ -615,9 +679,9 @@ export async function approvePayout(
 
   // After commit, never inside it: the approval stands whether or not the
   // Fundraiser's email goes out, and nothing here throws (ticket 68).
-  await emailPayoutStatus(prisma, { payoutId, event: 'approved' }, params.mailer);
+  await emailPayoutStatus(db, { payoutId, event: 'approved' }, params.mailer);
 
-  return prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
+  return committedPayout(db, payoutId);
 }
 
 /**
@@ -661,7 +725,7 @@ export async function approvePayout(
  * looser way to approve a Payout without ever posting its ledger legs.
  */
 export async function recordPayoutBalanceShort(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     payoutId: string;
     checkedById: string;
@@ -691,8 +755,8 @@ export async function recordPayoutBalanceShort(
     typeof params.provider === 'string' ? params.provider.trim() : '',
   );
 
-  return prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId } });
+  return transaction(db, async (tx) => {
+    const payout = await findPayout(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -727,9 +791,11 @@ export async function recordPayoutBalanceShort(
       throw new ProviderBalanceNotShortError(payout.amount, providerBalance);
     }
 
-    return tx.payoutBalanceCheck.create({
-      data: { payoutId, checkedById, provider, recordedBalance: providerBalance },
-    });
+    const [check] = await tx
+      .insert(payoutBalanceCheckTable)
+      .values({ payoutId, checkedById, provider, recordedBalance: providerBalance, checkedAt: new Date() })
+      .returning();
+    return check!;
   });
 }
 
@@ -798,7 +864,7 @@ export async function recordPayoutBalanceShort(
  * is which row the guard locks.
  */
 export async function completePayout(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     payoutId: string;
     completedById: string;
@@ -839,8 +905,8 @@ export async function completePayout(
   }
   const proofImage = buildProofImage(proofReference, proofNote);
 
-  await prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId }, include: { bankAccount: true } });
+  await transaction(db, async (tx) => {
+    const payout = await findPayoutWithDestination(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -905,17 +971,14 @@ export async function completePayout(
     // Predicated on the status, exactly as approvePayout is: the lock above
     // serialises operations on the Campaign's money, not two admins racing
     // for this one row, and this is what makes the loser of that race see
-    // count 0 instead of a second COMPLETED and a second set of legs.
-    const claimed = await tx.payout.updateMany({
-      where: { id: payoutId, status: 'APPROVED' },
-      data: {
-        status: 'COMPLETED',
-        completedById,
-        completedAt: new Date(),
-        proofImage: proofImage.trim(),
-      },
+    // no row instead of a second COMPLETED and a second set of legs.
+    const claimed = await claimPayout(tx, payoutId, 'APPROVED', {
+      status: 'COMPLETED',
+      completedById,
+      completedAt: new Date(),
+      proofImage: proofImage.trim(),
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       // payout.status above is the pre-update read and is now stale; some
       // other write got here first. The message says so rather than
       // repeating a status that may no longer be true.
@@ -927,7 +990,7 @@ export async function completePayout(
     // the transfer happened while the books still had it in flight, and
     // PAYOUT_CLEARING would never drain. transactionId is keyed on the
     // payout id, so this post is idempotent on top of (not instead of) the
-    // updateMany guard above.
+    // conditional claim above.
     //
     // The provider is the one the approving Admin read the balance from
     // (approvePayout stamps it on the row), so this credit to GATEWAY_CLEARING
@@ -951,12 +1014,12 @@ export async function completePayout(
   // After commit, like approval: the transfer is recorded whether or not the
   // email arrives (ticket 68).
   await emailPayoutStatus(
-    prisma,
+    db,
     { payoutId, event: 'completed', proofReference: proofReference.trim() },
     params.mailer,
   );
 
-  return prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
+  return committedPayout(db, payoutId);
 }
 
 const MAX_RESOLUTION_REASON_LENGTH = 500;
@@ -993,7 +1056,7 @@ function cleanResolutionReason(raw: unknown): string {
  * refused to that subject's own Fundraiser.
  */
 async function resolvePayout(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; actorId: string; reason: string; action: 'reject' | 'fail' },
 ): Promise<Payout> {
   const { payoutId, actorId, action } = params;
@@ -1002,8 +1065,8 @@ async function resolvePayout(
   // never answer, and the request needs a way out (pks-pemenuhan/12).
   const allowedFrom: PayoutStatus[] = action === 'reject' ? ['DRAFT', 'REVISION_REQUESTED'] : ['APPROVED'];
 
-  await prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId } });
+  await transaction(db, async (tx) => {
+    const payout = await findPayout(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -1028,21 +1091,27 @@ async function resolvePayout(
     const instructedId = `payout-instructed-${payoutId}`;
     const entries =
       action === 'fail'
-        ? await tx.ledgerEntry.findMany({
-            where: { payoutId, transactionId: instructedId },
-            orderBy: { legIndex: 'asc' },
-            select: { account: true, direction: true, amount: true, campaignId: true, volunteerTripId: true },
-          })
+        ? await tx
+            .select({
+              account: ledgerEntry.account,
+              direction: ledgerEntry.direction,
+              amount: ledgerEntry.amount,
+              campaignId: ledgerEntry.campaignId,
+              volunteerTripId: ledgerEntry.volunteerTripId,
+            })
+            .from(ledgerEntry)
+            .where(and(eq(ledgerEntry.payoutId, payoutId), eq(ledgerEntry.transactionId, instructedId)))
+            .orderBy(asc(ledgerEntry.legIndex))
         : [];
     if (action === 'fail' && entries.length === 0) {
       throw new InvalidPayoutStatusError(payout.status, 'its instruction journal is missing');
     }
 
-    const claimed = await tx.payout.updateMany({
-      where: { id: payoutId, status: payout.status },
-      data: { status: action === 'reject' ? 'REJECTED' : 'FAILED', rejectionReason: reason },
+    const claimed = await claimPayout(tx, payoutId, payout.status, {
+      status: action === 'reject' ? 'REJECTED' : 'FAILED',
+      rejectionReason: reason,
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new InvalidPayoutStatusError('unknown (changed concurrently)', `lost the ${action} race`);
     }
 
@@ -1058,15 +1127,15 @@ async function resolvePayout(
     }
   });
 
-  return prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
+  return committedPayout(db, payoutId);
 }
 
 /** An Admin rejects a DRAFT Payout, with a reason. Posts nothing. */
 export function rejectPayout(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; rejectedById: string; reason: string },
 ): Promise<Payout> {
-  return resolvePayout(prisma, { payoutId: params.payoutId, actorId: params.rejectedById, reason: params.reason, action: 'reject' });
+  return resolvePayout(db, { payoutId: params.payoutId, actorId: params.rejectedById, reason: params.reason, action: 'reject' });
 }
 
 /**
@@ -1074,10 +1143,10 @@ export function rejectPayout(
  * or never made, and the instructed money returns to the subject's balance.
  */
 export function failPayout(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; failedById: string; reason: string },
 ): Promise<Payout> {
-  return resolvePayout(prisma, { payoutId: params.payoutId, actorId: params.failedById, reason: params.reason, action: 'fail' });
+  return resolvePayout(db, { payoutId: params.payoutId, actorId: params.failedById, reason: params.reason, action: 'fail' });
 }
 
 /**
@@ -1094,14 +1163,14 @@ export function failPayout(
  * mails (sendReportingFailure).
  */
 export async function requestPayoutRevision(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; requestedById: string; reason: string; mailer?: Mailer },
 ): Promise<Payout> {
   const { payoutId, requestedById } = params;
   const reason = cleanResolutionReason(params.reason);
 
-  const notice = await prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId } });
+  const notice = await transaction(db, async (tx) => {
+    const payout = await findPayout(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -1113,16 +1182,13 @@ export async function requestPayoutRevision(
       throw new InvalidPayoutStatusError(payout.status);
     }
 
-    const claimed = await tx.payout.updateMany({
-      where: { id: payoutId, status: 'DRAFT' },
-      data: {
-        status: 'REVISION_REQUESTED',
-        revisionReason: reason,
-        revisionRequestedById: requestedById,
-        revisionRequestedAt: new Date(),
-      },
+    const claimed = await claimPayout(tx, payoutId, 'DRAFT', {
+      status: 'REVISION_REQUESTED',
+      revisionReason: reason,
+      revisionRequestedById: requestedById,
+      revisionRequestedAt: new Date(),
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new InvalidPayoutStatusError('unknown (changed concurrently)', 'lost the revision race');
     }
 
@@ -1132,15 +1198,15 @@ export async function requestPayoutRevision(
   // After commit, never inside it: the Payout is in revision whether or not
   // the Fundraiser's inbox or email is reached, and nothing below throws.
   try {
-    await notifyPayoutRevision(prisma, { payoutId, userId: notice.fundraiserId, reason });
+    await notifyPayoutRevision(db, { payoutId, userId: notice.fundraiserId, reason });
   } catch (err) {
     console.error(
       JSON.stringify({ event: 'notification_failed', notification: 'payout_revision', payoutId, error: err instanceof Error ? err.name : 'unknown error' }),
     );
   }
-  await emailPayoutStatus(prisma, { payoutId, event: 'revision_requested', reason }, params.mailer);
+  await emailPayoutStatus(db, { payoutId, event: 'revision_requested', reason }, params.mailer);
 
-  return prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
+  return committedPayout(db, payoutId);
 }
 
 /**
@@ -1157,7 +1223,7 @@ export async function requestPayoutRevision(
  * Posts nothing.
  */
 export async function resubmitPayout(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; requestedById: string; note?: string | null; description?: string | null },
 ): Promise<Payout> {
   const { payoutId, requestedById } = params;
@@ -1167,8 +1233,8 @@ export async function resubmitPayout(
     throw new PayoutReasonInvalidError(`Keterangan maksimal ${MAX_PAYOUT_DESCRIPTION_LENGTH} karakter.`);
   }
 
-  await prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId } });
+  await transaction(db, async (tx) => {
+    const payout = await findPayout(tx, payoutId);
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -1186,25 +1252,22 @@ export async function resubmitPayout(
     if (subjectState && subjectState.ownerId !== requestedById) {
       throw new PayoutNotFoundError(payoutId);
     }
-    await requireNotTeamMemberLocked(tx, requestedById);
+    await requireNotTeamMemberLockedDrizzle(tx, requestedById);
     if (subjectState) requirePayoutAllowed(subjectState);
 
     if (payout.status !== 'REVISION_REQUESTED') {
       throw new InvalidPayoutStatusError(payout.status);
     }
 
-    const claimed = await tx.payout.updateMany({
-      where: { id: payoutId, status: 'REVISION_REQUESTED' },
-      data: {
-        status: 'DRAFT',
-        ...(note !== undefined ? { supportingNote: note } : {}),
-        ...(description !== '' ? { description } : {}),
-      },
+    const claimed = await claimPayout(tx, payoutId, 'REVISION_REQUESTED', {
+      status: 'DRAFT',
+      ...(note !== undefined ? { supportingNote: note } : {}),
+      ...(description !== '' ? { description } : {}),
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new InvalidPayoutStatusError('unknown (changed concurrently)', 'lost the resubmission race');
     }
   });
 
-  return prisma.payout.findUniqueOrThrow({ where: { id: payoutId } });
+  return committedPayout(db, payoutId);
 }

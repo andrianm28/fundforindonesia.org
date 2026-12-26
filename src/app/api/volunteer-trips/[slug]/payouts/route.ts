@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { and, asc, count, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { db } from '@/db';
+import { bankAccount, document, payout as payoutTable, volunteerTrip } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiser } from '@/lib/refusal-response';
 import { requestPayout } from '@/lib/money/payouts';
@@ -18,6 +21,9 @@ const requestPayoutSchema = z.object({
   // uploaded as private Documents against the created Payout's id.
   note: z.string().max(MAX_PAYOUT_NOTE_LENGTH, `Catatan maksimal ${MAX_PAYOUT_NOTE_LENGTH} karakter`).optional(),
 });
+
+/** Prisma's defaults for an interactive transaction. */
+const TRANSACTION_LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
 
 /**
  * POST /api/volunteer-trips/[slug]/payouts -- the owning Fundraiser requests
@@ -44,10 +50,10 @@ export async function POST(request: NextRequest, context: any) {
   }
   const { bankAccountId, amount, description, note } = parsed.data;
 
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { slug },
-    select: { id: true, fundraiserId: true },
-  });
+  const [trip] = await db
+    .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId })
+    .from(volunteerTrip)
+    .where(eq(volunteerTrip.slug, slug));
   if (!trip) {
     return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
   }
@@ -65,7 +71,8 @@ export async function POST(request: NextRequest, context: any) {
     // checked. The same reasoning the Campaign route documents.
     await releaseMaturedEscrow({ type: 'trip', id: trip.id });
 
-    const payout = await prisma.$transaction((tx) =>
+    // Prisma's defaults for an interactive transaction.
+    const payout = await transactionWithin(db, TRANSACTION_LIMITS, (tx) =>
       requestPayout(tx, {
         subject: { type: 'trip', tripId: trip.id },
         requestedById: userId,
@@ -113,10 +120,10 @@ export async function GET(_request: NextRequest, context: any) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { slug },
-    select: { id: true, fundraiserId: true },
-  });
+  const [trip] = await db
+    .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId })
+    .from(volunteerTrip)
+    .where(eq(volunteerTrip.slug, slug));
   if (!trip) {
     return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
   }
@@ -129,7 +136,7 @@ export async function GET(_request: NextRequest, context: any) {
   // The mode in force (ticket 94): test money while the beta marker is on, real
   // money otherwise, and the answer says which so the screen can label it UJI.
   const sandbox = currentSandboxStamp();
-  const { escrowHold, tripBalanceAmount, withdrawable } = await prisma.$transaction(async (tx) => ({
+  const { escrowHold, tripBalanceAmount, withdrawable } = await transactionWithin(db, TRANSACTION_LIMITS, async (tx) => ({
     escrowHold: await tripEscrowBalance(tx, trip.id, sandbox),
     tripBalanceAmount: await tripBalance(tx, trip.id, sandbox),
     withdrawable: await tripWithdrawableBalance(tx, trip.id, sandbox),
@@ -137,9 +144,9 @@ export async function GET(_request: NextRequest, context: any) {
 
   // Every status, so the Fundraiser sees where each request stands. Scoped to
   // this Trip and to the mode in force.
-  const payouts = await prisma.payout.findMany({
-    where: { volunteerTripId: trip.id, sandbox },
-    select: {
+  const payouts = await db.query.payout.findMany({
+    where: and(eq(payoutTable.volunteerTripId, trip.id), eq(payoutTable.sandbox, sandbox)),
+    columns: {
       id: true,
       amount: true,
       description: true,
@@ -149,31 +156,38 @@ export async function GET(_request: NextRequest, context: any) {
       // a storage path: papers open through GET /api/documents/[id]).
       supportingNote: true,
       revisionReason: true,
-      documents: {
-        select: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
-        orderBy: { uploadedAt: 'asc' },
-      },
       createdAt: true,
       approvedAt: true,
       completedAt: true,
     },
-    orderBy: { createdAt: 'desc' },
+    with: {
+      documents: {
+        columns: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
+        orderBy: asc(document.uploadedAt),
+      },
+    },
+    orderBy: desc(payoutTable.createdAt),
   });
 
   // The picker offers exactly what requestPayout accepts: this person's own
   // VERIFIED accounts. The account NUMBER is never selected (ADR 0012): only
   // the bank code and the account name leave the server.
   const userId = session.user.id as string;
-  const bankAccounts = await prisma.bankAccount.findMany({
-    where: { ownerId: userId, verifiedAt: { not: null } },
-    select: { id: true, bankCode: true, accountName: true },
-    orderBy: { createdAt: 'asc' },
-  });
+  const bankAccounts = await db
+    .select({ id: bankAccount.id, bankCode: bankAccount.bankCode, accountName: bankAccount.accountName })
+    .from(bankAccount)
+    .where(and(eq(bankAccount.ownerId, userId), isNotNull(bankAccount.verifiedAt)))
+    .orderBy(asc(bankAccount.createdAt));
   // Ticket 17: tells "never added one" from "added one that is pending or was
   // rejected". Asked only when the picker is otherwise empty.
   const hasUnverifiedBankAccount =
     bankAccounts.length === 0
-      ? (await prisma.bankAccount.count({ where: { ownerId: userId, verifiedAt: null } })) > 0
+      ? (
+          await db
+            .select({ total: count() })
+            .from(bankAccount)
+            .where(and(eq(bankAccount.ownerId, userId), isNull(bankAccount.verifiedAt)))
+        )[0]!.total > 0
       : false;
 
   return NextResponse.json({

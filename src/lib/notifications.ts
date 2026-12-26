@@ -1,5 +1,6 @@
-import { db } from '@/db';
-import { notification } from '@/db/schema';
+import { and, eq, isNotNull } from 'drizzle-orm';
+import { db, type Database } from '@/db';
+import { campaign, donation, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -124,12 +125,12 @@ export async function notifyPayout(params: {
 }) {
   const { campaignId, campaignTitle, amount } = params;
 
-  const donors = await prisma.donation.findMany({
-    where: { campaignId, paymentStatus: 'confirmed', donorId: { not: null } },
-    select: { donorId: true },
-    distinct: ['donorId'],
-  });
+  const donors = await db
+    .selectDistinct({ donorId: donation.donorId })
+    .from(donation)
+    .where(and(eq(donation.campaignId, campaignId), eq(donation.paymentStatus, 'confirmed'), isNotNull(donation.donorId)));
 
+  const createdAt = new Date();
   const notifications = donors
     .filter((d) => d.donorId)
     .map((d) => ({
@@ -138,11 +139,16 @@ export async function notifyPayout(params: {
       message: `Pencairan dana sebesar ${formatRupiah(amount)} dari campaign "${campaignTitle}"`,
       userId: d.donorId!,
       link: `/campaign/${campaignId}`,
+      createdAt,
     }));
 
-  if (notifications.length > 0) {
-    await prisma.notification.createMany({ data: notifications });
-  }
+  if (notifications.length === 0) return;
+  // In slices, as Prisma's createMany did by itself: one statement takes 65,535 parameters.
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < notifications.length; i += 1_000) {
+      await tx.insert(notification).values(notifications.slice(i, i + 1_000));
+    }
+  });
 }
 
 /**
@@ -205,31 +211,31 @@ export async function notifyRefundCompleted(
  * failure: the Payout is in revision whether or not this row is written.
  */
 export async function notifyPayoutRevision(
-  client: Pick<PrismaClient, 'notification' | 'payout' | 'volunteerTrip'>,
+  client: Pick<Database, 'select' | 'insert'>,
   params: { payoutId: string; userId: string; reason: string },
 ) {
-  const payout = await client.payout.findUnique({
-    where: { id: params.payoutId },
-    select: { volunteerTripId: true, campaign: { select: { slug: true } } },
-  });
+  const [payout] = await client
+    .select({ volunteerTripId: payoutTable.volunteerTripId, campaign: { slug: campaign.slug } })
+    .from(payoutTable)
+    .leftJoin(campaign, eq(campaign.id, payoutTable.campaignId))
+    .where(eq(payoutTable.id, params.payoutId));
   let link = '/akun';
   if (payout?.campaign) {
     link = `/akun/kampanye-saya/${payout.campaign.slug}/pencairan`;
   } else if (payout?.volunteerTripId) {
-    const trip = await client.volunteerTrip.findUnique({
-      where: { id: payout.volunteerTripId },
-      select: { slug: true },
-    });
+    const [trip] = await client
+      .select({ slug: volunteerTrip.slug })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.id, payout.volunteerTripId));
     if (trip) link = `/akun/volunteer-trip/${trip.slug}`;
   }
 
-  await client.notification.create({
-    data: {
-      type: 'payout_revision',
-      title: 'Pencairan Dana Perlu Direvisi',
-      message: `Admin meminta revisi atas pengajuan pencairan dana Anda. Alasan: ${params.reason}`,
-      userId: params.userId,
-      link,
-    },
+  await client.insert(notification).values({
+    type: 'payout_revision',
+    title: 'Pencairan Dana Perlu Direvisi',
+    message: `Admin meminta revisi atas pengajuan pencairan dana Anda. Alasan: ${params.reason}`,
+    userId: params.userId,
+    link,
+    createdAt: new Date(),
   });
 }
