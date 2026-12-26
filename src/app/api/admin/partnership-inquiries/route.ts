@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { listPartnershipInquiries, listPartnershipPicCandidates } from "@/lib/partnership-inquiry-followup";
 
@@ -27,8 +27,8 @@ import { listPartnershipInquiries, listPartnershipPicCandidates } from "@/lib/pa
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (): Promise<NextResponse> => {
   const [inquiries, pics] = await Promise.all([
-    listPartnershipInquiries(prisma),
-    listPartnershipPicCandidates(prisma),
+    listPartnershipInquiries(db),
+    listPartnershipPicCandidates(db),
   ]);
   return NextResponse.json({ inquiries, pics });
 });

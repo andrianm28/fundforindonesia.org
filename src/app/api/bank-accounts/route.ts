@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { desc, eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { bankAccount, bankAccountVerificationRequest } from "@/db/schema";
 import { bankAccountRoute } from "@/lib/bank-account-route";
 import { createBankAccount } from "@/lib/bank-account-verification";
-import { readBankAccountNumber, SELECT_BANK_ACCOUNT_NUMBER } from "@/lib/contact-fields";
+import { readBankAccountNumber } from "@/lib/contact-fields";
 import { maskBankAccountNumber } from "@/lib/bank-account-mask";
 
 /**
@@ -13,22 +15,29 @@ import { maskBankAccountNumber } from "@/lib/bank-account-mask";
  */
 export const GET = bankAccountRoute(
   async ({ actorId }) => {
-    const accounts = await prisma.bankAccount.findMany({
-      where: { ownerId: actorId },
-      orderBy: { createdAt: "desc" },
-      select: {
-        id: true,
-        bankCode: true,
-        accountName: true,
-        verifiedAt: true,
-        createdAt: true,
-        ...SELECT_BANK_ACCOUNT_NUMBER,
-      },
-    });
-    const requests = await prisma.bankAccountVerificationRequest.findMany({
-      where: { bankAccountId: { in: accounts.map((a) => a.id) } },
-      orderBy: { submittedAt: "desc" },
-    });
+    const accounts = await db
+      .select({
+        id: bankAccount.id,
+        bankCode: bankAccount.bankCode,
+        accountName: bankAccount.accountName,
+        verifiedAt: bankAccount.verifiedAt,
+        createdAt: bankAccount.createdAt,
+        accountNumberCiphertext: bankAccount.accountNumberCiphertext,
+        accountNumberKeyId: bankAccount.accountNumberKeyId,
+      })
+      .from(bankAccount)
+      .where(eq(bankAccount.ownerId, actorId))
+      .orderBy(desc(bankAccount.createdAt));
+    const requests = await db
+      .select()
+      .from(bankAccountVerificationRequest)
+      .where(
+        inArray(
+          bankAccountVerificationRequest.bankAccountId,
+          accounts.map((a) => a.id),
+        ),
+      )
+      .orderBy(desc(bankAccountVerificationRequest.submittedAt));
 
     return NextResponse.json({
       accounts: accounts.map((account) => {
@@ -61,7 +70,7 @@ export const GET = bankAccountRoute(
  * is sealed (ADR 0012) and never returned in plaintext.
  */
 export const POST = bankAccountRoute(async ({ actorId, body }) => {
-  const account = await createBankAccount(prisma, {
+  const account = await createBankAccount(db, {
     ownerId: actorId,
     bankCode: body.bankCode,
     accountName: body.accountName,

@@ -1,4 +1,15 @@
-import type { PrismaClient } from "@/generated/prisma/client";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import type { Database } from "@/db";
+import { updateWithContactReturning } from "@/db/contact-writes";
+import {
+  document as documentTable,
+  partnershipInquiry,
+  partnershipInquiryStatusChange,
+  program as programTable,
+  user,
+  userAssignment,
+} from "@/db/schema";
 import {
   readInquiryCompanyAddress,
   readInquiryCompanyNpwp,
@@ -39,8 +50,8 @@ import type { SectorValue } from "./programs";
  * What this module DOES copy is the part that is about safety rather than
  * about Campaigns: the single predicated write, the append-only log in the
  * same transaction, and one typed refusal per way of saying no. The write is
- * predicated on the status and PIC the caller read (`updateMany` with
- * `WHERE id = ? AND status = ? AND picId = ?`), so two people
+ * predicated on the status and PIC the caller read (an update with
+ * `WHERE id = ? AND status = ? AND picId = ?` that returns the rows it wrote), so two people
  * changing the same Inquiry at once produce one change and one refusal rather
  * than one overwrite.
  *
@@ -223,48 +234,28 @@ export type PartnershipInquiryUpdateResult = {
   };
 };
 
-type Where = Record<string, unknown>;
-type Row = Record<string, unknown>;
-type Args = { where?: Where; orderBy?: Record<string, "asc" | "desc">[]; select?: Row };
-
-/** The delegates this module uses; the cast is the one place Prisma's types are narrowed. */
-type InquiryDb = {
-  partnershipInquiry: {
-    findUnique(args: { where: Where; select?: Row }): Promise<Row | null>;
-    findMany(args: Args): Promise<Row[]>;
-    updateMany(args: { where: Where; data: Row }): Promise<{ count: number }>;
-  };
-  partnershipInquiryStatusChange: {
-    create(args: { data: Row }): Promise<Row>;
-    findMany(args: Args): Promise<Row[]>;
-  };
-  userAssignment: {
-    findUnique(args: { where: Where }): Promise<Row | null>;
-    findMany(args: { where: Where; select?: Row }): Promise<Row[]>;
-  };
-  document: { findMany(args: Args): Promise<Row[]> };
+const PERSON_COLUMNS = { id: user.id, name: user.name };
+const PROGRAM_COLUMNS = {
+  id: programTable.id,
+  slug: programTable.slug,
+  title: programTable.title,
+  sector: programTable.sector,
 };
 
-function delegatesOf(client: unknown): InquiryDb {
-  return client as InquiryDb;
-}
-
-const NAME = { select: { id: true, name: true } } as const;
-const PROGRAM = { select: { id: true, slug: true, title: true, sector: true } } as const;
-
-const SUMMARY_SELECT = {
-  id: true,
-  companyName: true,
-  contactName: true,
-  status: true,
-  budgetRange: true,
-  periodStart: true,
-  periodEnd: true,
-  createdAt: true,
-  updatedAt: true,
-  program: PROGRAM,
-  pic: NAME,
-} as const;
+/** What a list shows of an Inquiry, and no more (see PartnershipInquirySummary). */
+const SUMMARY_COLUMNS = {
+  id: partnershipInquiry.id,
+  companyName: partnershipInquiry.companyName,
+  contactName: partnershipInquiry.contactName,
+  status: partnershipInquiry.status,
+  budgetRange: partnershipInquiry.budgetRange,
+  periodStart: partnershipInquiry.periodStart,
+  periodEnd: partnershipInquiry.periodEnd,
+  createdAt: partnershipInquiry.createdAt,
+  updatedAt: partnershipInquiry.updatedAt,
+  program: PROGRAM_COLUMNS,
+  pic: PERSON_COLUMNS,
+};
 
 // ==================== Commands ====================
 
@@ -301,7 +292,7 @@ function cleanNote(value: unknown): string | null {
  * per real change.
  */
 export async function updatePartnershipInquiry(
-  prisma: PrismaClient,
+  db: Database,
   params: UpdateParams,
 ): Promise<PartnershipInquiryUpdateResult> {
   if (params.status !== undefined && !isInquiryStatus(params.status)) {
@@ -315,16 +306,15 @@ export async function updatePartnershipInquiry(
   const note = cleanNote(params.note);
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
-    const db = delegatesOf(tx);
-    const inquiry = await db.partnershipInquiry.findUnique({
-      where: { id: params.inquiryId },
-      select: { id: true, status: true, picId: true },
-    });
+  return db.transaction(async (tx) => {
+    const [inquiry] = await tx
+      .select({ id: partnershipInquiry.id, status: partnershipInquiry.status, picId: partnershipInquiry.picId })
+      .from(partnershipInquiry)
+      .where(eq(partnershipInquiry.id, params.inquiryId));
     if (!inquiry) throw new PartnershipInquiryNotFoundError();
 
-    const from = inquiry.status as PartnershipInquiryStatusValue;
-    const currentPic = (inquiry.picId as string | null) ?? null;
+    const from: PartnershipInquiryStatusValue = inquiry.status;
+    const currentPic = inquiry.picId;
     const to = wantedStatus ?? from;
     const statusChanged = to !== from;
     const picChanged = wantedPic !== undefined && wantedPic !== currentPic;
@@ -334,18 +324,26 @@ export async function updatePartnershipInquiry(
       throw new InquiryReasonRequiredError(from);
     }
     if (picChanged && wantedPic !== null) {
-      const admin = await db.userAssignment.findUnique({
-        where: { userId_assignment: { userId: wantedPic, assignment: "ADMIN" } },
-      });
+      const [admin] = await tx
+        .select({ userId: userAssignment.userId })
+        .from(userAssignment)
+        .where(and(eq(userAssignment.userId, wantedPic!), eq(userAssignment.assignment, "ADMIN")));
       if (!admin) throw new InvalidInquiryPicError();
     }
 
     const newPic = picChanged ? (wantedPic as string | null) : currentPic;
-    const written = await db.partnershipInquiry.updateMany({
-      where: { id: inquiry.id, status: from, picId: currentPic },
-      data: { status: to, picId: newPic },
-    });
-    if (written.count === 0) throw new ConcurrentInquiryStatusChangeError();
+    const written = await updateWithContactReturning(
+      tx,
+      "partnershipInquiry",
+      and(
+        eq(partnershipInquiry.id, inquiry.id),
+        eq(partnershipInquiry.status, from),
+        currentPic === null ? isNull(partnershipInquiry.picId) : eq(partnershipInquiry.picId, currentPic),
+      ),
+      { status: to, picId: newPic, updatedAt: new Date() },
+      { id: partnershipInquiry.id },
+    );
+    if (written.length === 0) throw new ConcurrentInquiryStatusChangeError();
 
     const change = {
       fromStatus: from,
@@ -357,9 +355,9 @@ export async function updatePartnershipInquiry(
       picFromId: picChanged ? currentPic : null,
       picToId: picChanged ? newPic : null,
     };
-    await db.partnershipInquiryStatusChange.create({ data: { inquiryId: inquiry.id, ...change } });
+    await tx.insert(partnershipInquiryStatusChange).values({ inquiryId: inquiry.id, ...change });
 
-    return { inquiry: { id: String(inquiry.id), status: to, picId: newPic }, change };
+    return { inquiry: { id: inquiry.id, status: to, picId: newPic }, change };
   });
 }
 
@@ -378,62 +376,66 @@ export async function updatePartnershipInquiry(
  * rather than showing a step that never happened.
  */
 export async function listPartnershipInquiries(
-  prisma: PrismaClient,
+  db: Database,
 ): Promise<PartnershipInquirySummary[]> {
-  const db = delegatesOf(prisma);
-  const rows = await db.partnershipInquiry.findMany({
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: SUMMARY_SELECT,
-  });
+  const rows = await db
+    .select(SUMMARY_COLUMNS)
+    .from(partnershipInquiry)
+    .innerJoin(programTable, eq(programTable.id, partnershipInquiry.programId))
+    .leftJoin(user, eq(user.id, partnershipInquiry.picId))
+    .orderBy(desc(partnershipInquiry.createdAt), desc(partnershipInquiry.id));
   if (rows.length === 0) return [];
 
-  const ids = rows.map((row) => String(row.id));
+  const ids = rows.map((row) => row.id);
   const [changes, proposals] = await Promise.all([
-    db.partnershipInquiryStatusChange.findMany({
-      where: { inquiryId: { in: ids } },
-      orderBy: [{ actedAt: "desc" }, { id: "desc" }],
-      select: {
-        inquiryId: true,
-        fromStatus: true,
-        toStatus: true,
-        actedById: true,
-        actedAt: true,
-        actedBy: NAME,
-      },
-    }),
-    db.document.findMany({ where: { partnershipInquiryId: { in: ids } }, select: { partnershipInquiryId: true } }),
+    db
+      .select({
+        inquiryId: partnershipInquiryStatusChange.inquiryId,
+        fromStatus: partnershipInquiryStatusChange.fromStatus,
+        toStatus: partnershipInquiryStatusChange.toStatus,
+        actedById: partnershipInquiryStatusChange.actedById,
+        actedByName: user.name,
+        actedAt: partnershipInquiryStatusChange.actedAt,
+      })
+      .from(partnershipInquiryStatusChange)
+      .innerJoin(user, eq(user.id, partnershipInquiryStatusChange.actedById))
+      .where(inArray(partnershipInquiryStatusChange.inquiryId, ids))
+      .orderBy(desc(partnershipInquiryStatusChange.actedAt), desc(partnershipInquiryStatusChange.id)),
+    db
+      .select({ partnershipInquiryId: documentTable.partnershipInquiryId })
+      .from(documentTable)
+      .where(inArray(documentTable.partnershipInquiryId, ids)),
   ]);
 
-  const lastOf = new Map<string, Row>();
+  const lastOf = new Map<string, (typeof changes)[number]>();
   for (const change of changes) {
     if (change.fromStatus === change.toStatus) continue;
-    const key = String(change.inquiryId);
-    if (!lastOf.has(key)) lastOf.set(key, change);
+    if (!lastOf.has(change.inquiryId)) lastOf.set(change.inquiryId, change);
   }
-  const withProposal = new Set(proposals.map((p) => String(p.partnershipInquiryId)));
+  const withProposal = new Set(proposals.map((p) => p.partnershipInquiryId));
 
   return rows.map((row) => {
-    const last = lastOf.get(String(row.id));
+    const last = lastOf.get(row.id);
     return {
-      id: String(row.id),
-      companyName: row.companyName as string,
-      contactName: row.contactName as string,
-      status: row.status as PartnershipInquiryStatusValue,
-      budgetRange: (row.budgetRange as PartnershipBudgetRangeValue | null) ?? null,
-      periodStart: (row.periodStart as string | null) ?? null,
-      periodEnd: (row.periodEnd as string | null) ?? null,
-      hasProposal: withProposal.has(String(row.id)),
-      pic: (row.pic as Person | null) ?? null,
-      createdAt: row.createdAt as Date,
-      updatedAt: row.updatedAt as Date,
-      program: row.program as ProgramSummary,
+      id: row.id,
+      companyName: row.companyName,
+      contactName: row.contactName,
+      status: row.status,
+      budgetRange: row.budgetRange,
+      periodStart: row.periodStart,
+      periodEnd: row.periodEnd,
+      hasProposal: withProposal.has(row.id),
+      pic: row.pic,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      program: row.program,
       lastStatusChange: last
         ? {
-            fromStatus: last.fromStatus as PartnershipInquiryStatusValue,
-            toStatus: last.toStatus as PartnershipInquiryStatusValue,
-            actedById: String(last.actedById),
-            actedByName: (last.actedBy as Person).name,
-            actedAt: last.actedAt as Date,
+            fromStatus: last.fromStatus,
+            toStatus: last.toStatus,
+            actedById: last.actedById,
+            actedByName: last.actedByName,
+            actedAt: last.actedAt,
           }
         : null,
     };
@@ -450,92 +452,93 @@ export async function listPartnershipInquiries(
  * contact fields come back null rather than failing.
  */
 export async function getPartnershipInquiryDetail(
-  prisma: PrismaClient,
+  db: Database,
   inquiryId: string,
 ): Promise<PartnershipInquiryDetail> {
-  const db = delegatesOf(prisma);
-  const row = await db.partnershipInquiry.findUnique({
-    where: { id: inquiryId },
-    select: {
-      ...SUMMARY_SELECT,
-      needs: true,
-      contactEmailCiphertext: true,
-      contactEmailKeyId: true,
-      contactPhoneCiphertext: true,
-      contactPhoneKeyId: true,
-      companyAddressCiphertext: true,
-      companyAddressKeyId: true,
-      companyNpwpCiphertext: true,
-      companyNpwpKeyId: true,
-      contactAnonymisedAt: true,
-    },
-  });
+  const [row] = await db
+    .select({
+      ...SUMMARY_COLUMNS,
+      needs: partnershipInquiry.needs,
+      contactEmailCiphertext: partnershipInquiry.contactEmailCiphertext,
+      contactEmailKeyId: partnershipInquiry.contactEmailKeyId,
+      contactPhoneCiphertext: partnershipInquiry.contactPhoneCiphertext,
+      contactPhoneKeyId: partnershipInquiry.contactPhoneKeyId,
+      companyAddressCiphertext: partnershipInquiry.companyAddressCiphertext,
+      companyAddressKeyId: partnershipInquiry.companyAddressKeyId,
+      companyNpwpCiphertext: partnershipInquiry.companyNpwpCiphertext,
+      companyNpwpKeyId: partnershipInquiry.companyNpwpKeyId,
+      contactAnonymisedAt: partnershipInquiry.contactAnonymisedAt,
+    })
+    .from(partnershipInquiry)
+    .innerJoin(programTable, eq(programTable.id, partnershipInquiry.programId))
+    .leftJoin(user, eq(user.id, partnershipInquiry.picId))
+    .where(eq(partnershipInquiry.id, inquiryId));
   if (!row) throw new PartnershipInquiryNotFoundError();
 
+  const actedBy = alias(user, "actedBy");
+  const picFrom = alias(user, "picFrom");
+  const picTo = alias(user, "picTo");
   const [changes, documents] = await Promise.all([
-    db.partnershipInquiryStatusChange.findMany({
-      where: { inquiryId },
-      orderBy: [{ actedAt: "asc" }, { id: "asc" }],
-      select: {
-        id: true,
-        fromStatus: true,
-        toStatus: true,
-        actedById: true,
-        actedAt: true,
-        note: true,
-        picChanged: true,
-        actedBy: NAME,
-        picFrom: NAME,
-        picTo: NAME,
-      },
-    }),
-    db.document.findMany({
-      where: { partnershipInquiryId: inquiryId },
-      orderBy: [{ uploadedAt: "asc" }],
-      select: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
-    }),
+    db
+      .select({
+        id: partnershipInquiryStatusChange.id,
+        fromStatus: partnershipInquiryStatusChange.fromStatus,
+        toStatus: partnershipInquiryStatusChange.toStatus,
+        actedById: partnershipInquiryStatusChange.actedById,
+        actedAt: partnershipInquiryStatusChange.actedAt,
+        note: partnershipInquiryStatusChange.note,
+        picChanged: partnershipInquiryStatusChange.picChanged,
+        actedByName: actedBy.name,
+        picFromName: picFrom.name,
+        picToName: picTo.name,
+      })
+      .from(partnershipInquiryStatusChange)
+      .innerJoin(actedBy, eq(actedBy.id, partnershipInquiryStatusChange.actedById))
+      .leftJoin(picFrom, eq(picFrom.id, partnershipInquiryStatusChange.picFromId))
+      .leftJoin(picTo, eq(picTo.id, partnershipInquiryStatusChange.picToId))
+      .where(eq(partnershipInquiryStatusChange.inquiryId, inquiryId))
+      .orderBy(asc(partnershipInquiryStatusChange.actedAt), asc(partnershipInquiryStatusChange.id)),
+    db
+      .select({
+        id: documentTable.id,
+        label: documentTable.label,
+        contentType: documentTable.contentType,
+        sizeBytes: documentTable.sizeBytes,
+        uploadedAt: documentTable.uploadedAt,
+      })
+      .from(documentTable)
+      .where(eq(documentTable.partnershipInquiryId, inquiryId))
+      .orderBy(asc(documentTable.uploadedAt)),
   ]);
 
   const anonymised = row.contactAnonymisedAt != null;
   return {
-    id: String(row.id),
-    companyName: row.companyName as string,
-    contactName: row.contactName as string,
-    contactEmail: anonymised ? null : readInquiryContactEmail(row as never),
-    contactPhone: anonymised ? null : readInquiryContactPhone(row as never),
-    companyAddress: readInquiryCompanyAddress(row as never),
-    companyNpwp: readInquiryCompanyNpwp(row as never),
-    needs: row.needs as string,
-    status: row.status as PartnershipInquiryStatusValue,
-    budgetRange: (row.budgetRange as PartnershipBudgetRangeValue | null) ?? null,
-    periodStart: (row.periodStart as string | null) ?? null,
-    periodEnd: (row.periodEnd as string | null) ?? null,
-    createdAt: row.createdAt as Date,
-    program: row.program as ProgramSummary,
-    pic: (row.pic as Person | null) ?? null,
-    proposals: documents as PartnershipInquiryDetail["proposals"],
-    history: changes.map((c) => ({
-      id: String(c.id),
-      fromStatus: c.fromStatus as PartnershipInquiryStatusValue,
-      toStatus: c.toStatus as PartnershipInquiryStatusValue,
-      actedById: String(c.actedById),
-      actedByName: (c.actedBy as Person).name,
-      actedAt: c.actedAt as Date,
-      note: (c.note as string | null) ?? null,
-      picChanged: Boolean(c.picChanged),
-      picFromName: (c.picFrom as Person | null)?.name ?? null,
-      picToName: (c.picTo as Person | null)?.name ?? null,
-    })),
+    id: row.id,
+    companyName: row.companyName,
+    contactName: row.contactName,
+    contactEmail: anonymised ? null : readInquiryContactEmail(row),
+    contactPhone: anonymised ? null : readInquiryContactPhone(row),
+    companyAddress: readInquiryCompanyAddress(row),
+    companyNpwp: readInquiryCompanyNpwp(row),
+    needs: row.needs,
+    status: row.status,
+    budgetRange: row.budgetRange,
+    periodStart: row.periodStart,
+    periodEnd: row.periodEnd,
+    createdAt: row.createdAt,
+    program: row.program,
+    pic: row.pic,
+    proposals: documents,
+    history: changes,
   };
 }
 
 /** The people who may be named PIC: users holding the ADMIN assignment, by name. */
-export async function listPartnershipPicCandidates(prisma: PrismaClient): Promise<Person[]> {
-  const rows = await delegatesOf(prisma).userAssignment.findMany({
-    where: { assignment: "ADMIN" },
-    select: { user: NAME },
-  });
-  return rows
-    .map((row) => row.user as Person)
-    .sort((a, b) => a.name.localeCompare(b.name, "id"));
+export async function listPartnershipPicCandidates(db: Database): Promise<Person[]> {
+  const rows = await db
+    .select(PERSON_COLUMNS)
+    .from(userAssignment)
+    .innerJoin(user, eq(user.id, userAssignment.userId))
+    .where(eq(userAssignment.assignment, "ADMIN"));
+  return rows.sort((a, b) => a.name.localeCompare(b.name, "id"));
 }

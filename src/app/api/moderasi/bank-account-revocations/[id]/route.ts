@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { reinstateBankAccountVerification, revokeBankAccountVerification } from "@/lib/bank-account-verification";
 import { refusalResponse } from "@/lib/refusal-response";
 
@@ -39,12 +39,12 @@ export const POST = withHiddenAssignmentCheck(
     try {
       const revocation =
         body.action === "revoke"
-          ? await revokeBankAccountVerification(prisma, {
+          ? await revokeBankAccountVerification(db, {
               accountId: params.id,
               verifierId,
               reason: body.reason,
             })
-          : await reinstateBankAccountVerification(prisma, {
+          : await reinstateBankAccountVerification(db, {
               accountId: params.id,
               verifierId,
               reason: body.reason,

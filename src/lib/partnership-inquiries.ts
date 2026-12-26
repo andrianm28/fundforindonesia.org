@@ -1,10 +1,8 @@
-import type { PartnershipInquiry, PrismaClient, Program } from "@/generated/prisma/client";
-import {
-  sealInquiryCompanyAddress,
-  sealInquiryCompanyNpwp,
-  sealInquiryContactEmail,
-  sealInquiryContactPhone,
-} from "./contact-fields";
+import { eq } from "drizzle-orm";
+import type { Database } from "@/db";
+import { insertWithContact, type ContactRow } from "@/db/contact-writes";
+import { program as programTable } from "@/db/schema";
+import { sealInquiryCompanyAddress, sealInquiryCompanyNpwp } from "./contact-fields";
 import { MailerNotConfiguredError, sendReportingFailure, type Mailer } from "./mail";
 import { partnershipInquiryConfirmationEmail, partnershipInquiryEmail } from "./mail/partnership-inquiry";
 import { publicUrl } from "./public-url";
@@ -188,22 +186,6 @@ type CleanedInquiry = {
   companyNpwp: string | null;
 };
 
-/** The Program fields the notification quotes; nothing else about it is read. */
-type InquiryProgram = Pick<Program, "id" | "title" | "sector">;
-
-type InquiryDelegate = {
-  create(args: { data: Record<string, unknown> }): Promise<PartnershipInquiry>;
-};
-
-type Db = PrismaClient & {
-  program: { findUnique(args: { where: Record<string, unknown> }): Promise<InquiryProgram | null> };
-  partnershipInquiry: InquiryDelegate;
-};
-
-function delegatesOf(prisma: PrismaClient): Db {
-  return prisma as unknown as Db;
-}
-
 /**
  * Where Partnership Inquiry notifications go, or null when there is nowhere to
  * send them. The address is configuration with no default, the way MAIL_FROM is
@@ -244,7 +226,7 @@ export function partnershipTeamRecipient(): string | null {
  * `mailer` is the platform's configured Mailer unless a test passes its own.
  */
 export async function createPartnershipInquiry(
-  prisma: PrismaClient,
+  db: Database,
   input: PartnershipInquiryCreateInput,
   mailer?: Mailer,
   /**
@@ -268,8 +250,7 @@ export async function createPartnershipInquiry(
     /** The Tim CSR member's user id; absent for the public form, which has no account. */
     uploadedById?: string;
   },
-): Promise<PartnershipInquiry & { proposalStored: boolean }> {
-  const db = delegatesOf(prisma);
+): Promise<ContactRow<"partnershipInquiry"> & { proposalStored: boolean }> {
   const programId = cleanProgramId(input.programId);
   const cleaned: CleanedInquiry = {
     programId,
@@ -296,7 +277,10 @@ export async function createPartnershipInquiry(
     companyNpwp: cleanNpwp(input.companyNpwp),
   };
 
-  const program = await db.program.findUnique({ where: { id: programId } });
+  const [program] = await db
+    .select({ title: programTable.title, sector: programTable.sector })
+    .from(programTable)
+    .where(eq(programTable.id, programId));
   if (!program) throw new PartnershipInquiryProgramNotFoundError();
   if (options?.proposal) {
     try {
@@ -312,26 +296,27 @@ export async function createPartnershipInquiry(
   }
   await beforeWrite?.();
 
-  // The contact details are sealed here, and the plaintext is not part of the
-  // write at all: the columns are gone (ADR 0012, contract step). The email
-  // below is built from the same cleaned value, so the notification names the
-  // address the company typed.
-  const inquiry = await db.partnershipInquiry.create({
-    data: {
-      programId: cleaned.programId,
-      companyName: cleaned.companyName,
-      contactName: cleaned.contactName,
-      needs: cleaned.needs,
-      status: INITIAL_INQUIRY_STATUS,
-      budgetRange: cleaned.budgetRange,
-      periodStart: cleaned.periodStart,
-      periodEnd: cleaned.periodEnd,
-      ...sealInquiryCompanyAddress(cleaned.companyAddress),
-      ...sealInquiryCompanyNpwp(cleaned.companyNpwp),
-      ...(options?.companyId ? { companyId: options.companyId } : {}),
-      ...sealInquiryContactEmail(cleaned.contactEmail),
-      ...sealInquiryContactPhone(cleaned.contactPhone),
-    },
+  // The contact details are sealed by the repository (src/db/contact-writes.ts),
+  // and the plaintext is not part of the write at all: the columns are gone
+  // (ADR 0012, contract step). The email below is built from the same cleaned
+  // value, so the notification names the address the company typed.
+  const now = new Date();
+  const inquiry = await insertWithContact(db, "partnershipInquiry", {
+    programId: cleaned.programId,
+    companyName: cleaned.companyName,
+    contactName: cleaned.contactName,
+    needs: cleaned.needs,
+    status: INITIAL_INQUIRY_STATUS,
+    budgetRange: cleaned.budgetRange,
+    periodStart: cleaned.periodStart,
+    periodEnd: cleaned.periodEnd,
+    ...sealInquiryCompanyAddress(cleaned.companyAddress),
+    ...sealInquiryCompanyNpwp(cleaned.companyNpwp),
+    ...(options?.companyId ? { companyId: options.companyId } : {}),
+    contactEmail: cleaned.contactEmail,
+    contactPhone: cleaned.contactPhone,
+    createdAt: now,
+    updatedAt: now,
   });
   const inquiryId = String(inquiry.id);
 
@@ -340,7 +325,7 @@ export async function createPartnershipInquiry(
   let proposalStored = false;
   if (options?.proposal) {
     try {
-      await uploadInquiryProposal(prisma, {
+      await uploadInquiryProposal(db, {
         inquiryId,
         uploadedById: options.uploadedById ?? null,
         file: options.proposal,

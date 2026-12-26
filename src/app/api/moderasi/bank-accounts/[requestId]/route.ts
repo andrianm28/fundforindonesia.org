@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { decideBankAccountVerification, type BankAccountDecision } from "@/lib/bank-account-verification";
 import { refusalResponse } from "@/lib/refusal-response";
 
@@ -33,7 +33,7 @@ export const POST = withHiddenAssignmentCheck(
     }
 
     try {
-      const request = await decideBankAccountVerification(prisma, {
+      const request = await decideBankAccountVerification(db, {
         requestId: params.requestId,
         verifierId,
         decision: body.decision as BankAccountDecision,

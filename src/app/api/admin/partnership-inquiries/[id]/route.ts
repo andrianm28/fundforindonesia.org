@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import {
   getPartnershipInquiryDetail,
@@ -25,7 +25,7 @@ export const GET = withHiddenAssignmentCheck(
   async (_req: NextRequest, context: Context): Promise<NextResponse> => {
     const { id } = await context.params;
     try {
-      return NextResponse.json({ inquiry: await getPartnershipInquiryDetail(prisma, id) });
+      return NextResponse.json({ inquiry: await getPartnershipInquiryDetail(db, id) });
     } catch (error) {
       const refusal = partnershipInquiryFollowUpErrorToHttp(error);
       if (refusal) return NextResponse.json({ error: refusal.error }, { status: refusal.status });
@@ -66,7 +66,7 @@ export const PATCH = withHiddenAssignmentCheck(
     const session = await getServerSession();
 
     try {
-      const result = await updatePartnershipInquiry(prisma, {
+      const result = await updatePartnershipInquiry(db, {
         inquiryId: id,
         actorId: session!.user.id as string,
         status: body.status,

@@ -62,6 +62,11 @@ export async function createRealDrizzleDb(prefix: string): Promise<RealDrizzleDb
     db,
     pool,
     async drop() {
+      // `end` resolves before the idle sockets have closed, and FORCE then ends
+      // those sessions (57P01), which would surface as an uncaught error.
+      pool.on('error', (error: Error & { code?: string }) => {
+        if (error.code !== '57P01') throw error;
+      });
       await pool.end();
       const cleanup = new Client({ connectionString: TEST_DATABASE_URL });
       await cleanup.connect();

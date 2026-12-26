@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
 import { db } from "@/db";
-import { prisma } from "@/lib/prisma";
 import { partnershipInquiryErrorToHttp } from "@/lib/partnership-inquiries";
 import { readInquiryRequestBody } from "@/lib/inquiry-request";
 import { csrErrorToHttp, listCompanyInquiries, submitCompanyInquiry } from "@/lib/tim-csr";
@@ -34,7 +33,6 @@ export async function POST(req: NextRequest) {
     // Only these fields are read; a company id in the body is ignored.
     const inquiry = await submitCompanyInquiry(
       db,
-      prisma,
       session?.user?.id,
       {
         programId: body?.programId,

@@ -11,7 +11,6 @@ import {
   program as programTable,
   user as userTable,
 } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { readUserEmail } from './contact-fields';
 import { unlink } from 'fs/promises';
 import { absoluteStoragePath, documentRoot } from './documents';
@@ -358,14 +357,9 @@ export async function joinCompany(
 
 // ==================== Inquiries ====================
 
-/**
- * A member files an Inquiry for the company, as themselves. `prisma` is only
- * for createPartnershipInquiry, which is still Prisma; drizzle-migration 05
- * removes it.
- */
+/** A member files an Inquiry for the company, as themselves. */
 export async function submitCompanyInquiry(
   db: Database,
-  prisma: PrismaClient,
   userId: string | null | undefined,
   input: {
     programId: unknown;
@@ -383,7 +377,7 @@ export async function submitCompanyInquiry(
 ) {
   const member = await requireMember(db, userId);
   return createPartnershipInquiry(
-    prisma,
+    db,
     {
       programId: input.programId,
       companyName: member.companyName,

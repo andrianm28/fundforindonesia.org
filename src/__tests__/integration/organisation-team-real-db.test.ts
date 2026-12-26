@@ -77,8 +77,8 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
-    // The team module reads and writes through Drizzle; money commands and the
-    // seeding here still go through Prisma, on the same database.
+    // The team and Bank Account modules read and write through Drizzle; money
+    // commands and the seeding here still go through Prisma, on the same database.
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/db', () => ({ db }));
@@ -688,18 +688,18 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
       await invite(mine.fundraiserId, 'bella@example.org');
       await accept(member, tokenFromLastMail());
       const input = { bankCode: 'bca', accountName: 'Nama', accountNumber: '1234567890' };
-      await expect(bankAccounts.createBankAccount(prisma, { ownerId: member, ...input })).rejects.toMatchObject({
+      await expect(bankAccounts.createBankAccount(db, { ownerId: member, ...input })).rejects.toMatchObject({
         code: 'TEAM_MEMBER_NO_MONEY_ACCESS',
       });
       expect(await prisma.bankAccount.count({ where: { ownerId: member } })).toBe(0);
-      await expect(bankAccounts.createBankAccount(prisma, { ownerId: mine.fundraiserId, ...input })).resolves.toMatchObject({
+      await expect(bankAccounts.createBankAccount(db, { ownerId: mine.fundraiserId, ...input })).resolves.toMatchObject({
         ownerId: mine.fundraiserId,
       });
     });
 
     it('a team member cannot change the primary account\'s Bank Account, and it is untouched', async () => {
       const mine = await makeOrganisation('Yayasan Dua Puluh Delapan');
-      const account = await bankAccounts.createBankAccount(prisma, {
+      const account = await bankAccounts.createBankAccount(db, {
         ownerId: mine.fundraiserId,
         bankCode: 'bca',
         accountName: 'Org',
@@ -708,7 +708,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
       const member = await makeUser('citra@example.org');
       await invite(mine.fundraiserId, 'citra@example.org');
       await accept(member, tokenFromLastMail());
-      await expect(bankAccounts.deleteBankAccount(prisma, { accountId: account.id, ownerId: member })).rejects.toMatchObject({
+      await expect(bankAccounts.deleteBankAccount(db, { accountId: account.id, ownerId: member })).rejects.toMatchObject({
         code: 'TEAM_MEMBER_NO_MONEY_ACCESS',
       });
       expect(await prisma.bankAccount.count({ where: { id: account.id } })).toBe(1);

@@ -1,17 +1,21 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
 import {
   bankAccountRevocationRow,
   bankAccountRow,
   bankAccountVerificationRequestRow,
-  makeCampaignDb,
 } from "../../../../../../tests/support/in-memory-campaign-db";
+import { setUpBankAccountDb, TEST_DATABASE_URL } from "../../../../../../tests/support/bank-account-world";
 
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+const world = setUpBankAccountDb("api_moderasi_bankaccountrevoca", holder);
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: new Proxy({}, { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] }),
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { POST } from "./route";
@@ -27,9 +31,9 @@ function post(id: string, body: unknown): Promise<Response> {
 
 const NOW = new Date("2026-09-28T10:00:00Z");
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  state.db = makeCampaignDb({
+  await world.reset({
     bankAccounts: [bankAccountRow({ verifiedAt: NOW })],
     bankAccountVerificationRequests: [
       bankAccountVerificationRequestRow({ outcome: "APPROVED", decidedById: "verifier-1", decidedAt: NOW }),
@@ -38,7 +42,7 @@ beforeEach(() => {
   mockSession.mockResolvedValue({ user: { id: "verifier-2", assignments: ["VERIFIER"] } });
 });
 
-describe("POST /api/moderasi/bank-account-revocations/[id]", () => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/moderasi/bank-account-revocations/[id]", () => {
   it("answers 401 when signed out", async () => {
     mockSession.mockResolvedValue(null);
     expect((await post("bank-account-1", { action: "revoke", reason: "Alasan." })).status).toBe(401);
@@ -54,7 +58,7 @@ describe("POST /api/moderasi/bank-account-revocations/[id]", () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).revocation).toMatchObject({ action: "REVOKED" });
-    expect(state.db.bankAccount("bank-account-1").verifiedAt).toBeNull();
+    expect((await world.account("bank-account-1")).verifiedAt).toBeNull();
   });
 
   it("refuses the Verifier who most recently approved the account", async () => {
@@ -86,7 +90,7 @@ describe("POST /api/moderasi/bank-account-revocations/[id]", () => {
   });
 
   it("reinstates a revoked account with a different Verifier than the revoker", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow({ verifiedAt: null })],
       bankAccountRevocations: [bankAccountRevocationRow({ actorId: "verifier-2" })],
     });
@@ -96,11 +100,11 @@ describe("POST /api/moderasi/bank-account-revocations/[id]", () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).revocation).toMatchObject({ action: "REINSTATED" });
-    expect(state.db.bankAccount("bank-account-1").verifiedAt).not.toBeNull();
+    expect((await world.account("bank-account-1")).verifiedAt).not.toBeNull();
   });
 
   it("refuses the Verifier who revoked the account from reinstating it", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow({ verifiedAt: null })],
       bankAccountRevocations: [bankAccountRevocationRow({ actorId: "verifier-2" })],
     });
@@ -112,7 +116,7 @@ describe("POST /api/moderasi/bank-account-revocations/[id]", () => {
   });
 
   it("answers 409 reinstating an account that was never revoked", async () => {
-    state.db = makeCampaignDb({ bankAccounts: [bankAccountRow({ verifiedAt: null })] });
+    await world.reset({ bankAccounts: [bankAccountRow({ verifiedAt: null })] });
 
     const res = await post("bank-account-1", { action: "reinstate", reason: "Alasan." });
 

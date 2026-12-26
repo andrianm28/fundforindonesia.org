@@ -282,7 +282,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
 
       const betaInquiry = await prisma.partnershipInquiry.findFirstOrThrow({ where: { company: { emailDomain: 'beta.co.id' } } });
       const admin = await makeUser('admin@platform.example');
-      await followUp.updatePartnershipInquiry(prisma, { inquiryId: betaInquiry.id, status: 'CONTACTED', actorId: admin });
+      await followUp.updatePartnershipInquiry(db, { inquiryId: betaInquiry.id, status: 'CONTACTED', actorId: admin });
 
       as(beta);
       const betaBody = await (await inquiriesRoute.GET()).json();
@@ -337,7 +337,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
       const { createPartnershipInquiry } = await import('@/lib/partnership-inquiries');
       const company = await prisma.company.findUniqueOrThrow({ where: { emailDomain: 'alpha.co.id' } });
       const created = await createPartnershipInquiry(
-        prisma,
+        db,
         { programId, companyName: 'Publik', contactName: 'P', contactEmail: 'p@publik.example', needs: 'n', companyId: company.id } as never,
         { send: async () => undefined } as never,
       );
@@ -378,8 +378,8 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
         where: { OR: [{ programId: funded }, { programId: other }] },
       });
       for (const inquiry of inquiries) {
-        await followUp.updatePartnershipInquiry(prisma, { inquiryId: inquiry.id, status: 'CONTACTED', actorId: admin });
-        await followUp.updatePartnershipInquiry(prisma, { inquiryId: inquiry.id, status: 'DONE', actorId: admin });
+        await followUp.updatePartnershipInquiry(db, { inquiryId: inquiry.id, status: 'CONTACTED', actorId: admin });
+        await followUp.updatePartnershipInquiry(db, { inquiryId: inquiry.id, status: 'DONE', actorId: admin });
       }
 
       as(member);

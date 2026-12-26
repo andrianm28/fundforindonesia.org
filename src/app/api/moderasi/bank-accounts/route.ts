@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { readBankAccountNumber } from "@/lib/contact-fields";
 import { maskBankAccountNumber } from "@/lib/bank-account-mask";
 import { pendingBankAccountVerifications } from "@/lib/bank-account-verification";
@@ -14,7 +14,7 @@ import { pendingBankAccountVerifications } from "@/lib/bank-account-verification
  * route, so it never crosses the wire as an API response.
  */
 export const GET = withHiddenAssignmentCheck(Assignment.VERIFIER, async () => {
-  const requests = await pendingBankAccountVerifications(prisma);
+  const requests = await pendingBankAccountVerifications(db);
 
   return NextResponse.json({
     requests: requests.map((request) => ({
