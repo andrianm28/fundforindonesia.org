@@ -740,7 +740,7 @@ describe('cancelBatch', () => {
   it('cancels the Batch and its live Registrations, refunding each paid one in full', async () => {
     const db = underQuota();
 
-    const result = await cancelBatch(db.prisma as never, {
+    const result = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -773,7 +773,7 @@ describe('cancelBatch', () => {
   it('locks Trip, then Batch, then its Registrations, then each Payment', async () => {
     const db = underQuota();
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     // Every lock, as taken. createRefund re-enters the Trip lock this
     // transaction already holds (waiting on nothing) before each Payment;
@@ -800,7 +800,7 @@ describe('cancelBatch', () => {
       }),
     );
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     expect(db.refunds.map((r) => r.amount)).toEqual([100_000, 250_000]);
   });
@@ -808,7 +808,7 @@ describe('cancelBatch', () => {
   it('lets an Admin who does not own the Trip cancel, requesting the Refunds as themselves', async () => {
     const db = underQuota();
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: admin, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: admin, now: NOW });
 
     expect(db.batch().status).toBe('CANCELLED');
     expect(db.refunds.map((r) => r.requestedById)).toEqual(['admin-1', 'admin-1']);
@@ -817,7 +817,7 @@ describe('cancelBatch', () => {
   it('cancels a Batch with no live Registrations, refunding nothing', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    const result = await cancelBatch(db.prisma as never, {
+    const result = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -832,7 +832,7 @@ describe('cancelBatch', () => {
   it('refuses a Batch that met its minimum quota with a 400, changing and refunding nothing', async () => {
     const db = underQuota(batchRow({ minQuota: 2 }));
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -849,7 +849,7 @@ describe('cancelBatch', () => {
   it('refuses someone who is neither the Fundraiser nor an Admin with a 403, changing nothing', async () => {
     const db = underQuota();
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: stranger,
@@ -864,7 +864,7 @@ describe('cancelBatch', () => {
   it.each(['CLOSED', 'CANCELLED', 'COMPLETED'] as const)('refuses a %s Batch with a 409, refunding nothing', async (status) => {
     const db = underQuota(batchRow({ status }));
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -877,9 +877,9 @@ describe('cancelBatch', () => {
 
   it('refuses a second cancel with a 409, so no Registration is refunded twice', async () => {
     const db = underQuota();
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -897,7 +897,7 @@ describe('cancelBatch', () => {
       data.payments.push(paymentRow({ id: 'payment-c', registrationId: 'reg-hold', amount: 175_000 }));
     });
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     expect(db.registrations.find((r) => r.id === 'reg-hold')!.status).toBe('CANCELLED');
     expect(db.refunds.map((r) => [r.paymentId, r.amount])).toEqual([

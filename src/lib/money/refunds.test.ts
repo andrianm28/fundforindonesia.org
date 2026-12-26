@@ -41,6 +41,7 @@ import {
 import { readRefundDonorAccountNumber, sealRefundDonorAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer, type Mailer } from '@/lib/mail';
 import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
+import { refundDb, refundTx } from '../../../tests/support/refund-db-mock';
 
 type LedgerRow = {
   transactionId: string;
@@ -320,7 +321,7 @@ describe('createRefund', () => {
   it('freezes funds from ESCROW_HOLD when the Payment has not matured, crediting FROZEN_BALANCE and splitting out the Provider Fee share at freeze time', async () => {
     const { tx, refundCreate, rows } = makeTx({ payment: makePayment({ escrowReleasedAt: null, amount: 100_000, providerFee: 5_000 }) });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -351,7 +352,7 @@ describe('createRefund', () => {
       payment: makePayment({ escrowReleasedAt: null, amount: 100_000, providerFee: 5_000, platformFee: 2_500 }),
     });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -377,7 +378,7 @@ describe('createRefund', () => {
   it('still freezes a Refund on a Suspended Campaign: a Suspension freezes Payouts, not Refunds (PRD section 7.2)', async () => {
     const { tx, rows } = makeTx({ lifecycleStatus: 'SUSPENDED', payment: makePayment({ escrowReleasedAt: null }) });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -394,7 +395,7 @@ describe('createRefund', () => {
   it('freezes funds from CAMPAIGN_BALANCE once the Payment has matured', async () => {
     const { tx, rows } = makeTx({ payment: makePayment({ escrowReleasedAt: new Date('2026-01-01') }) });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -414,7 +415,7 @@ describe('createRefund', () => {
     });
 
     await expect(
-      createRefund(tx as never, {
+      createRefund(refundTx(tx) as never, {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         paymentId: 'payment-1',
         amount: 40_000,
@@ -432,7 +433,7 @@ describe('createRefund', () => {
       approvedTransfersOut: 0,
     });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -446,7 +447,7 @@ describe('createRefund', () => {
   it('freezes funds from TRIP_BALANCE for a matured Trip subject, never touching CAMPAIGN_BALANCE', async () => {
     const { tx, rows } = makeTx({ payment: makeTripPayment({ escrowReleasedAt: new Date('2026-01-01') }) });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'trip', tripId: 'trip-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -465,7 +466,7 @@ describe('createRefund', () => {
     // to 1_667 -- a known literal, not recomputed the same way as the code.
     const { tx, rows } = makeTx({ payment: makePayment({ amount: 100_000, providerFee: 3_333 }) });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 50_000,
@@ -485,7 +486,7 @@ describe('createRefund', () => {
     // returns 29_100_001 instead of the correct 29_100_002.
     const { tx, rows } = makeTx({ payment: makePayment({ amount: 1_000_000_000, providerFee: 30_000_001 }) });
 
-    await createRefund(tx as never, {
+    await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 970_000_001,
@@ -501,7 +502,7 @@ describe('createRefund', () => {
     const { tx, refundCreate } = makeTx({ isDemo: true });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(DemoCampaignError);
     expect(refundCreate).not.toHaveBeenCalled();
   });
@@ -516,7 +517,7 @@ describe('createRefund', () => {
       payment: makePayment({ amount: 1_000_000, escrowReleasedAt: null }),
     });
 
-    const attempt = createRefund(tx as never, {
+    const attempt = createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 1_000_000,
@@ -538,7 +539,7 @@ describe('createRefund', () => {
       });
 
       await expect(
-        createRefund(tx as never, {
+        createRefund(refundTx(tx) as never, {
           subject: { type: 'campaign', campaignId: 'campaign-1' },
           paymentId: 'payment-1',
           amount: 1_000_000,
@@ -561,7 +562,7 @@ describe('createRefund', () => {
       payment: makePayment({ amount: 1_000_000, escrowReleasedAt: null }),
     });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 1_000_000,
@@ -607,7 +608,7 @@ describe('createRefund', () => {
     });
 
     await expect(
-      createRefund(tx as never, {
+      createRefund(refundTx(tx) as never, {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         paymentId: 'payment-1',
         amount: 1_000_000,
@@ -625,7 +626,7 @@ describe('createRefund', () => {
       payment: makePayment({ amount: 1_000_000, escrowReleasedAt: null }),
     });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 1_000_000,
@@ -643,7 +644,7 @@ describe('createRefund', () => {
       payment: makePayment({ amount: 1_000_000, escrowReleasedAt: null }),
     });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 1_000_000,
@@ -659,7 +660,7 @@ describe('createRefund', () => {
   it('refuses an Admin who is the Campaign\'s own Fundraiser: no Refund row, no freeze legs', async () => {
     const { tx, refundCreate, rows } = makeTx({ campaignCreatorId: 'admin-1' });
 
-    const attempt = createRefund(tx as never, {
+    const attempt = createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 40_000,
@@ -676,7 +677,7 @@ describe('createRefund', () => {
   it('lets the Trip\'s own Fundraiser create a Trip Refund -- Batch cancellation does exactly this, outside any Admin capacity', async () => {
     const { tx, refundCreate } = makeTx({ payment: makeTripPayment() });
 
-    const refund = await createRefund(tx as never, {
+    const refund = await createRefund(refundTx(tx) as never, {
       subject: { type: 'trip', tripId: 'trip-1' },
       paymentId: 'payment-1',
       amount: 1,
@@ -691,7 +692,7 @@ describe('createRefund', () => {
   it('never runs the isDemo check for a Trip subject -- VolunteerTrip has no isDemo field', async () => {
     const { tx } = makeTx({ payment: makeTripPayment() });
 
-    await createRefund(tx as never, { subject: { type: 'trip', tripId: 'trip-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' });
+    await createRefund(refundTx(tx) as never, { subject: { type: 'trip', tripId: 'trip-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' });
 
     expect(tx.campaign.findUnique).not.toHaveBeenCalled();
   });
@@ -700,7 +701,7 @@ describe('createRefund', () => {
     const { tx } = makeTx({ payment: null });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'missing', amount: 1, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'missing', amount: 1, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(PaymentNotFoundError);
   });
 
@@ -710,7 +711,7 @@ describe('createRefund', () => {
       const { tx, refundCreate, rows } = makeTx({ payment: makePayment({ status }) });
 
       await expect(
-        createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1_000, reason: 'x', requestedById: 'admin-1' }),
+        createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1_000, reason: 'x', requestedById: 'admin-1' }),
       ).rejects.toThrow(PaymentNotPaidError);
       expect(refundCreate).not.toHaveBeenCalled();
       expect(rows).toHaveLength(0);
@@ -721,7 +722,7 @@ describe('createRefund', () => {
     const { tx } = makeTx({ payment: makePayment({ donation: { campaignId: 'a-different-campaign' } }) });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(PaymentSubjectMismatchError);
   });
 
@@ -729,7 +730,7 @@ describe('createRefund', () => {
     const { tx } = makeTx({ payment: makePayment() });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'trip', tripId: 'trip-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'trip', tripId: 'trip-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(PaymentSubjectMismatchError);
   });
 
@@ -737,7 +738,7 @@ describe('createRefund', () => {
     const { tx } = makeTx({ payment: makeTripPayment() });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(PaymentSubjectMismatchError);
   });
 
@@ -751,12 +752,12 @@ describe('createRefund', () => {
     });
 
     await expect(
-      createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 65_000, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 65_000, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toThrow(RefundExceedsRemainingError);
     expect(refundCreate).not.toHaveBeenCalled();
 
     // Exactly the remaining 60_000 succeeds.
-    await createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 60_000, reason: 'x', requestedById: 'admin-1' });
+    await createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 60_000, reason: 'x', requestedById: 'admin-1' });
     expect(refundCreate).toHaveBeenCalledTimes(1);
   });
 
@@ -766,14 +767,14 @@ describe('createRefund', () => {
       priorRefunds: [{ id: 'refund-prior', amount: 90_000, status: 'REJECTED' }],
     });
 
-    await createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 100_000, reason: 'x', requestedById: 'admin-1' });
+    await createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 100_000, reason: 'x', requestedById: 'admin-1' });
     expect(refundCreate).toHaveBeenCalledTimes(1);
   });
 
   it('locks the Payment row before computing the remaining-refundable cap', async () => {
     const { tx, queryRawCalls } = makeTx();
 
-    await createRefund(tx as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' });
+    await createRefund(refundTx(tx) as never, { subject: { type: 'campaign', campaignId: 'campaign-1' }, paymentId: 'payment-1', amount: 1, reason: 'x', requestedById: 'admin-1' });
 
     expect(queryRawCalls.some((q) => q.includes('"Payment"') && q.includes('FOR UPDATE'))).toBe(true);
   });
@@ -801,7 +802,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED', approvedById: 'admin-1' });
 
-    const result = await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const result = await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     expect(result.status).toBe('APPROVED');
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
@@ -822,7 +823,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow, lifecycleStatus: 'SUSPENDED' });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED', approvedById: 'admin-1' });
 
-    const result = await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const result = await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     expect(result.status).toBe('APPROVED');
     expect(rows.filter((r) => r.transactionId === 'refund-approved-refund-1')).toContainEqual(
@@ -858,7 +859,7 @@ describe('approveRefund', () => {
       const { prisma } = approvable(tripEmailRow());
       const mailer = new MockMailer();
 
-      await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, mailer });
+      await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, mailer });
 
       expect(mailer.sent).toHaveLength(1);
       expect(mailer.sent[0]).toMatchObject({ to: 'rina@example.test' });
@@ -871,7 +872,7 @@ describe('approveRefund', () => {
       const { prisma } = approvable(refundEmailRow());
       const mailer = new MockMailer();
 
-      await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, mailer });
+      await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, mailer });
 
       expect(mailer.sent).toEqual([]);
     });
@@ -880,7 +881,7 @@ describe('approveRefund', () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
       const { prisma, rows } = approvable(tripEmailRow());
 
-      const result = await approveRefund(prisma as never, {
+      const result = await approveRefund(refundDb(prisma), {
         refundId: 'refund-1',
         approvedById: 'admin-1',
         ...validDestination,
@@ -910,7 +911,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
     expect(posted).toEqual([
@@ -942,7 +943,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
     expect(posted).toEqual([
@@ -970,7 +971,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
     expect(posted).toEqual([
@@ -1006,7 +1007,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
     expect(posted.find((r) => r.account === 'FROZEN_BALANCE')).toMatchObject({ amount: 100_000 });
@@ -1024,7 +1025,7 @@ describe('approveRefund', () => {
     const { tx, rows, queryRawCalls } = makeTx({ ledgerRows, refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-1');
     expect(posted.some((r) => r.campaignId)).toBe(false);
@@ -1037,7 +1038,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow: baseRefundRow({ requestedById: 'same-person' }) });
     const prisma = makePrisma(tx, baseRefundRow());
 
-    await expect(approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'same-person', ...validDestination })).rejects.toThrow(SelfApprovalError);
+    await expect(approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'same-person', ...validDestination })).rejects.toThrow(SelfApprovalError);
     expect(rows).toHaveLength(0);
   });
 
@@ -1046,7 +1047,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow, campaignCreatorId: 'admin-1' });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const attempt = approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     await expect(attempt).rejects.toThrow(OwnSubjectConflictError);
     await expect(attempt).rejects.toMatchObject({ code: 'OWN_CAMPAIGN_CONFLICT', message: expect.stringContaining('harus dilakukan Admin lain') });
@@ -1059,7 +1060,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow, tripFundraiserId: 'admin-1' });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const attempt = approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     await expect(attempt).rejects.toThrow(OwnSubjectConflictError);
     await expect(attempt).rejects.toMatchObject({ code: 'OWN_TRIP_CONFLICT', message: expect.stringContaining('harus dilakukan Admin lain') });
@@ -1071,7 +1072,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow: null });
     const prisma = makePrisma(tx, {});
 
-    await expect(approveRefund(prisma as never, { refundId: 'missing', approvedById: 'admin-1', ...validDestination })).rejects.toThrow(RefundNotFoundError);
+    await expect(approveRefund(refundDb(prisma), { refundId: 'missing', approvedById: 'admin-1', ...validDestination })).rejects.toThrow(RefundNotFoundError);
     expect(rows).toHaveLength(0);
   });
 
@@ -1080,7 +1081,7 @@ describe('approveRefund', () => {
       const { tx, rows } = makeTx({ refundRow: baseRefundRow({ status }) });
       const prisma = makePrisma(tx, baseRefundRow({ status }));
 
-      await expect(approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination })).rejects.toThrow(InvalidRefundStatusError);
+      await expect(approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination })).rejects.toThrow(InvalidRefundStatusError);
       expect(rows).toHaveLength(0);
     }
   });
@@ -1099,7 +1100,7 @@ describe('approveRefund', () => {
     tx.refund.updateMany = vi.fn().mockResolvedValue({ count: 0 });
     const prisma = makePrisma(tx, baseRefundRow());
 
-    const attempt = approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const attempt = approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     await expect(attempt).rejects.toThrow(InvalidRefundStatusError);
     await expect(attempt).rejects.toMatchObject({ detail: 'lost the approval race' });
@@ -1113,7 +1114,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow: baseRefundRow() });
     const prisma = makePrisma(tx, baseRefundRow());
 
-    const attempt = approveRefund(prisma as never, {
+    const attempt = approveRefund(refundDb(prisma), {
       refundId: 'refund-1',
       approvedById: 'admin-1',
       ...validDestination,
@@ -1130,7 +1131,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow: baseRefundRow() });
     const prisma = makePrisma(tx, baseRefundRow());
 
-    const attempt = approveRefund(prisma as never, {
+    const attempt = approveRefund(refundDb(prisma), {
       refundId: 'refund-1',
       approvedById: 'admin-1',
       ...validDestination,
@@ -1147,7 +1148,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ refundRow: baseRefundRow() });
     const prisma = makePrisma(tx, baseRefundRow());
 
-    const attempt = approveRefund(prisma as never, {
+    const attempt = approveRefund(refundDb(prisma), {
       refundId: 'refund-1',
       approvedById: 'admin-1',
       ...validDestination,
@@ -1165,7 +1166,7 @@ describe('approveRefund', () => {
     const prisma = makePrisma(tx, baseRefundRow());
 
     await expect(
-      approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, donorAccountNumber: '' }),
+      approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination, donorAccountNumber: '' }),
     ).rejects.toThrow(RefundDestinationInvalidError);
     expect(tx.refund.findUnique).not.toHaveBeenCalled();
   });
@@ -1175,7 +1176,7 @@ describe('approveRefund', () => {
     const { tx } = makeTx({ refundRow, ledgerRows: freezeRows('refund-1', { amount: 100_000, source: 'ESCROW_HOLD' }) });
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-    await approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     const call = (tx.refund.updateMany as ReturnType<typeof vi.fn>).mock.calls[0][0];
     const written = call.data as Record<string, unknown>;
@@ -1228,7 +1229,7 @@ describe('approveRefund', () => {
       const { tx, rows } = makeTx({ ledgerRows, refundRow });
       const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED' });
 
-      await approveRefund(prisma as never, { refundId: 'refund-2', approvedById: 'admin-1', ...validDestination });
+      await approveRefund(refundDb(prisma), { refundId: 'refund-2', approvedById: 'admin-1', ...validDestination });
 
       const posted = rows.filter((r) => r.transactionId === 'refund-approved-refund-2');
       expect(posted).toContainEqual(expect.objectContaining({ account: 'REFUND_COST', direction: 'DEBIT', amount: 47_501 }));
@@ -1251,7 +1252,7 @@ describe('approveRefund', () => {
     const { tx, rows } = makeTx({ ledgerRows: [], refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
+    const attempt = approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination });
 
     await expect(attempt).rejects.toThrow(RefundFreezeJournalMissingError);
     await expect(attempt).rejects.toMatchObject({ code: 'REFUND_FREEZE_JOURNAL_MISSING', refundIds: ['refund-1'] });
@@ -1382,14 +1383,14 @@ describe('settlement redesign regressions (freeze splits the fee, not settlement
     payments.set('payment-a', makePayment({ id: 'payment-a', amount: 100_000, providerFee: 5_000 }));
     payments.set('payment-b', makePayment({ id: 'payment-b', amount: 100_000, providerFee: 5_000 }));
 
-    const refundA = await createRefund(tx as never, {
+    const refundA = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-a',
       amount: 100_000,
       reason: 'x',
       requestedById: 'admin-1',
     });
-    const refundB = await createRefund(tx as never, {
+    const refundB = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-b',
       amount: 100_000,
@@ -1401,8 +1402,8 @@ describe('settlement redesign regressions (freeze splits the fee, not settlement
     // exactly 0, not negative (190_000 credited - 95_000 - 95_000 debited).
     expect(escrowNetOf(rows, 'campaign-1')).toBe(0);
 
-    await approveRefund(prisma as never, { refundId: refundA.id, approvedById: 'admin-2', ...validDestination });
-    await approveRefund(prisma as never, { refundId: refundB.id, approvedById: 'admin-2', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: refundA.id, approvedById: 'admin-2', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: refundB.id, approvedById: 'admin-2', ...validDestination });
 
     // Neither settlement should have posted a phantom top-up: the pool was
     // never over-drawn by a fee in the first place, so there is nothing to
@@ -1424,14 +1425,14 @@ describe('settlement redesign regressions (freeze splits the fee, not settlement
     // the second refund's portion against what the first already claimed.
     const { tx, rows } = makeTx({ payment: makePayment({ amount: 100_000, providerFee: 3_333 }) });
 
-    const refund1 = await createRefund(tx as never, {
+    const refund1 = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 50_000,
       reason: 'x',
       requestedById: 'admin-1',
     });
-    const refund2 = await createRefund(tx as never, {
+    const refund2 = await createRefund(refundTx(tx) as never, {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       paymentId: 'payment-1',
       amount: 50_000,
@@ -1466,7 +1467,7 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
   }
 
   const request = (tx: ReturnType<typeof makeMultiPaymentTx>['tx'], amount: number) =>
-    createRefund(tx as never, { subject, paymentId: 'payment-1', amount, reason: 'x', requestedById: 'admin-1' });
+    createRefund(refundTx(tx) as never, { subject, paymentId: 'payment-1', amount, reason: 'x', requestedById: 'admin-1' });
 
   /** The debit legs a Refund's freeze posted, as account -> amount. */
   const frozenBy = (rows: LedgerRow[], refundId: string): Record<string, number> =>
@@ -1491,7 +1492,7 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     // is open again. The third, for that rest, has to take the rupiah the second
     // was cut by: 834 and 1_667, not the 833 and 1_666 a recomputation against the
     // second's amount alone gives.
-    await rejectRefund(prisma as never, { refundId: first.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
+    await rejectRefund(refundDb(prisma), { refundId: first.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
     const third = await request(tx, 50_000);
 
     expect(frozenBy(rows, third.id)).toEqual({ ESCROW_HOLD: 47_499, PLATFORM_FEE: 834, REFUND_COST: 1_667 });
@@ -1506,9 +1507,9 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     const { tx, prisma, rows } = setup();
     const first = await request(tx, 50_000);
     const second = await request(tx, 50_000);
-    await approveRefund(prisma as never, { refundId: first.id, approvedById: 'admin-3', ...validDestination });
-    await approveRefund(prisma as never, { refundId: second.id, approvedById: 'admin-3', ...validDestination });
-    await failRefund(prisma as never, { refundId: first.id, failedById: 'admin-4', reason: 'Rekening Donor ditutup' });
+    await approveRefund(refundDb(prisma), { refundId: first.id, approvedById: 'admin-3', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: second.id, approvedById: 'admin-3', ...validDestination });
+    await failRefund(refundDb(prisma), { refundId: first.id, failedById: 'admin-4', reason: 'Rekening Donor ditutup' });
 
     const third = await request(tx, 50_000);
 
@@ -1533,8 +1534,8 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     // is not yet posted, without taking up the cut, it stops a rupiah short on the
     // Provider Fee (2_500), and the Payment ends with 3_332 of its 3_333 taken and
     // ESCROW_HOLD at -1.
-    await rejectRefund(prisma as never, { refundId: first.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
-    await rejectRefund(prisma as never, { refundId: second.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
+    await rejectRefund(refundDb(prisma), { refundId: first.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
+    await rejectRefund(refundDb(prisma), { refundId: second.id, rejectedById: 'admin-2', reason: 'Salah Payment' });
     const fourth = await request(tx, 75_000);
 
     expect(frozenBy(rows, fourth.id)).toEqual({ ESCROW_HOLD: 71_248, PLATFORM_FEE: 1_251, REFUND_COST: 2_501 });
@@ -1598,12 +1599,12 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     // Approving the second AFTER the first is rejected cannot tell them apart:
     // the pool is then no deeper than that Refund's own freeze, so the shortfall
     // is capped at it whatever the shares were.
-    await approveRefund(prisma as never, { refundId: first.id, approvedById: 'admin-3', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: first.id, approvedById: 'admin-3', ...validDestination });
 
     expect(approvedBy(first.id)).toEqual({ FROZEN_BALANCE: 50_000, REFUND_COST: 47_499 });
     expect(withdrawable()).toBe(-47_501);
 
-    await approveRefund(prisma as never, { refundId: second.id, approvedById: 'admin-3', ...validDestination });
+    await approveRefund(refundDb(prisma), { refundId: second.id, approvedById: 'admin-3', ...validDestination });
 
     expect(approvedBy(second.id)).toEqual({ FROZEN_BALANCE: 50_000, REFUND_COST: 47_501 });
     expect(withdrawable()).toBe(0);
@@ -1617,7 +1618,7 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     ]);
     payments.set('payment-1', makePayment({ amount: 10_000, providerFee: 10, platformFee: 0 }));
     const reject = (refundId: string) =>
-      rejectRefund(prisma as never, { refundId, rejectedById: 'admin-2', reason: 'Salah Payment' });
+      rejectRefund(refundDb(prisma), { refundId, rejectedById: 'admin-2', reason: 'Salah Payment' });
 
     // Three open one after the other: 2, then 1, then 7 (its own 9, less the 2
     // the first two took).
@@ -1667,7 +1668,7 @@ describe('createRefund after an earlier Refund was rejected or failed (prd-compl
     });
 
     await expect(
-      createRefund(tx as never, { subject, paymentId: 'payment-1', amount: 60_000, reason: 'x', requestedById: 'admin-1' }),
+      createRefund(refundTx(tx) as never, { subject, paymentId: 'payment-1', amount: 60_000, reason: 'x', requestedById: 'admin-1' }),
     ).rejects.toMatchObject({ code: 'REFUND_FREEZE_JOURNAL_MISSING', refundIds: ['refund-orphan'] });
     expect(refundCreate).not.toHaveBeenCalled();
     expect(rows).toHaveLength(0);
@@ -1713,7 +1714,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'COMPLETED', completedById: 'completer-1' });
 
-    const result = await completeRefund(prisma as never, {
+    const result = await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1736,7 +1737,7 @@ describe('completeRefund', () => {
     const prisma = { ...base, refund: { ...base.refund, findUnique: emailRead } };
     const mailer = new MockMailer();
 
-    await completeRefund(prisma as never, { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype, mailer });
+    await completeRefund(refundDb(prisma), { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype, mailer });
 
     expect(emailRead).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'refund-1' } }));
     expect(mailer.sent).toHaveLength(1);
@@ -1755,7 +1756,7 @@ describe('completeRefund', () => {
     const notificationCreate = vi.fn().mockResolvedValue({});
     const prisma = { ...base, notification: { create: notificationCreate } };
 
-    await completeRefund(prisma as never, { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype });
+    await completeRefund(refundDb(prisma), { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype });
 
     expect(notificationCreate).toHaveBeenCalledTimes(1);
     expect(notificationCreate.mock.calls[0][0].data).toMatchObject({
@@ -1773,7 +1774,7 @@ describe('completeRefund', () => {
     const guest = makeTx({ refundRow: guestRow });
     const guestBase = makePrisma(guest.tx, { ...guestRow, status: 'COMPLETED' });
     const guestCreate = vi.fn();
-    await completeRefund({ ...guestBase, notification: { create: guestCreate } } as never, {
+    await completeRefund(refundDb({ ...guestBase, notification: { create: guestCreate } }), {
       refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype,
     });
     expect(guestCreate).not.toHaveBeenCalled();
@@ -1784,7 +1785,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow: row });
     const base = makePrisma(tx, { ...row, status: 'COMPLETED' });
     const result = await completeRefund(
-      { ...base, notification: { create: vi.fn().mockRejectedValue(new Error('db down')) } } as never,
+      refundDb({ ...base, notification: { create: vi.fn().mockRejectedValue(new Error('db down')) } }),
       { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype },
     );
     expect(result.status).toBe('COMPLETED');
@@ -1801,7 +1802,7 @@ describe('completeRefund', () => {
     const notificationCreate = vi.fn().mockResolvedValue({});
 
     await expect(
-      completeRefund({ ...base, notification: { create: notificationCreate } } as never, {
+      completeRefund(refundDb({ ...base, notification: { create: notificationCreate } }), {
         refundId: 'refund-1', completedById: 'completer-1', ...validProof, donorAccountNumber: '9999999999',
       }),
     ).rejects.toThrow(RefundDestinationMismatchError);
@@ -1822,7 +1823,7 @@ describe('completeRefund', () => {
     };
 
     await expect(
-      completeRefund(prisma as never, { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
+      completeRefund(refundDb(prisma), { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
     ).rejects.toThrow('commit failed');
     expect(notificationCreate).not.toHaveBeenCalled();
   });
@@ -1834,7 +1835,7 @@ describe('completeRefund', () => {
     const base = makePrisma(tx, { ...refundRow, status: 'COMPLETED', completedById: 'completer-1' });
     const prisma = { ...base, refund: { ...base.refund, findUnique: vi.fn().mockResolvedValue(refundEmailRow()) } };
 
-    const result = await completeRefund(prisma as never, {
+    const result = await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1853,7 +1854,7 @@ describe('completeRefund', () => {
     const { tx } = makeTx({ refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'COMPLETED' });
 
-    await completeRefund(prisma as never, {
+    await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1887,7 +1888,7 @@ describe('completeRefund', () => {
     const { tx } = makeTx({ refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'COMPLETED' });
 
-    const result = await completeRefund(prisma as never, {
+    const result = await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1902,7 +1903,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1923,7 +1924,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1940,7 +1941,7 @@ describe('completeRefund', () => {
     const { tx } = makeTx({ refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'COMPLETED' });
 
-    const result = await completeRefund(prisma as never, {
+    const result = await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -1955,7 +1956,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'same-person',
       ...validProof,
@@ -1973,7 +1974,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'same-person',
       ...validProof,
@@ -1992,7 +1993,7 @@ describe('completeRefund', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      completeRefund(prisma as never, { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
+      completeRefund(refundDb(prisma), { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
     ).rejects.toThrow(InvalidRefundStatusError);
     expect(rows).toHaveLength(0);
   });
@@ -2002,7 +2003,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow, campaignCreatorId: 'completer-1' });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -2020,7 +2021,7 @@ describe('completeRefund', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      completeRefund(prisma as never, {
+      completeRefund(refundDb(prisma), {
         refundId: 'refund-1',
         completedById: 'completer-1',
         proofReference: '   ',
@@ -2038,7 +2039,7 @@ describe('completeRefund', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      completeRefund(prisma as never, {
+      completeRefund(refundDb(prisma), {
         refundId: 'refund-1',
         completedById: 'completer-1',
         proofReference: validProof.proofReference,
@@ -2054,7 +2055,7 @@ describe('completeRefund', () => {
     const { tx } = makeTx({ refundRow });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -2072,7 +2073,7 @@ describe('completeRefund', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completeRefund(prisma as never, { refundId: 'missing', completedById: 'completer-1', ...validProof, ...validRetype }),
+      completeRefund(refundDb(prisma), { refundId: 'missing', completedById: 'completer-1', ...validProof, ...validRetype }),
     ).rejects.toThrow(RefundNotFoundError);
     expect(rows).toHaveLength(0);
   });
@@ -2084,7 +2085,7 @@ describe('completeRefund', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      completeRefund(prisma as never, { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
+      completeRefund(refundDb(prisma), { refundId: 'refund-1', completedById: 'completer-1', ...validProof, ...validRetype }),
     ).rejects.toThrow(InvalidRefundStatusError);
     expect(rows.filter((r) => r.transactionId === 'refund-completed-refund-1')).toHaveLength(0);
   });
@@ -2094,7 +2095,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow });
     const prisma = makePrisma(tx, { ...refundRow, status: 'COMPLETED' });
 
-    await completeRefund(prisma as never, {
+    await completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -2110,7 +2111,7 @@ describe('completeRefund', () => {
     const { tx, rows } = makeTx({ refundRow, tripFundraiserId: 'completer-1' });
     const prisma = makePrisma(tx, refundRow);
 
-    const attempt = completeRefund(prisma as never, {
+    const attempt = completeRefund(refundDb(prisma), {
       refundId: 'refund-1',
       completedById: 'completer-1',
       ...validProof,
@@ -2191,7 +2192,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const { prisma, rows, before } = setup({ status: 'REQUESTED', source: 'CAMPAIGN_BALANCE' });
     expect(allZero(netByAccount(rows))).toBe(false);
 
-    await rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: ' salah input ' });
+    await rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: ' salah input ' });
 
     const posted = rows.slice(before);
     expect(posted.every((r) => r.transactionId === 'refund-rejected-refund-1')).toBe(true);
@@ -2206,7 +2207,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const { prisma, tx } = setup({ status: 'REQUESTED', source: 'ESCROW_HOLD' });
     const updateMany = (tx as unknown as { refund: { updateMany: ReturnType<typeof vi.fn> } }).refund.updateMany;
 
-    await rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: ' salah input ' });
+    await rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: ' salah input ' });
 
     expect(updateMany).toHaveBeenCalledWith({
       where: { id: 'refund-1', status: { in: ['REQUESTED', 'AWAITING_DONOR_DETAILS'] } },
@@ -2216,29 +2217,29 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
 
   it('reject also accepts AWAITING_DONOR_DETAILS', async () => {
     const { prisma, rows } = setup({ status: 'AWAITING_DONOR_DETAILS', source: 'ESCROW_HOLD' });
-    await rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' });
+    await rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' });
     expect(allZero(netByAccount(rows))).toBe(true);
   });
 
   it.each(['APPROVED', 'COMPLETED', 'REJECTED', 'FAILED'])('reject on a %s Refund is a 409 and writes nothing', async (status) => {
     const { prisma, rows, before } = setup({ status, source: 'CAMPAIGN_BALANCE', approved: true });
-    await expect(rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
+    await expect(rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
     expect(rows).toHaveLength(before);
   });
 
   it('reject is refused to the requester, to the Campaign Fundraiser, and for a blank reason, writing nothing', async () => {
     const { prisma, rows, before } = setup({ status: 'REQUESTED', source: 'CAMPAIGN_BALANCE' });
-    await expect(rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'requester-1', reason: 'x' })).rejects.toBeInstanceOf(RefundResolutionActorError);
-    await expect(rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'fundraiser-1', reason: 'x' })).rejects.toBeInstanceOf(OwnSubjectConflictError);
-    await expect(rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: '   ' })).rejects.toBeInstanceOf(RefundReasonInvalidError);
+    await expect(rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'requester-1', reason: 'x' })).rejects.toBeInstanceOf(RefundResolutionActorError);
+    await expect(rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'fundraiser-1', reason: 'x' })).rejects.toBeInstanceOf(OwnSubjectConflictError);
+    await expect(rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: '   ' })).rejects.toBeInstanceOf(RefundReasonInvalidError);
     expect(rows).toHaveLength(before);
   });
 
   it('a second reject is a 409 and posts no second journal', async () => {
     const { prisma, rows } = setup({ status: 'REQUESTED', source: 'CAMPAIGN_BALANCE' });
-    await rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' });
+    await rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' });
     const total = rows.length;
-    await expect(rejectRefund(prisma as never, { refundId: 'refund-1', rejectedById: 'admin-3', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
+    await expect(rejectRefund(refundDb(prisma), { refundId: 'refund-1', rejectedById: 'admin-3', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
     expect(rows).toHaveLength(total);
   });
 
@@ -2246,7 +2247,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const { prisma, rows } = setup({ status: 'APPROVED', source: 'CAMPAIGN_BALANCE', approved: true, row: { approvedById: 'approver-1' } });
     expect(netByAccount(rows)['REFUND_CLEARING:']).toBe(AMOUNT);
 
-    await failRefund(prisma as never, { refundId: 'refund-1', failedById: 'admin-3', reason: 'rekening Donor ditutup' });
+    await failRefund(refundDb(prisma), { refundId: 'refund-1', failedById: 'admin-3', reason: 'rekening Donor ditutup' });
 
     expect(netByAccount(rows)['REFUND_CLEARING:']).toBe(0);
     expect(allZero(netByAccount(rows))).toBe(true);
@@ -2256,7 +2257,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const failed = setup({ status: 'APPROVED', source: 'CAMPAIGN_BALANCE', approved: true, row: { approvedById: 'approver-1' } });
     const failRead = vi.fn().mockResolvedValue(refundEmailRow());
     const mailer = new MockMailer();
-    await failRefund({ ...failed.prisma, refund: { ...failed.prisma.refund, findUnique: failRead } } as never, {
+    await failRefund(refundDb({ ...failed.prisma, refund: { ...failed.prisma.refund, findUnique: failRead } }), {
       refundId: 'refund-1',
       failedById: 'admin-3',
       reason: 'rekening 9876543210 ditutup',
@@ -2268,7 +2269,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
 
     const rejected = setup({ status: 'REQUESTED', source: 'CAMPAIGN_BALANCE' });
     const rejectRead = vi.fn().mockResolvedValue(refundEmailRow());
-    await rejectRefund({ ...rejected.prisma, refund: { ...rejected.prisma.refund, findUnique: rejectRead } } as never, {
+    await rejectRefund(refundDb({ ...rejected.prisma, refund: { ...rejected.prisma.refund, findUnique: rejectRead } }), {
       refundId: 'refund-1',
       rejectedById: 'admin-2',
       reason: 'salah input',
@@ -2280,7 +2281,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const { prisma, rows, before } = setup({ status: 'APPROVED', source: 'CAMPAIGN_BALANCE', approved: true, shortfall: 30_000, row: { approvedById: 'approver-1' } });
     expect(rows.some((r) => r.account === 'REFUND_COST' && r.amount === 30_000 && r.direction === 'DEBIT')).toBe(true);
 
-    await failRefund(prisma as never, { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' });
+    await failRefund(refundDb(prisma), { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' });
 
     const posted = rows.slice(before);
     expect(posted).toContainEqual(expect.objectContaining({ account: 'REFUND_COST', direction: 'CREDIT', amount: 30_000 }));
@@ -2302,7 +2303,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
     const row = refundRow({ status: 'APPROVED', approvedById: 'approver-1', payment });
     const { tx, rows } = makeTx({ ledgerRows: [...frozen, ...approved], refundRow: row, payment });
 
-    await failRefund(makePrisma(tx, row) as never, { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' });
+    await failRefund(refundDb(makePrisma(tx, row)), { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' });
 
     const net = netByAccount(rows);
     // The ESCROW_HOLD net share was returned and, the escrow having been
@@ -2315,13 +2316,13 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
 
   it('fail is refused to the approver and to the Fundraiser, and only an APPROVED Refund can fail', async () => {
     const approved = setup({ status: 'APPROVED', source: 'CAMPAIGN_BALANCE', approved: true, row: { approvedById: 'approver-1' } });
-    await expect(failRefund(approved.prisma as never, { refundId: 'refund-1', failedById: 'approver-1', reason: 'x' })).rejects.toBeInstanceOf(RefundResolutionActorError);
-    await expect(failRefund(approved.prisma as never, { refundId: 'refund-1', failedById: 'fundraiser-1', reason: 'x' })).rejects.toBeInstanceOf(OwnSubjectConflictError);
+    await expect(failRefund(refundDb(approved.prisma), { refundId: 'refund-1', failedById: 'approver-1', reason: 'x' })).rejects.toBeInstanceOf(RefundResolutionActorError);
+    await expect(failRefund(refundDb(approved.prisma), { refundId: 'refund-1', failedById: 'fundraiser-1', reason: 'x' })).rejects.toBeInstanceOf(OwnSubjectConflictError);
     expect(approved.rows).toHaveLength(approved.before);
 
     for (const status of ['REQUESTED', 'COMPLETED', 'REJECTED', 'FAILED']) {
       const s = setup({ status, source: 'CAMPAIGN_BALANCE', row: { approvedById: 'approver-1' } });
-      await expect(failRefund(s.prisma as never, { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
+      await expect(failRefund(refundDb(s.prisma), { refundId: 'refund-1', failedById: 'admin-3', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
       expect(s.rows).toHaveLength(s.before);
     }
   });
@@ -2329,7 +2330,7 @@ describe('rejectRefund and failRefund (ticket 49)', () => {
   it('a Refund missing its journal is refused rather than mirrored from a guess', async () => {
     const row = refundRow({ status: 'REQUESTED' });
     const { tx, rows } = makeTx({ ledgerRows: [], refundRow: row, payment: paymentFor() });
-    await expect(rejectRefund(makePrisma(tx, row) as never, { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
+    await expect(rejectRefund(refundDb(makePrisma(tx, row)), { refundId: 'refund-1', rejectedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(InvalidRefundStatusError);
     expect(rows).toHaveLength(0);
   });
 });
@@ -2360,7 +2361,7 @@ describe('a sandbox Refund after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination }),
+      approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination }),
     ).rejects.toThrow(SandboxRowInLiveModeError);
 
     expect(rows).toHaveLength(0);
@@ -2374,7 +2375,7 @@ describe('a sandbox Refund after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, refundRow);
 
     await expect(
-      completeRefund(prisma as never, {
+      completeRefund(refundDb(prisma), {
         refundId: 'refund-1',
         completedById: 'completer-1',
         proofReference: 'TRX-refund-1',
@@ -2399,7 +2400,7 @@ describe('a sandbox Refund after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, { ...refundRow, status: 'APPROVED', approvedById: 'admin-1' });
 
     await expect(
-      approveRefund(prisma as never, { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination }),
+      approveRefund(refundDb(prisma), { refundId: 'refund-1', approvedById: 'admin-1', ...validDestination }),
     ).resolves.toBeDefined();
   });
 });

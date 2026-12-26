@@ -9,7 +9,8 @@ import { loadRefundSubject, loadRefundSubjects, refundSubjectKey } from './refun
  * detail page both need the same title+slug lookup; this is the one place
  * it is written, mirroring payout-subject-lookup.ts's shape for the
  * Payout sibling.
- */
+ */import { refundPageDb } from '../../tests/support/refund-page-db-mock';
+
 function fakePrisma() {
   return {
     campaign: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -44,7 +45,7 @@ describe('loadRefundSubject', () => {
       creatorId: 'user-pemilik-campaign',
     });
 
-    const subject = await loadRefundSubject(prisma as never, campaignRow);
+    const subject = await loadRefundSubject(refundPageDb(prisma) as never, campaignRow);
 
     expect(subject).toEqual({
       type: 'campaign',
@@ -63,7 +64,7 @@ describe('loadRefundSubject', () => {
       fundraiserId: 'user-pemilik-trip',
     });
 
-    const subject = await loadRefundSubject(prisma as never, tripRow);
+    const subject = await loadRefundSubject(refundPageDb(prisma) as never, tripRow);
 
     expect(subject).toEqual({
       type: 'trip',
@@ -78,7 +79,7 @@ describe('loadRefundSubject', () => {
     const prisma = fakePrisma();
     prisma.campaign.findUnique.mockResolvedValue(null);
 
-    expect(await loadRefundSubject(prisma as never, campaignRow)).toBeNull();
+    expect(await loadRefundSubject(refundPageDb(prisma) as never, campaignRow)).toBeNull();
   });
 });
 
@@ -92,7 +93,7 @@ describe('loadRefundSubjects', () => {
       { id: 'trip-1', slug: 'trip-lombok', title: 'Trip ke Lombok', fundraiserId: 'user-pemilik-trip' },
     ]);
 
-    const subjects = await loadRefundSubjects(prisma as never, [campaignRow, tripRow]);
+    const subjects = await loadRefundSubjects(refundPageDb(prisma) as never, [campaignRow, tripRow]);
 
     expect(subjects.get('campaign:campaign-1')).toEqual({
       type: 'campaign',
@@ -111,7 +112,7 @@ describe('loadRefundSubjects', () => {
   it('skips both lookups for an empty list', async () => {
     const prisma = fakePrisma();
 
-    const subjects = await loadRefundSubjects(prisma as never, []);
+    const subjects = await loadRefundSubjects(refundPageDb(prisma) as never, []);
 
     expect(subjects.size).toBe(0);
     expect(prisma.campaign.findMany).not.toHaveBeenCalled();

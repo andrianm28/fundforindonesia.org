@@ -1,8 +1,6 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { asc } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   campaign,
   category,
@@ -30,7 +28,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
   let refunds: typeof import('./refunds');
   let trips: typeof import('@/lib/volunteer/trip');
   let proposals: typeof import('./campaign-refund-proposals');
@@ -43,9 +40,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
     useFieldKeys();
     vi.stubEnv('BETA_SANDBOX', '');
     world = await createRealDrizzleDb('refund_rows');
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/db', () => ({ db: world.db }));
     refunds = await import('./refunds');
     trips = await import('@/lib/volunteer/trip');
@@ -56,7 +50,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
 
   afterAll(async () => {
     vi.unstubAllEnvs();
-    await prisma?.$disconnect();
     await world?.drop();
   });
 
@@ -143,26 +136,26 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
   // The calls, in the client the functions take.
   const run = {
     create: (params: Parameters<typeof import('./refunds').createRefund>[1]) =>
-      prisma.$transaction((tx) => refunds.createRefund(tx, params)),
+      refunds.refundTransaction(world.db, (tx) => refunds.createRefund(tx, params)),
     approve: (refundId: string, approvedById = 'admin2') =>
-      refunds.approveRefund(prisma, {
+      refunds.approveRefund(world.db, {
         refundId, approvedById, donorBankCode: ' BCA ', donorAccountName: ' Budi ', donorAccountNumber: '123-456 7890', mailer,
       }),
     complete: (refundId: string, completedById = 'admin3') =>
-      refunds.completeRefund(prisma, {
+      refunds.completeRefund(world.db, {
         refundId, completedById, proofReference: ' TRX-9 ', proofNote: 'Lewat BCA', donorAccountNumber: '1234567890', mailer,
       }),
-    reject: (refundId: string) => refunds.rejectRefund(prisma, { refundId, rejectedById: 'admin2', reason: ' Ganda ' }),
-    fail: (refundId: string) => refunds.failRefund(prisma, { refundId, failedById: 'admin3', reason: 'Ditolak bank', mailer }),
+    reject: (refundId: string) => refunds.rejectRefund(world.db, { refundId, rejectedById: 'admin2', reason: ' Ganda ' }),
+    fail: (refundId: string) => refunds.failRefund(world.db, { refundId, failedById: 'admin3', reason: 'Ditolak bank', mailer }),
     cancelBatch: () =>
-      trips.cancelBatch(prisma, { tripId: 'trip', batchId: 'batch', actor: { userId: 'fundraiser', assignments: [] }, now: NOW }),
+      trips.cancelBatch(world.db, { tripId: 'trip', batchId: 'batch', actor: { userId: 'fundraiser', assignments: [] }, now: NOW }),
     cancelRegistration: (registrationId: string, userId: string) =>
-      trips.cancelRegistration(prisma, { registrationId, actor: { userId }, now: NOW }),
-    late: (registrationId: string) => trips.refundLateSettlement(prisma, { registrationId, now: NOW }),
-    proposeAll: () => proposals.proposeCampaignRefunds(prisma, { campaignId: 'camp', actorAdminId: 'admin1', now: NOW }),
-    proposeLate: (paymentId: string) => proposals.proposeLateSettlementRefund(prisma, { paymentId, actorAdminId: 'admin1', now: NOW }),
+      trips.cancelRegistration(world.db, { registrationId, actor: { userId }, now: NOW }),
+    late: (registrationId: string) => trips.refundLateSettlement(world.db, { registrationId, now: NOW }),
+    proposeAll: () => proposals.proposeCampaignRefunds(world.db, { campaignId: 'camp', actorAdminId: 'admin1', now: NOW }),
+    proposeLate: (paymentId: string) => proposals.proposeLateSettlementRefund(world.db, { paymentId, actorAdminId: 'admin1', now: NOW }),
     donorRequest: (donationId: string, env: Record<string, string>) =>
-      donors.requestDonorRefund(prisma, { donorId: 'donor', donationId, amount: 40_000, reason: ' Salah ketik ', now: NOW, env }),
+      donors.requestDonorRefund(world.db, { donorId: 'donor', donationId, amount: 40_000, reason: ' Salah ketik ', now: NOW, env }),
   };
 
   const request = (paymentId: string, amount: number, by = 'admin1') =>
@@ -206,7 +199,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
       // Column by column, id left out, the columns that are null left out.
       ledger: normal(
         posted
-          .map(({ id: _id, ...row }) => Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null)))
+          .map((row) => Object.fromEntries(Object.entries(row).filter(([key, v]) => key !== 'id' && v !== null)))
           .sort((a, b) =>
             normal(a.transactionId, map) === normal(b.transactionId, map)
               ? (a.legIndex as number) - (b.legIndex as number)
@@ -215,7 +208,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
         map,
       ),
       notifications: normal(
-        (await db.select().from(notification)).map(({ id: _id, ...row }) => row),
+        (await db.select().from(notification)).map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'id'))),
         map,
       ),
       mails: mailer.sent.map((mail) => [mail.to, mail.subject]),
@@ -2468,9 +2461,128 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rows -- against real Postgres', () =
     DONOR_REFUND_MAX_AMOUNT_DONATION: '50000',
   };
 
-  it('a Donor asks for a Refund of their own Donation: the Prisma version fails on the advisory lock', async () => {
+  // The one change of behaviour: under Prisma 7.10.1 the advisory lock of
+  // requestDonorRefund returned a void column and every request failed.
+  it('a Donor asks for a Refund of their own Donation', async () => {
     await donationPayment('p1', { donorId: 'donor' });
-    await expect(run.donorRequest('don-p1', limits)).rejects.toThrow(/void/);
-    expect((await rows()).refunds).toEqual([]);
+    const asked = await run.donorRequest('don-p1', limits);
+    expect(normal(asked, await names())).toMatchInlineSnapshot(`
+      {
+        "amount": 40000,
+        "approvedById": null,
+        "completedAt": null,
+        "completedById": null,
+        "createdAt": "set",
+        "donorAccountName": null,
+        "donorAccountNumberCiphertext": null,
+        "donorAccountNumberKeyId": null,
+        "donorBankCode": null,
+        "failedAt": null,
+        "failedById": null,
+        "failureReason": null,
+        "id": "refund1",
+        "paymentId": "p1",
+        "proofImage": null,
+        "providerRef": null,
+        "reason": "Salah ketik",
+        "rejectedAt": null,
+        "rejectedById": null,
+        "rejectionReason": null,
+        "requestedById": "donor",
+        "sandbox": false,
+        "status": "REQUESTED",
+        "updatedAt": "set",
+      }
+    `);
+    expect(await rows()).toMatchInlineSnapshot(`
+      {
+        "ledger": [
+          {
+            "account": "FROZEN_BALANCE",
+            "actorId": "donor",
+            "amount": 40000,
+            "campaignId": "camp",
+            "createdAt": "set",
+            "direction": "CREDIT",
+            "legIndex": 0,
+            "merchantEntity": "YAYASAN",
+            "provider": "mock",
+            "refundId": "refund1",
+            "sandbox": false,
+            "transactionId": "refund-requested-refund1",
+          },
+          {
+            "account": "ESCROW_HOLD",
+            "actorId": "donor",
+            "amount": 37000,
+            "campaignId": "camp",
+            "createdAt": "set",
+            "direction": "DEBIT",
+            "legIndex": 1,
+            "merchantEntity": "YAYASAN",
+            "provider": "mock",
+            "refundId": "refund1",
+            "sandbox": false,
+            "transactionId": "refund-requested-refund1",
+          },
+          {
+            "account": "PLATFORM_FEE",
+            "actorId": "donor",
+            "amount": 1000,
+            "createdAt": "set",
+            "direction": "DEBIT",
+            "legIndex": 2,
+            "merchantEntity": "YAYASAN",
+            "provider": "mock",
+            "refundId": "refund1",
+            "sandbox": false,
+            "transactionId": "refund-requested-refund1",
+          },
+          {
+            "account": "REFUND_COST",
+            "actorId": "donor",
+            "amount": 2000,
+            "createdAt": "set",
+            "direction": "DEBIT",
+            "legIndex": 3,
+            "merchantEntity": "YAYASAN",
+            "provider": "mock",
+            "refundId": "refund1",
+            "sandbox": false,
+            "transactionId": "refund-requested-refund1",
+          },
+        ],
+        "mails": [],
+        "notifications": [],
+        "refunds": [
+          {
+            "amount": 40000,
+            "approvedById": null,
+            "completedAt": null,
+            "completedById": null,
+            "createdAt": "set",
+            "donorAccountName": null,
+            "donorAccountNumberCiphertext": null,
+            "donorAccountNumberKeyId": null,
+            "donorBankCode": null,
+            "failedAt": null,
+            "failedById": null,
+            "failureReason": null,
+            "id": "refund1",
+            "paymentId": "p1",
+            "proofImage": null,
+            "providerRef": null,
+            "reason": "Salah ketik",
+            "rejectedAt": null,
+            "rejectedById": null,
+            "rejectionReason": null,
+            "requestedById": "donor",
+            "sandbox": false,
+            "status": "REQUESTED",
+            "updatedAt": "set",
+          },
+        ],
+      }
+    `);
   });
 });

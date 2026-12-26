@@ -349,7 +349,7 @@ describe('notifications', () => {
     it('tells a registered donor their refund has been transferred, using the client it is given', async () => {
       const create = vi.fn().mockResolvedValue({});
 
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: 'donor-1',
         campaignId: 'campaign-1',
         amount: 50_000,
@@ -364,7 +364,7 @@ describe('notifications', () => {
 
     it('creates nothing for a guest or anonymised donor', async () => {
       const create = vi.fn();
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: null,
         campaignId: 'campaign-1',
         amount: 50_000,

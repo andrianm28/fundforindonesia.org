@@ -1,5 +1,6 @@
 import { getTableName, type SQL, type Table } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { payoutDb, payoutTx } from './payout-db-mock';
 
 /**
  * `db` from @/db for the escrow sweep's unit tests: every statement the sweep
@@ -115,4 +116,32 @@ export function escrowDb(outer: unknown) {
   }
 
   return client(outer as Models);
+}
+
+type Client = {
+  select: (fields?: Args) => { from: (table: Table) => unknown };
+  update: (table: Table) => unknown;
+  transaction: (run: (tx: unknown) => unknown) => Promise<unknown>;
+};
+
+/**
+ * `db` for a Payout route test, which runs the sweep before the request: the
+ * Payment statements are the sweep's, everything else is the Payout's.
+ */
+export function payoutRouteDb(mocks: object) {
+  const models = mocks as Models;
+  const isSweeps = (table: Table) => ['Payment', 'Refund'].includes(getTableName(table));
+  const hybrid = (payouts: Client, sweep: Client): Client => ({
+    ...payouts,
+    select: (fields?: Args) => ({
+      from: (table: Table) => (isSweeps(table) ? sweep : payouts).select(fields).from(table),
+    }),
+    update: (table: Table) => (isSweeps(table) ? sweep : payouts).update(table),
+  });
+  const outer = hybrid(payoutDb(mocks) as Client, escrowDb(mocks) as Client);
+  return {
+    ...outer,
+    transaction: (run: (tx: unknown) => unknown) =>
+      models.$transaction!((tx) => run(hybrid(payoutTx(tx as object) as Client, escrowDb(tx) as Client))),
+  };
 }

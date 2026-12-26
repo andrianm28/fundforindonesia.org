@@ -2,7 +2,6 @@ import { and, eq, inArray, isNull, notExists, or, type SQL } from 'drizzle-orm';
 import { anyOf, noneOf } from '@/db/any-of';
 import type { DrizzleReader } from '@/db/reader';
 import { donation, ledgerEntry, payment, refund } from '@/db/schema';
-import type { Prisma } from '@/generated/prisma/client';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 
 /**
@@ -29,12 +28,7 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
  * those by mode.
  */
 
-/** A Prisma `where` fragment for Payment rows that count. */
-export function countedPaymentWhere(): Prisma.PaymentWhereInput {
-  return { sandbox: false };
-}
-
-/** The same rule as a Drizzle condition on `payment`. */
+/** A condition on `payment`: only the Payments that count. */
 export function countedPaymentCondition() {
   return eq(payment.sandbox, false);
 }

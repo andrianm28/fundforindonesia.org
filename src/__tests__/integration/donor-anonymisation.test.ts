@@ -178,7 +178,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
         settledAt: new Date(),
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       await postTransaction(
         tx,
         paymentSettledLegs({ subject: { type: 'campaign', campaignId }, grossAmount: amount, providerFee: 1_000 }),
@@ -404,7 +404,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const entriesBefore = await prisma.ledgerEntry.count();
 
     await expect(
-      prisma.$transaction((tx) =>
+      db.transaction((tx) =>
         createRefund(tx, {
           subject: { type: 'campaign', campaignId },
           paymentId: mine.paymentId,
@@ -426,7 +426,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
       const admin = await makeUser('Admin');
 
       const [refund, anonymise] = await Promise.allSettled([
-        prisma.$transaction((tx) =>
+        db.transaction((tx) =>
           createRefund(tx, {
             subject: { type: 'campaign', campaignId },
             paymentId: mine.paymentId,

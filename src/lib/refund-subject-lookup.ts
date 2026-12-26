@@ -1,4 +1,6 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { eq, inArray } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign as campaignTable, volunteerTrip as volunteerTripTable } from '@/db/schema';
 
 /**
  * A Refund's Payment names a Campaign (through its Donation) or a
@@ -47,21 +49,21 @@ export function refundSubjectKey(row: SubjectRow): string {
 }
 
 /** One Refund's subject, or null when the row it names no longer exists. */
-export async function loadRefundSubject(prisma: PrismaClient, row: SubjectRow): Promise<RefundSubjectInfo | null> {
+export async function loadRefundSubject(db: DrizzleReader, row: SubjectRow): Promise<RefundSubjectInfo | null> {
   const { type, id } = subjectIdOf(row);
   if (type === 'campaign') {
-    const campaign = await prisma.campaign.findUnique({
-      where: { id },
-      select: { slug: true, title: true, creatorId: true },
-    });
+    const [campaign] = await db
+      .select({ slug: campaignTable.slug, title: campaignTable.title, creatorId: campaignTable.creatorId })
+      .from(campaignTable)
+      .where(eq(campaignTable.id, id));
     return campaign
       ? { type: 'campaign', slug: campaign.slug, title: campaign.title, ownerId: campaign.creatorId }
       : null;
   }
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { id },
-    select: { slug: true, title: true, fundraiserId: true },
-  });
+  const [trip] = await db
+    .select({ slug: volunteerTripTable.slug, title: volunteerTripTable.title, fundraiserId: volunteerTripTable.fundraiserId })
+    .from(volunteerTripTable)
+    .where(eq(volunteerTripTable.id, id));
   return trip ? { type: 'trip', slug: trip.slug, title: trip.title, ownerId: trip.fundraiserId } : null;
 }
 
@@ -71,7 +73,7 @@ export async function loadRefundSubject(prisma: PrismaClient, row: SubjectRow): 
  * `refundSubjectKey` so a caller can look each Refund's own subject back up.
  */
 export async function loadRefundSubjects(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   rows: SubjectRow[],
 ): Promise<Map<string, RefundSubjectInfo>> {
   const ids = rows.map(subjectIdOf);
@@ -80,16 +82,26 @@ export async function loadRefundSubjects(
 
   const [campaigns, trips] = await Promise.all([
     campaignIds.length > 0
-      ? prisma.campaign.findMany({
-          where: { id: { in: campaignIds } },
-          select: { id: true, slug: true, title: true, creatorId: true },
-        })
+      ? db
+          .select({
+            id: campaignTable.id,
+            slug: campaignTable.slug,
+            title: campaignTable.title,
+            creatorId: campaignTable.creatorId,
+          })
+          .from(campaignTable)
+          .where(inArray(campaignTable.id, campaignIds))
       : Promise.resolve([]),
     tripIds.length > 0
-      ? prisma.volunteerTrip.findMany({
-          where: { id: { in: tripIds } },
-          select: { id: true, slug: true, title: true, fundraiserId: true },
-        })
+      ? db
+          .select({
+            id: volunteerTripTable.id,
+            slug: volunteerTripTable.slug,
+            title: volunteerTripTable.title,
+            fundraiserId: volunteerTripTable.fundraiserId,
+          })
+          .from(volunteerTripTable)
+          .where(inArray(volunteerTripTable.id, tripIds))
       : Promise.resolve([]),
   ]);
 

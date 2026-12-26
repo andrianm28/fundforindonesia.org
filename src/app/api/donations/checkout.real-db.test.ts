@@ -382,15 +382,12 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
     }
     expect(await holds.resolveEscrowHoldDays(db)).toBe(11);
     expect(await holds.resolveEscrowHoldDays(prisma)).toBe(11);
-    for (const client of [db, prisma]) {
-      expect((await providers.resolveActivePaymentProvider(client)).enabledMethods).toEqual(['qris_redirect']);
-    }
+    expect((await providers.resolveActivePaymentProvider(db)).enabledMethods).toEqual(['qris_redirect']);
   });
 
-  it('records the same charge-without-Payment row through Prisma and Drizzle', async () => {
+  it('records the charge-without-Payment row', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const params = { provider: 'mock', subjectType: 'registration' as const, subjectId: 's-1', amount: 75_000, error: new Error('boom') };
-    await reconciliation.recordChargeWriteFailure(prisma, { ...params, providerRef: 'pair-prisma' });
     await reconciliation.recordChargeWriteFailure(db, { ...params, providerRef: 'pair-drizzle' });
     vi.mocked(console.error).mockRestore();
     const rows = await db
@@ -398,12 +395,13 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
       .from(t.chargeWriteFailure)
       .where(eq(t.chargeWriteFailure.subjectId, 's-1'))
       .orderBy(desc(t.chargeWriteFailure.providerRef));
-    const [a, b] = rows.map(({ id, providerRef, createdAt, ...rest }) => {
-      expect(id && providerRef).toBeTruthy();
-      expect(Math.abs(createdAt.getTime() - Date.now())).toBeLessThan(60_000);
-      return rest;
-    });
-    expect(a).toEqual(b);
+    expect(rows.map(({ id, ...rest }) => (expect(id).toMatch(/^c\w{24}$/), rest))).toEqual([
+      expect.objectContaining({
+        provider: 'mock', providerRef: 'pair-drizzle', subjectType: 'registration', subjectId: 's-1', amount: 75_000,
+        errorMessage: expect.stringContaining('boom'), resolvedAt: null,
+      }),
+    ]);
+    expect(Math.abs(rows[0]!.createdAt.getTime() - Date.now())).toBeLessThan(60_000);
   });
 
   it('a transaction past its timeout gives up its advisory lock and answers an error', async () => {

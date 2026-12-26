@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation, payment as paymentTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
 import { refusalResponse } from '@/lib/refusal-response';
-import { createRefund } from '@/lib/money/refunds';
+import { createRefund, refundTransaction } from '@/lib/money/refunds';
 
 const createRefundSchema = z.object({
   paymentId: z.string().min(1, 'Payment harus dipilih'),
@@ -32,18 +34,22 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
   }
   const { paymentId, amount, reason } = parsed.data;
 
-  const campaign = await prisma.campaign.findUnique({ where: { slug }, select: { id: true } });
+  const [campaign] = await db.select({ id: campaignTable.id }).from(campaignTable).where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
 
-  const payment = await prisma.payment.findUnique({ where: { id: paymentId }, select: { id: true, donation: { select: { campaignId: true } } } });
-  if (!payment || payment.donation?.campaignId !== campaign.id) {
+  const [payment] = await db
+    .select({ id: paymentTable.id, campaignId: donation.campaignId })
+    .from(paymentTable)
+    .leftJoin(donation, eq(donation.id, paymentTable.donationId))
+    .where(eq(paymentTable.id, paymentId));
+  if (!payment || payment.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Payment tidak ditemukan untuk campaign ini' }, { status: 404 });
   }
 
   try {
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await refundTransaction(db, (tx) =>
       createRefund(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         paymentId,

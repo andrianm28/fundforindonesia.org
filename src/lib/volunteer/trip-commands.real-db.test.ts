@@ -313,14 +313,14 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     expect(won).toHaveLength(1);
   });
 
-  it('locks no Batch of another Trip, through either client', async () => {
+  it('locks no Batch of another Trip, through either command', async () => {
     await trip('t1');
     await trip('t2');
     await batch('b2', 't2');
     const params = { tripId: 't1', batchId: 'b2', actor: fundraiser, now: NOW };
 
     await expect(editBatch(world.db, { ...params, edits: { maxQuota: 9 } })).rejects.toThrow(BatchNotFoundError);
-    await expect(cancelBatch(prisma, params)).rejects.toThrow(BatchNotFoundError);
+    await expect(cancelBatch(world.db, params)).rejects.toThrow(BatchNotFoundError);
     expect((await batches())[0]).toMatchObject({ status: 'OPEN', maxQuota: 5, updatedAt: OLD });
   });
 
@@ -518,50 +518,32 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       const params = { tripId: `t${round}`, batchId: `b${round}`, actor: fundraiser, now: NOW };
       const { won, lost } = await settled<unknown>([
         completeBatch(world.db, { ...params, attendedRegistrationIds: [] }),
-        cancelBatch(prisma, params),
+        cancelBatch(world.db, params),
       ]);
       expect(won).toHaveLength(1);
       expect(lost).toEqual([expect.any(BatchNotOpenError)]);
     }
   });
 
-  it('locks and reads a Trip the same through either client', async () => {
+  it('locks and reads a Trip', async () => {
     await trip('t1', { status: 'SUSPENDED' });
     await trip('t2');
-    const viaPrisma = await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 't1' }, NOW));
-    const viaDrizzle = await world.db.transaction((tx) => lockAndLoadTripDrizzle(tx, 't1'));
-    expect(viaDrizzle).toEqual(viaPrisma);
-    expect(viaDrizzle).toEqual({
-      kind: 'trip',
-      id: 't1',
-      ownerId: 'fundraiser',
-      isDemo: false,
-      effectiveStatus: 'SUSPENDED',
-    });
-    expect(await world.db.transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 't1' }, NOW))).toEqual(viaPrisma);
+    const state = { kind: 'trip', id: 't1', ownerId: 'fundraiser', isDemo: false, effectiveStatus: 'SUSPENDED' };
+    expect(await world.db.transaction((tx) => lockAndLoadTripDrizzle(tx, 't1'))).toEqual(state);
+    expect(await world.db.transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 't1' }, NOW))).toEqual(state);
     expect(await world.db.transaction((tx) => lockAndLoadTripDrizzle(tx, 'none'))).toBeNull();
-    expect(await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 'none' }, NOW))).toBeNull();
   });
 
-  describe('the pairs that branch on the client', () => {
+  describe('the Batch and Registration locks', () => {
     const lockedT1 = { id: 't1' } as Parameters<typeof lockBatch>[1];
-    /** The same work on each client over the same rows: what it returns and the rows it leaves. */
-    async function bothClients(work: (tx: Parameters<typeof lockBatch>[0]) => Promise<unknown>) {
-      const seeded = await batches();
-      const run = async (transaction: () => Promise<unknown>) => {
-        const returned = await transaction().catch((error: unknown) => error);
-        const rows = await batches();
-        for (const row of seeded) await world.db.update(volunteerBatch).set(row).where(eq(volunteerBatch.id, row.id));
-        return { returned, rows };
-      };
-      const viaPrisma = await run(() => prisma.$transaction((tx) => work(tx)));
-      const viaDrizzle = await run(() => world.db.transaction((tx) => work(tx)));
-      expect(viaDrizzle).toStrictEqual(viaPrisma);
-      return viaDrizzle;
+    /** What the work returns (or throws) and the rows it leaves. */
+    async function outcome(work: (tx: Parameters<typeof lockBatch>[0]) => Promise<unknown>) {
+      const returned = await world.db.transaction((tx) => work(tx)).catch((error: unknown) => error);
+      return { returned, rows: await batches() };
     }
 
     beforeEach(async () => {
-      // One clock for both clients, so updatedAt compares exactly.
+      // A fixed clock, so updatedAt compares exactly.
       vi.useFakeTimers({ toFake: ['Date'], now: NOW });
       await trip('t1');
       await trip('t2');
@@ -573,9 +555,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     });
 
     it('locks and reads the same Batch, and none of another Trip', async () => {
-      const own = await bothClients((tx) => lockBatch(tx, lockedT1, 'b1'));
+      const own = await outcome((tx) => lockBatch(tx, lockedT1, 'b1'));
       expect(own.returned).toEqual(own.rows[0]);
-      const other = await bothClients((tx) => lockBatch(tx, lockedT1, 'b2'));
+      const other = await outcome((tx) => lockBatch(tx, lockedT1, 'b2'));
       expect(other.returned).toBeInstanceOf(BatchNotFoundError);
     });
 
@@ -585,7 +567,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       ['nothing', {}],
     ])('writes %s the same to an OPEN Batch', async (_, data) => {
       const [open, decoy] = await batches();
-      const { returned, rows } = await bothClients((tx) => writeOpenBatch(tx, open!, data));
+      const { returned, rows } = await outcome((tx) => writeOpenBatch(tx, open!, data));
 
       const updatedAt = Object.keys(data).length === 0 ? OLD : NOW;
       expect(rows).toEqual([{ ...open, ...data, updatedAt }, decoy]);
@@ -597,7 +579,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       await world.db.update(volunteerBatch).set({ status: 'COMPLETED' }).where(eq(volunteerBatch.id, 'b1'));
       const before = await batches();
 
-      const { returned, rows } = await bothClients((tx) => writeOpenBatch(tx, open!, { maxQuota: 9 }));
+      const { returned, rows } = await outcome((tx) => writeOpenBatch(tx, open!, { maxQuota: 9 }));
 
       expect(returned).toBeInstanceOf(BatchNotOpenError);
       expect(rows).toEqual(before);
@@ -610,7 +592,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       await seat('expired', 'b1', 'v4', 'EXPIRED');
       await seat('elsewhere', 'b2', 'v5', 'CONFIRMED');
 
-      const { returned } = await bothClients((tx) => lockLiveRegistrations(tx, 'b1'));
+      const { returned } = await outcome((tx) => lockLiveRegistrations(tx, 'b1'));
 
       expect(returned).toEqual([
         { id: 'a-paid', status: 'CONFIRMED' },

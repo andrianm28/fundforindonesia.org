@@ -1,18 +1,6 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-// Prisma is left for the notification generators (src/lib/notifications.ts).
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    notification: {
-      createMany: vi.fn(),
-    },
-    donation: {
-      findMany: vi.fn(),
-    },
-  },
-}));
-
 // Mock the hashing wrapper (real cost/compat is covered in password-hash.test.ts)
 vi.mock('@/lib/password-hash', () => ({
   hashPassword: vi.fn().mockResolvedValue('$2a$12$hashed_password_value'),
@@ -25,7 +13,6 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { hashPassword } from '@/lib/password-hash';
 import { notification } from '@/db/schema';
 import { rendered, statements } from '../../../tests/support/db-double';
@@ -43,8 +30,6 @@ import {
 const mockGetServerSession = getServerSession as unknown as Mock;
 /** The inserts into one table, in order. */
 const inserted = (table: string) => statements.insert.mock.calls.map(([s]) => s).filter((s) => s.table === table);
-const mockNotificationCreateMany = prisma.notification.createMany as unknown as Mock;
-const mockDonationFindMany = prisma.donation.findMany as unknown as Mock;
 const mockBcryptHash = hashPassword as unknown as Mock;
 
 function createRequest(url: string, options?: ConstructorParameters<typeof NextRequest>[1]): NextRequest {
@@ -57,7 +42,6 @@ describe('Auth & Notifications Integration Tests', () => {
     statements.select.mockResolvedValue([]);
     statements.insert.mockResolvedValue([]);
     statements.update.mockResolvedValue([]);
-    mockNotificationCreateMany.mockResolvedValue({ count: 0 });
   });
 
   // ─── Registration Tests ───────────────────────────────────────────────
@@ -387,10 +371,7 @@ describe('Auth & Notifications Integration Tests', () => {
     });
 
     it('should create notifications for campaign updates to all donors', async () => {
-      mockDonationFindMany.mockResolvedValue([
-        { donorId: 'donor-1' },
-        { donorId: 'donor-2' },
-      ]);
+      statements.select.mockResolvedValue([{ donorId: 'donor-1' }, { donorId: 'donor-2' }]);
 
       await notifyCampaignUpdate({
         campaignId: 'campaign-1',
@@ -398,24 +379,16 @@ describe('Auth & Notifications Integration Tests', () => {
         updateTitle: 'Dana telah disalurkan',
       });
 
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
-          {
-            type: 'campaign_update',
-            title: 'Kabar Terbaru',
-            message: 'Bantu Anak Yatim: Dana telah disalurkan',
-            userId: 'donor-1',
-            link: '/campaign/campaign-1',
-          },
-          {
-            type: 'campaign_update',
-            title: 'Kabar Terbaru',
-            message: 'Bantu Anak Yatim: Dana telah disalurkan',
-            userId: 'donor-2',
-            link: '/campaign/campaign-1',
-          },
-        ],
-      });
+      expect(inserted('Notification').map((statement) => statement.values)).toEqual([
+        ['donor-1', 'donor-2'].map((userId) => ({
+          type: 'campaign_update',
+          title: 'Kabar Terbaru',
+          message: 'Bantu Anak Yatim: Dana telah disalurkan',
+          userId,
+          link: '/campaign/campaign-1',
+          createdAt: expect.any(Date),
+        })),
+      ]);
     });
 
     it('should create notifications for disbursements to all donors', async () => {

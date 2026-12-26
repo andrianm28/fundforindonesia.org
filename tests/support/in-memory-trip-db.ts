@@ -7,6 +7,8 @@ import type {
   VolunteerTripStatus,
   VolunteerTripStatusChangeAction,
 } from '@/generated/prisma/client';
+import type { SQL } from 'drizzle-orm';
+import { registration } from '@/db/schema';
 import { drizzleOver, type DrizzleBackend } from './in-memory-campaign-drizzle';
 
 /**
@@ -155,6 +157,8 @@ type Data = {
   payments: PaymentRow[];
   refunds: RefundRow[];
   ledgerEntries: LedgerEntryRow[];
+  /** Empty: a Trip Fee Payment has no Donation, and the join finds none. */
+  donations: Array<{ id: string }>;
   identityVerifications: IdentityVerificationRow[];
 };
 
@@ -170,26 +174,6 @@ const LOCKABLE: Record<string, 'trips' | 'batches' | 'registrations' | 'payments
 const LIVE_REGISTRATIONS_LOCK =
   /^SELECT id, status FROM "Registration" WHERE "batchId" = \? AND status IN \('HOLD', 'CONFIRMED'\) ORDER BY id FOR UPDATE$/;
 
-type Where = Record<string, unknown>;
-
-/** Plain equality, `in` and `notIn`; anything else throws rather than over-match. */
-function matches(row: object, where: Where): boolean {
-  const fields = row as Record<string, unknown>;
-  return Object.entries(where).every(([key, filter]) => {
-    if (filter === undefined) return true;
-    if (filter !== null && typeof filter === 'object' && !(filter instanceof Date)) {
-      const { in: list, notIn, ...rest } = filter as { in?: unknown[]; notIn?: unknown[] };
-      if (Object.keys(rest).length > 0 || (!list && !notIn)) {
-        throw new Error(`in-memory trip db does not understand the filter on ${key}`);
-      }
-      if (list && !list.includes(fields[key])) return false;
-      if (notIn && notIn.includes(fields[key])) return false;
-      return true;
-    }
-    return fields[key] === filter;
-  });
-}
-
 function clone(data: Data): Data {
   return {
     users: data.users.map((u) => ({ ...u })),
@@ -201,6 +185,7 @@ function clone(data: Data): Data {
     registrations: data.registrations.map((r) => ({ ...r })),
     payments: data.payments.map((p) => ({ ...p })),
     refunds: data.refunds.map((r) => ({ ...r })),
+    donations: [],
     ledgerEntries: data.ledgerEntries.map((e) => ({ ...e })),
     identityVerifications: data.identityVerifications.map((v) => ({ ...v })),
   };
@@ -283,94 +268,14 @@ export function makeTripDb(seed: Seed = {}) {
     payments: (seed.payments ?? []).map((p) => ({ ...p })),
     refunds: [],
     ledgerEntries: [],
+    donations: [],
     identityVerifications: (seed.identityVerifications ?? []).map((v) => ({ ...v })),
   };
   const rowLocks: string[] = [];
   let pendingLockInterleave: ((data: Data) => void) | null = null;
   let nextId = 1;
 
-  function paymentOf(data: Data, registrationId: string) {
-    const payment = data.payments.find((p) => p.registrationId === registrationId);
-    return payment ? { ...payment } : null;
-  }
-
-  function client(getData: () => Data) {
-    return {
-      volunteerTrip: {
-        findUnique: async ({ where }: { where: Where }) => {
-          const row = getData().trips.find((t) => matches(t, where));
-          return row ? { ...row } : null;
-        },
-      },
-      volunteerBatch: {
-        findUniqueOrThrow: async ({ where }: { where: Where }) => {
-          const row = getData().batches.find((b) => matches(b, where));
-          if (!row) throw new Error('No VolunteerBatch found');
-          return { ...row };
-        },
-        updateMany: async ({ where, data }: { where: Where; data: Partial<BatchRow> }) => {
-          const rows = getData().batches.filter((b) => matches(b, where));
-          for (const row of rows) Object.assign(row, data);
-          return { count: rows.length };
-        },
-      },
-      registration: {
-        // With the batch and payment includes Registration cancel asks for.
-        findUnique: async ({ where, include }: { where: Where; include?: { batch?: boolean; payment?: boolean } }) => {
-          const data = getData();
-          const row = data.registrations.find((r) => matches(r, where));
-          if (!row) return null;
-          const batch = data.batches.find((b) => b.id === row.batchId)!;
-          return {
-            ...row,
-            ...(include?.batch ? { batch: { ...batch } } : {}),
-            ...(include?.payment ? { payment: paymentOf(data, row.id) } : {}),
-          };
-        },
-        findMany: async ({ where, include }: { where: Where; include?: { payment?: boolean } }) =>
-          getData()
-            .registrations.filter((r) => matches(r, where))
-            .map((r) => ({ ...r, ...(include?.payment ? { payment: paymentOf(getData(), r.id) } : {}) })),
-        updateMany: async ({ where, data }: { where: Where; data: Partial<RegistrationRow> }) => {
-          const rows = getData().registrations.filter((r) => matches(r, where));
-          for (const row of rows) Object.assign(row, data);
-          return { count: rows.length };
-        },
-      },
-      payment: {
-        // The one include createRefund asks for: whose the Payment is.
-        findUniqueOrThrow: async ({ where }: { where: Where }) => {
-          const data = getData();
-          const payment = data.payments.find((p) => matches(p, where));
-          if (!payment) throw new Error('No Payment found');
-          const registration = data.registrations.find((r) => r.id === payment.registrationId)!;
-          const batch = data.batches.find((b) => b.id === registration.batchId)!;
-          return { ...payment, donation: null, registration: { ...registration, batch: { ...batch } } };
-        },
-      },
-      refund: {
-        findMany: async ({ where }: { where: Where }) =>
-          getData()
-            .refunds.filter((r) => matches(r, where))
-            .map((r) => ({ ...r })),
-        create: async ({ data }: { data: Omit<RefundRow, 'id' | 'createdAt'> }) => {
-          const row: RefundRow = { id: `refund-${nextId++}`, createdAt: new Date(), ...data };
-          getData().refunds.push(row);
-          return { ...row };
-        },
-      },
-      ledgerEntry: {
-        createMany: async ({ data }: { data: LedgerEntryRow[] }) => {
-          getData().ledgerEntries.push(...data.map((e) => ({ ...e })));
-          return { count: data.length };
-        },
-      },
-      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) =>
-        rawQuery(getData, strings.join('?'), values),
-    };
-  }
-
-  /** The raw statements the module sends, through either client, with `?` where a value goes. */
+  /** The raw statements the module sends, with `?` where a value goes. */
   function rawQuery(getData: () => Data, statement: string, values: unknown[]): unknown[] {
         const sql = statement.replace(/\s+/g, ' ').trim();
         const scopedBatch = /^SELECT id FROM "VolunteerBatch" WHERE id = \? AND "tripId" = \? FOR UPDATE$/.test(sql);
@@ -419,6 +324,9 @@ export function makeTripDb(seed: Seed = {}) {
     Payment: 'payments',
     IdentityVerification: 'identityVerifications',
     VolunteerCertificate: 'certificates',
+    Donation: 'donations',
+    Refund: 'refunds',
+    LedgerEntry: 'ledgerEntries',
   };
 
   /** The columns a unique key covers, for `onConflictDoNothing`. */
@@ -456,29 +364,47 @@ export function makeTripDb(seed: Seed = {}) {
     };
   }
 
+  /** The relational reads of a Registration, with its Batch and its Payment. */
+  function relational(getData: () => Data) {
+    type Query = { where: SQL; with: { volunteerBatch?: true | { columns: Record<string, true> }; payments?: true } };
+    const findMany = async ({ where, with: relations }: Query) => {
+      const found = await drizzleOver(() => backend(getData)).select().from(registration).where(where);
+      return found.map((row) => {
+        const batch = getData().batches.find((b) => b.id === row.batchId)!;
+        const wanted = relations.volunteerBatch;
+        return {
+          ...row,
+          ...(wanted
+            ? {
+                volunteerBatch:
+                  wanted === true
+                    ? { ...batch }
+                    : Object.fromEntries(Object.keys(wanted.columns).map((key) => [key, batch[key as keyof BatchRow]])),
+              }
+            : {}),
+          ...(relations.payments
+            ? { payments: getData().payments.filter((p) => p.registrationId === row.id).map((p) => ({ ...p })) }
+            : {}),
+        };
+      });
+    };
+    return { registration: { findMany, findFirst: async (query: Query) => (await findMany(query))[0] } };
+  }
+
+  const face = (getData: () => Data) => ({ ...drizzleOver(() => backend(getData)), query: relational(getData) });
+
   const drizzle = {
-    ...drizzleOver(() => backend(() => committed)),
+    ...face(() => committed),
     transaction: async <T>(callback: (tx: never) => Promise<T>): Promise<T> => {
       const working = clone(committed);
-      const result = await callback(drizzleOver(() => backend(() => working)) as never);
-      committed = working;
-      return result;
-    },
-  };
-
-  const prisma = {
-    ...client(() => committed),
-    $transaction: async <T>(callback: (tx: unknown) => Promise<T>): Promise<T> => {
-      const working = clone(committed);
-      const result = await callback(client(() => working));
+      const result = await callback(face(() => working) as never);
       committed = working;
       return result;
     },
   };
 
   return {
-    prisma,
-    /** The same rows, locks and transaction copy, for the commands that run on Drizzle. */
+    /** The rows, locks and transaction copy, as the Drizzle client the commands run on. */
     drizzle: drizzle as never,
     /** Committed rows only: what a later request would see. */
     trip(id = 'trip-1') {
