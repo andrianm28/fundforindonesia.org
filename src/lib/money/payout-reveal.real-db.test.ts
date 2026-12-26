@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { asc, eq } from 'drizzle-orm';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { bankAccount, campaign, category, payout, payoutAccountReveal, user, volunteerTrip } from '@/db/schema';
-import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
+import { readBankAccountNumber, sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { lockAndLoad } from '@/lib/subject-guard';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 import { revealPayoutAccountNumber } from './payout-reveal';
@@ -12,6 +12,11 @@ import { revealPayoutAccountNumber } from './payout-reveal';
  * The reveal on a real Postgres: the rules, the audit row in the same
  * transaction, and the subject lock shared with the Prisma Payout commands.
  */
+vi.mock('@/lib/contact-fields', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/contact-fields')>();
+  return { ...actual, readBankAccountNumber: vi.fn(actual.readBankAccountNumber) };
+});
+
 const NUMBER = '1234567890';
 const OTHER_NUMBER = '9998887770';
 
@@ -69,6 +74,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
       })),
     );
     await addPayout('aaaa', { bankAccountId: ids.otherAccount });
+    vi.mocked(readBankAccountNumber).mockClear();
   });
 
   afterEach(() => vi.unstubAllEnvs());
@@ -94,6 +100,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
 
   async function expectRefused(payoutId: string, name: string, revealedById = 'admin') {
     await expect(reveal(payoutId, revealedById)).rejects.toMatchObject({ name });
+    expect(readBankAccountNumber).not.toHaveBeenCalled();
     expect(await reveals(payoutId)).toEqual([]);
   }
 
@@ -131,6 +138,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
 
   it('refuses an unknown Payout', async () => {
     await expect(reveal('nope')).rejects.toMatchObject({ name: 'PayoutNotFoundError' });
+    expect(readBankAccountNumber).not.toHaveBeenCalled();
   });
 
   it('refuses a destination that lost its verification or changed owner', async () => {
@@ -197,6 +205,7 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
       });
 
       expect(await pending).toMatchObject({ name: 'InvalidPayoutStatusError' });
+      expect(readBankAccountNumber).not.toHaveBeenCalled();
       expect(await reveals(id)).toEqual([]);
     },
   );

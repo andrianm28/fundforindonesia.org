@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { renderToStaticMarkup } from 'react-dom/server';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   bankAccount, campaign, category, document, payout, payoutAccountReveal, payoutBalanceCheck,
@@ -130,9 +131,26 @@ describe.skipIf(!TEST_DATABASE_URL)('Admin Payout screens -- against real Postgr
     expect(waiting).toContain('Sumur untuk Desa');
     expect(waiting).toContain('Budi');
     expect(waiting).toContain('BCA - Budi Santoso');
+    expect(waiting).toContain('>Rp5.000.000<');
+    const links = [...html.matchAll(/<a[^>]*href="([^"]*)"[^>]*>Tinjau<\/a>/g)].map((m) => m[1]);
+    expect(links).toEqual(['first', 'later', 'revise', 'trip'].map((id) => `/admin/payouts/${id}`));
+    expect(html).not.toContain('Tidak ada Payout di antrean ini.');
     // The APPROVED trip row has a check too, and carries no marker.
     expect(html.match(/Menunggu saldo penyedia/g)).toHaveLength(1);
     expect(html).not.toContain(NUMBER);
+  });
+
+  it('says so in a queue with no rows, and in that queue only', async () => {
+    const move = (status: 'REJECTED' | 'REVISION_REQUESTED') =>
+      world.db.update(payout).set({ status }).where(eq(payout.id, 'revise'));
+    await move('REJECTED');
+    try {
+      const [waiting, revision, completion] = renderToStaticMarkup(await QueuePage()).split(/<h2[^>]*>/).slice(1);
+      expect(revision).toContain('Tidak ada Payout di antrean ini.');
+      expect(waiting + completion!).not.toContain('Tidak ada Payout di antrean ini.');
+    } finally {
+      await move('REVISION_REQUESTED');
+    }
   });
 
   it("shows one Payout's own papers and checks, ordered, and never the number or a storage path", async () => {

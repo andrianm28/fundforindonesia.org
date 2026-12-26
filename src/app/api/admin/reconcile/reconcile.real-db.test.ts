@@ -455,6 +455,20 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
     `);
   });
 
+  it("a CREDIT on GATEWAY_CLEARING adds nothing to a Kind's settled gross", async () => {
+    await post([cr('GATEWAY_CLEARING', 900, { provider: 'sumopod', paymentId: 'p1' }), dr('REFUND_CLEARING', 900)]);
+    // The pots move; the gross collected under each Kind does not.
+    const moved = await changed();
+    expect(moved).toHaveProperty(['providers.pots']);
+    expect(healthy).toHaveProperty(['providers.collectedByKind']);
+    expect(moved).not.toHaveProperty(['providers.collectedByKind']);
+  });
+
+  it('an ESCROW_HOLD leg with no Campaign and no Trip is nobody\'s negative balance', async () => {
+    await post([dr('ESCROW_HOLD', 10_000_000), cr('REFUND_CLEARING', 10_000_000)]);
+    expect(await changed()).toEqual({});
+  });
+
   it('mismatches', async () => {
     await db.update(campaign).set({ collectedAmount: 162_001 }).where(eq(campaign.id, 'c'));
     expect(await changed()).toMatchInlineSnapshot(`
