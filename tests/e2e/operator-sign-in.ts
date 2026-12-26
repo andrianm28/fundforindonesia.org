@@ -1,7 +1,9 @@
 import { randomInt } from 'node:crypto';
 import { expect, type Page } from '@playwright/test';
-import { PrismaClient } from '../../src/generated/prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { and, eq, isNull } from 'drizzle-orm';
+import { db } from '../../src/db';
+import { updateWithContactReturning, whereLookup } from '../../src/db/contact-writes';
+import { loginCode, user as userTable } from '../../src/db/schema';
 import { lookupUserEmail } from '../../src/lib/contact-fields';
 import { hashLoginCode } from '../../src/lib/login-code-hash';
 
@@ -17,9 +19,7 @@ import { hashLoginCode } from '../../src/lib/login-code-hash';
  * Throwaway databases only, like the seed (tests/e2e/seed-e2e.ts).
  */
 
-let prisma: PrismaClient | undefined;
-
-function db(): PrismaClient {
+function throwawayDb(): typeof db {
   if (process.env.E2E_THROWAWAY_DATABASE !== '1') {
     throw new Error('operator-sign-in refuses to run without E2E_THROWAWAY_DATABASE=1 (throwaway databases only).');
   }
@@ -27,28 +27,30 @@ function db(): PrismaClient {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) {
     throw new Error(`operator-sign-in refuses DATABASE_URL host ${JSON.stringify(host)}: local databases only.`);
   }
-  prisma ??= new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL! }) });
-  return prisma;
+  return db;
 }
 
 export async function signInByCode(page: Page, email: string): Promise<void> {
-  const client = db();
-  const user = await client.user.findFirst({ where: lookupUserEmail(email), select: { id: true, emailHmac: true } });
+  const client = throwawayDb();
+  const [user] = await client
+    .select({ id: userTable.id, emailHmac: userTable.emailHmac })
+    .from(userTable)
+    .where(whereLookup('user', lookupUserEmail(email)))
+    .limit(1);
   if (!user) throw new Error(`no seeded account for ${email}`);
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const now = new Date();
-  await client.$transaction([
-    client.loginCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } }),
-    client.loginCode.create({
-      data: {
-        userId: user.id,
-        codeHash: hashLoginCode(user.id, code),
-        emailHmac: user.emailHmac,
-        expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
-      },
-    }),
-  ]);
+  await client.transaction(async (tx) => {
+    await tx.update(loginCode).set({ usedAt: now }).where(and(eq(loginCode.userId, user.id), isNull(loginCode.usedAt)));
+    await tx.insert(loginCode).values({
+      userId: user.id,
+      codeHash: hashLoginCode(user.id, code),
+      emailHmac: user.emailHmac,
+      expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+      createdAt: now,
+    });
+  });
 
   const { csrfToken } = await (await page.request.get('/api/auth/csrf')).json();
   const signedIn = await page.request.post('/api/auth/callback/email-otp', {
@@ -68,6 +70,12 @@ export async function signInByCode(page: Page, email: string): Promise<void> {
  * stand in for that session.
  */
 export async function markEmailUnverified(email: string): Promise<void> {
-  const { count } = await db().user.updateMany({ where: lookupUserEmail(email), data: { emailVerifiedAt: null } });
-  if (count !== 1) throw new Error(`no seeded account for ${email}`);
+  const updated = await updateWithContactReturning(
+    throwawayDb(),
+    'user',
+    whereLookup('user', lookupUserEmail(email)),
+    { emailVerifiedAt: null },
+    { id: userTable.id },
+  );
+  if (updated.length !== 1) throw new Error(`no seeded account for ${email}`);
 }

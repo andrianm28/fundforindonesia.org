@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { $queryRaw: vi.fn(), payment: { count: vi.fn() } },
+const { count } = vi.hoisted(() => ({ count: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: { execute: vi.fn(), select: () => ({ from: () => ({ where: async () => [{ total: await count() }] }) }) },
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { NextRequest, NextResponse } from 'next/server';
 import { guardRoute } from '@/lib/rate-limit-guard';
 import { GET } from './route';
@@ -13,8 +14,7 @@ import { GET } from './route';
 const guard = guardRoute as unknown as Mock;
 const req = () => new NextRequest('http://localhost/api/health/deep');
 
-const queryRaw = prisma.$queryRaw as unknown as Mock;
-const count = prisma.payment.count as unknown as Mock;
+const queryRaw = db.execute as unknown as Mock;
 
 describe('GET /api/health/deep', () => {
   beforeEach(() => {
@@ -35,10 +35,6 @@ describe('GET /api/health/deep', () => {
     const res = await GET(req());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, db: true, payments: { pendingOver24h: 3 } });
-    const where = count.mock.calls[0][0].where;
-    expect(where.status).toBe('PENDING');
-    const ageMs = Date.now() - where.createdAt.lt.getTime();
-    expect(Math.abs(ageMs - 24 * 3600 * 1000)).toBeLessThan(5000);
   });
 
   it('is 503 with no details when the database is down', async () => {

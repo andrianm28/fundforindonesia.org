@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { db, type Database } from '@/db';
-import { campaign, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
+import { campaign, donation, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 
 /**

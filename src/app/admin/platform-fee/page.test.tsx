@@ -3,10 +3,12 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    platformFeeRule: { findMany: vi.fn() },
-    platformFeeThreshold: { findMany: vi.fn() },
+vi.mock('@/db', () => ({
+  db: {
+    query: {
+      platformFeeRule: { findMany: vi.fn() },
+      platformFeeThreshold: { findMany: vi.fn() },
+    },
   },
 }));
 
@@ -14,7 +16,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import AdminPlatformFeePage from './page';
 
 afterEach(() => {
@@ -32,15 +34,15 @@ function rule(over: Record<string, unknown>) {
     campaign: null,
     percentBps: 0,
     setById: 'a1',
-    setBy: { name: 'Admin Satu' },
+    user: { name: 'Admin Satu' },
     setAt: new Date('2026-09-20T03:00:00.000Z'),
     ...over,
   };
 }
 
 function givenRows(rules: unknown[], thresholds: unknown[]) {
-  vi.mocked(prisma.platformFeeRule.findMany).mockResolvedValue(rules as never);
-  vi.mocked(prisma.platformFeeThreshold.findMany).mockResolvedValue(thresholds as never);
+  vi.mocked(db.query.platformFeeRule.findMany).mockResolvedValue(rules as never);
+  vi.mocked(db.query.platformFeeThreshold.findMany).mockResolvedValue(thresholds as never);
 }
 
 /**
@@ -94,8 +96,8 @@ describe('AdminPlatformFeePage', () => {
         }),
       ],
       [
-        { id: 't2', amount: 75_000, setById: 'a1', setBy: { name: 'Admin Satu' }, setAt: new Date('2026-09-20T03:00:00.000Z') },
-        { id: 't1', amount: 40_000, setById: 'a2', setBy: { name: 'Admin Dua' }, setAt: new Date('2026-09-10T03:00:00.000Z') },
+        { id: 't2', amount: 75_000, setById: 'a1', user: { name: 'Admin Satu' }, setAt: new Date('2026-09-20T03:00:00.000Z') },
+        { id: 't1', amount: 40_000, setById: 'a2', user: { name: 'Admin Dua' }, setAt: new Date('2026-09-10T03:00:00.000Z') },
       ],
     );
 
@@ -117,11 +119,11 @@ describe('AdminPlatformFeePage', () => {
           id: 'old',
           kind: 'DONATION',
           percentBps: 700,
-          setBy: { name: 'Admin Dua' },
+          user: { name: 'Admin Dua' },
           setAt: new Date('2026-09-10T03:00:00.000Z'),
         }),
       ],
-      [{ id: 't1', amount: 40_000, setById: 'a2', setBy: { name: 'Admin Tiga' }, setAt: new Date('2026-09-15T03:00:00.000Z') }],
+      [{ id: 't1', amount: 40_000, setById: 'a2', user: { name: 'Admin Tiga' }, setAt: new Date('2026-09-15T03:00:00.000Z') }],
     );
 
     render(await AdminPlatformFeePage());
