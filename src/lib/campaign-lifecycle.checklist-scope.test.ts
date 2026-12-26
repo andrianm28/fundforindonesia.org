@@ -120,8 +120,8 @@ describe('a live Campaign after the migration', () => {
     });
 
     const raised = await (
-      db.prisma as unknown as { $transaction: <T>(cb: (tx: unknown) => Promise<T>) => Promise<T> }
-    ).$transaction((tx) =>
+      db.db as unknown as { transaction: <T>(cb: (tx: unknown) => Promise<T>) => Promise<T> }
+    ).transaction((tx) =>
       raiseAmountReviewVerificationRequest(tx as never, {
         campaignId: 'campaign-1',
         cumulativeGross: 120_000_000,

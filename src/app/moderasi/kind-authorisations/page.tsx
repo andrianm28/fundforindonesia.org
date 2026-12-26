@@ -1,5 +1,5 @@
 import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { kindAuthorisationsNeedingRenewal } from "@/lib/kind-authorisation-renewal";
 import { KIND_LABEL } from "@/lib/campaign-kind";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
@@ -25,12 +25,9 @@ const formatDate = (date: Date) =>
 export default async function KindAuthorisationsPage() {
   await requireAssignmentPage(Assignment.VERIFIER);
 
-  const organisations = await prisma.partnerOrganisation.findMany({
-    select: {
-      id: true,
-      name: true,
-      kindAuthorisations: { select: { id: true, kind: true, validFrom: true, validTo: true } },
-    },
+  const organisations = await db.query.partnerOrganisation.findMany({
+    columns: { id: true, name: true },
+    with: { kindAuthorisations: { columns: { id: true, kind: true, validFrom: true, validTo: true } } },
   });
   const items = kindAuthorisationsNeedingRenewal(organisations, new Date());
 

@@ -1,4 +1,6 @@
-import { Prisma, type PrismaClient } from "@/generated/prisma/client";
+import { desc, eq, sql } from "drizzle-orm";
+import type { Database } from "@/db";
+import { campaign as campaignTable, duplicateSimilarityThreshold } from "@/db/schema";
 import type { CampaignLifecycleStatus } from "@/types/campaign";
 
 /**
@@ -62,9 +64,9 @@ type HintedCampaign = {
 };
 
 /** The slice of the client these reads need; a caller may pass the whole one. */
-export type DuplicateHintsDb = Pick<PrismaClient, "campaign" | "duplicateSimilarityThreshold" | "$queryRaw">;
+export type DuplicateHintsDb = Pick<Database, "select" | "execute">;
 
-type RawHintRow = {
+type RawHintRow = Record<string, unknown> & {
   id: string;
   slug: string;
   title: string;
@@ -85,7 +87,7 @@ type RawHintRow = {
  */
 function hintsQuery(campaign: HintedCampaign, threshold: number) {
   const beneficiary = campaign.beneficiaryName ?? "";
-  return Prisma.sql`
+  return sql`
     SELECT
       c."id",
       c."slug",
@@ -113,7 +115,7 @@ function hintsQuery(campaign: HintedCampaign, threshold: number) {
       similarity(c."title", ${campaign.title}) DESC NULLS LAST,
       c."createdAt" ASC,
       c."id" ASC
-    LIMIT ${Prisma.raw(String(MAX_DUPLICATE_HINTS))}
+    LIMIT ${sql.raw(String(MAX_DUPLICATE_HINTS))}
   `;
 }
 
@@ -130,14 +132,20 @@ export async function findDuplicateCampaignHints(
   db: DuplicateHintsDb,
   params: { campaignId: string; threshold?: number }
 ): Promise<DuplicateCampaignHint[]> {
-  const campaign = await db.campaign.findUnique({
-    where: { id: params.campaignId },
-    select: { id: true, title: true, creatorId: true, beneficiaryName: true },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      title: campaignTable.title,
+      creatorId: campaignTable.creatorId,
+      beneficiaryName: campaignTable.beneficiaryName,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.id, params.campaignId))
+    .limit(1);
   if (!campaign) throw new DuplicateCampaignNotFoundError(params.campaignId);
 
   const threshold = params.threshold ?? (await resolveDuplicateSimilarityThreshold(db));
-  const rows = await db.$queryRaw<RawHintRow[]>(hintsQuery(campaign, threshold));
+  const { rows } = await db.execute<RawHintRow>(hintsQuery(campaign, threshold));
 
   return rows
     .map((row) => toHint(row))
@@ -174,8 +182,12 @@ function toHint(row: RawHintRow): DuplicateCampaignHint | null {
  * falls back to 0 bps rather than invent a rate -- here the PRD states the
  * default, so there is a value to fall back to.
  */
-export async function resolveDuplicateSimilarityThreshold(db: Pick<PrismaClient, "duplicateSimilarityThreshold">) {
-  const latest = await db.duplicateSimilarityThreshold.findFirst({ orderBy: { setAt: "desc" } });
+export async function resolveDuplicateSimilarityThreshold(db: Pick<Database, "select">) {
+  const [latest] = await db
+    .select({ threshold: duplicateSimilarityThreshold.threshold })
+    .from(duplicateSimilarityThreshold)
+    .orderBy(desc(duplicateSimilarityThreshold.setAt))
+    .limit(1);
   return latest?.threshold ?? DEFAULT_DUPLICATE_SIMILARITY_THRESHOLD;
 }
 
@@ -199,7 +211,7 @@ export class InvalidDuplicateSimilarityThresholdError extends Error {
  * everyone, which is the opposite of what the Verifier is shown them for.
  */
 export async function setDuplicateSimilarityThreshold(
-  db: Pick<PrismaClient, "duplicateSimilarityThreshold">,
+  db: Pick<Database, "insert">,
   params: { threshold: number; actorId: string; now?: Date }
 ) {
   const { threshold } = params;
@@ -209,9 +221,11 @@ export async function setDuplicateSimilarityThreshold(
     );
   }
 
-  return db.duplicateSimilarityThreshold.create({
-    data: { threshold, setById: params.actorId, setAt: params.now ?? new Date() },
-  });
+  const [row] = await db
+    .insert(duplicateSimilarityThreshold)
+    .values({ threshold, setById: params.actorId, setAt: params.now ?? new Date() })
+    .returning();
+  return row!;
 }
 
 /** The HTTP answer for a refusal from this module, or null for anything else. */

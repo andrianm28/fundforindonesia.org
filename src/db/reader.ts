@@ -7,6 +7,9 @@ import type { Database } from "./index";
  */
 export type DrizzleReader = Pick<Database, "select" | "query">;
 
+/** What a write needs: an open Drizzle transaction, never the pool. */
+export type DrizzleWriter = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
 /**
  * Tells the two clients apart in the few helpers that public pages already
  * call with Drizzle while money code still calls them inside a Prisma

@@ -1,8 +1,14 @@
 import { NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
-import { activeCampaignCountsByFundraiser, fundraisersExemptFromActiveLimit, resolveAbuseThresholds } from '@/lib/abuse-thresholds';
+import { desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, campaignAuditMarker, donationReviewMarker } from '@/db/schema';
+import {
+  activeCampaignCountsByFundraiserDrizzle,
+  fundraisersExemptFromActiveLimitDrizzle,
+  resolveAbuseThresholdsDrizzle,
+} from '@/lib/abuse-thresholds';
 
 /**
  * How many rows each marker list carries. This is a screen an Admin opens, not
@@ -35,23 +41,42 @@ const LIST_LIMIT = 100;
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async () => {
   const now = new Date();
   const [thresholds, auditMarkers, donationReviewMarkers, activeCounts] = await Promise.all([
-    resolveAbuseThresholds(prisma),
-    prisma.campaignAuditMarker.findMany({
-      orderBy: { placedAt: "desc" },
-      take: LIST_LIMIT,
-      include: { campaign: { select: { id: true, title: true, slug: true } } },
-    }),
-    prisma.donationReviewMarker.findMany({
-      orderBy: { flaggedAt: "desc" },
-      take: LIST_LIMIT,
-      include: { campaign: { select: { id: true, title: true, slug: true } } },
-    }),
-    activeCampaignCountsByFundraiser(prisma, { now }),
+    resolveAbuseThresholdsDrizzle(db),
+    db
+      .select({
+        id: campaignAuditMarker.id,
+        campaignId: campaignAuditMarker.campaignId,
+        title: campaign.title,
+        slug: campaign.slug,
+        cumulativeGross: campaignAuditMarker.cumulativeGross,
+        threshold: campaignAuditMarker.threshold,
+        placedAt: campaignAuditMarker.placedAt,
+      })
+      .from(campaignAuditMarker)
+      .innerJoin(campaign, eq(campaign.id, campaignAuditMarker.campaignId))
+      .orderBy(desc(campaignAuditMarker.placedAt))
+      .limit(LIST_LIMIT),
+    db
+      .select({
+        id: donationReviewMarker.id,
+        donationId: donationReviewMarker.donationId,
+        campaignId: donationReviewMarker.campaignId,
+        title: campaign.title,
+        slug: campaign.slug,
+        amount: donationReviewMarker.amount,
+        threshold: donationReviewMarker.threshold,
+        flaggedAt: donationReviewMarker.flaggedAt,
+      })
+      .from(donationReviewMarker)
+      .innerJoin(campaign, eq(campaign.id, donationReviewMarker.campaignId))
+      .orderBy(desc(donationReviewMarker.flaggedAt))
+      .limit(LIST_LIMIT),
+    activeCampaignCountsByFundraiserDrizzle(db, { now }),
   ]);
 
   // A Fundraiser past their first Usage Report is no longer limited, so they are not "at" it.
-  const exempt = await fundraisersExemptFromActiveLimit(
-    prisma,
+  const exempt = await fundraisersExemptFromActiveLimitDrizzle(
+    db,
     [...activeCounts.entries()].filter(([, n]) => n >= thresholds.activeCampaignsPerFundraiser).map(([id]) => id)
   );
 
@@ -61,25 +86,8 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async () => {
     // recent LIST_LIMIT and nothing more. A marker older than that is still on
     // the record and still in the audit, it is just not on this screen.
     truncatedTo: LIST_LIMIT,
-    auditMarkers: auditMarkers.map((marker) => ({
-      id: marker.id,
-      campaignId: marker.campaignId,
-      title: marker.campaign.title,
-      slug: marker.campaign.slug,
-      cumulativeGross: marker.cumulativeGross,
-      threshold: marker.threshold,
-      placedAt: marker.placedAt,
-    })),
-    donationReviewMarkers: donationReviewMarkers.map((marker) => ({
-      id: marker.id,
-      donationId: marker.donationId,
-      campaignId: marker.campaignId,
-      title: marker.campaign.title,
-      slug: marker.campaign.slug,
-      amount: marker.amount,
-      threshold: marker.threshold,
-      flaggedAt: marker.flaggedAt,
-    })),
+    auditMarkers,
+    donationReviewMarkers,
     fundraisersAtActiveLimit: [...activeCounts.entries()]
       .filter(([id, activeCampaigns]) => !exempt.has(id) && activeCampaigns >= thresholds.activeCampaignsPerFundraiser)
       .map(([fundraiserId, activeCampaigns]) => ({ fundraiserId, activeCampaigns }))

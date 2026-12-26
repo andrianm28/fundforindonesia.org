@@ -1,5 +1,6 @@
-import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { getOperators, getTableName, type SQL, type Table } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { category } from '@/db/schema';
 
 /**
  * `db` from @/db for a route test that says what the database answers with one
@@ -94,6 +95,10 @@ export function drizzleOverPrismaMocks(mocks: () => ModelMocks) {
       return transaction ? transaction(() => run(tx)) : run(tx);
     },
     query: {
+      category: {
+        findFirst: async ({ where }: { where: (row: unknown, operators: unknown) => SQL }) =>
+          (await mocks().category?.findUnique({ where: equalities(where(category, getOperators())) })) ?? undefined,
+      },
       siteSetting: {
         findFirst: async () => (await mocks().siteSetting?.findUnique()) ?? undefined,
       },

@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
@@ -15,6 +16,19 @@ describe('sanitizeError', () => {
   it('keeps the error name and code, and drops everything else for a message-less error', () => {
     const err = Object.assign(new Error(''), { name: 'PrismaClientKnownRequestError', code: 'P2002' });
     expect(sanitizeError(err)).toBe('PrismaClientKnownRequestError [P2002]');
+  });
+
+  it('reads the SQLSTATE, message and constraint of a failed Drizzle query from its cause, never the SQL or its values', () => {
+    const cause = Object.assign(new Error('duplicate key value for donor@example.com'), {
+      code: '23505',
+      constraint: 'Payment_donationId_paid_key',
+    });
+    const out = sanitizeError(new DrizzleQueryError('update "Payment" set "status" = $1', ['PAID-value'], cause));
+    expect(out).toBe('Error [23505]: duplicate key value for [email] (constraint Payment_donationId_paid_key)');
+  });
+
+  it('says nothing of the statement when a failed Drizzle query has no cause', () => {
+    expect(sanitizeError(new DrizzleQueryError('select "name" from "User"', ['x']))).toBe('Error');
   });
 
   it('masks emails, bearer tokens, key=value secrets, URL query strings and long opaque strings', () => {

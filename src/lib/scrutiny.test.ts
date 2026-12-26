@@ -1,5 +1,18 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment node
+import { sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  abuseThreshold,
+  campaign,
+  campaignAuditMarker,
+  donationReviewMarker,
+  partnerOrganisation,
+  verificationChecklistItem,
+  verificationRequest,
+} from '@/db/schema';
 import { DonationNotSettledForReviewError, evaluateSettledDonationScrutiny } from './scrutiny';
+import { addCampaign, addCategory, addDonation, addUser } from '../../tests/support/moderation-world';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 
 /**
  * What the platform does with the abuse thresholds the moment money
@@ -9,18 +22,14 @@ import { DonationNotSettledForReviewError, evaluateSettledDonationScrutiny } fro
  * Gross earns -- and none of them blocks anything.
  *
  * The review really is a Verification Request, raised by the lifecycle
- * module underneath this one, so the stand-in below answers that module's
- * reads too and the tests assert on the row that reaches the Verifier's
- * queue. Mocking it away would leave the two halves untested against each
- * other, which is the join most likely to rot.
+ * module underneath this one, so the tests run both on a real Postgres and
+ * assert on the row that reaches the Verifier's queue.
  */
 
 const NOW = new Date('2026-09-28T05:00:00Z');
 
-type SeedDonation = {
-  id: string;
+type Seed = {
   amount: number;
-  campaignId: string;
   collectedAmount: number;
   isDemo?: boolean;
   /** The Payments that settled it (ticket 94): sandbox ones are test money. */
@@ -29,294 +38,217 @@ type SeedDonation = {
   sandboxGross?: number;
 };
 
-function makeDb(seed: { donation?: SeedDonation | null; thresholds?: { kind: string; value: number }[] } = {}) {
-  const donationMarkers: Record<string, unknown>[] = [];
-  const auditMarkers: Record<string, unknown>[] = [];
-  const verificationRequests: Record<string, unknown>[] = [];
-  const rowLocks: string[] = [];
-  const donation =
-    seed.donation === undefined
-      ? ({ id: 'donation-1', amount: 60_000_000, campaignId: 'campaign-1', collectedAmount: 60_000_000 } as SeedDonation)
-      : seed.donation;
+describe.skipIf(!TEST_DATABASE_URL)('evaluateSettledDonationScrutiny', () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[scrutiny] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+  }
 
-  const db = {
-    donation: {
-      findUnique: async ({ where }: { where: { id: string } }) => {
-        if (!donation || donation.id !== where.id) return null;
-        return {
-          id: donation.id,
-          amount: donation.amount,
-          campaign: {
-            id: donation.campaignId,
-            collectedAmount: donation.collectedAmount,
-            isDemo: donation.isDemo ?? false,
-            creatorId: 'creator-1',
-            lifecycleStatus: 'ACTIVE',
-            deadline: null,
-            kind: 'DONATION',
-            collectingEntityId: 'partner-1',
-          },
-          payments: donation.payments ?? [],
-        };
-      },
-    },
-    payment: {
-      findMany: async () =>
-        donation?.sandboxGross
-          ? [{ amount: donation.sandboxGross, donation: { campaignId: donation.campaignId } }]
-          : [],
-    },
-    abuseThreshold: { findMany: async () => seed.thresholds ?? [] },
-    donationReviewMarker: {
-      upsert: async ({ where, create }: { where: { donationId: string }; create: Record<string, unknown> }) => {
-        const existing = donationMarkers.find((m) => m.donationId === where.donationId);
-        if (existing) return existing;
-        const row = { id: `marker-${donationMarkers.length + 1}`, ...create };
-        donationMarkers.push(row);
-        return row;
-      },
-    },
-    campaignAuditMarker: {
-      upsert: async ({ where, create }: { where: { campaignId: string }; create: Record<string, unknown> }) => {
-        const existing = auditMarkers.find((m) => m.campaignId === where.campaignId);
-        if (existing) return existing;
-        const row = { id: `audit-${auditMarkers.length + 1}`, ...create };
-        auditMarkers.push(row);
-        return row;
-      },
-    },
-    // The lifecycle module's own reads, so the amount review it raises is a
-    // real row rather than a recorded call.
-    $queryRaw: async (_strings: TemplateStringsArray, ...values: unknown[]) => {
-      rowLocks.push(`Campaign:${String(values[0])}`);
-      return [{ id: values[0] }];
-    },
-    campaign: {
-      findUnique: async ({ where }: { where: { id: string } }) =>
-        donation && where.id === donation.campaignId
-          ? {
-              id: donation.campaignId,
-              creatorId: 'creator-1',
-              lifecycleStatus: 'ACTIVE',
-              deadline: null,
-              kind: 'DONATION',
-              collectingEntityId: 'partner-1',
-            }
-          : null,
-      findUniqueOrThrow: async ({ where }: { where: { id: string } }) => {
-        if (!donation || where.id !== donation.campaignId) throw new Error('No Campaign found');
-        return {
-          id: donation.campaignId,
-          creatorId: 'creator-1',
-          lifecycleStatus: 'ACTIVE',
-          deadline: null,
-          kind: 'DONATION',
-          collectingEntityId: 'partner-1',
-        };
-      },
-    },
-    partnerOrganisation: { findUnique: async () => null },
-    verificationChecklistItem: {
-      findMany: async () => [
-        { id: 'bukan-duplikat', label: 'Sudah dipastikan bukan duplikat Campaign lain', required: true, position: 1, active: true, kind: null },
-      ],
-    },
-    verificationRequest: {
-      findFirst: async () => null,
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `verification-${verificationRequests.length + 1}`, ...data };
-        verificationRequests.push(row);
-        return row;
-      },
-    },
+  let world: RealDrizzleDb;
+
+  beforeAll(async () => {
+    if (!TEST_DATABASE_URL) return;
+    useFieldKeys();
+    world = await createRealDrizzleDb('scrutiny');
+    await addUser(world.db, 'owner', 'owner');
+    await addCategory(world.db);
+    await world.db.insert(partnerOrganisation).values({
+      id: 'partner-1',
+      name: 'Yayasan Satu',
+      fundraiserId: 'owner',
+      registeredById: 'owner',
+    });
+  }, 120_000);
+  afterAll(async () => {
+    await world?.drop();
+  }, 60_000);
+  beforeEach(async () => {
+    await world.db.execute(sql`TRUNCATE "Campaign", "AbuseThreshold", "VerificationChecklistItem" CASCADE`);
+    await world.db.insert(verificationChecklistItem).values({
+      id: 'bukan-duplikat',
+      label: 'Sudah dipastikan bukan duplikat Campaign lain',
+      position: 1,
+    });
+    // Another Campaign's money, sandbox and huge: none of it is this one's.
+    await addCampaign(world.db, 'campaign-other', 'lain', { collectedAmount: 900_000_000 });
+    await addDonation(world.db, 'donation-other', 'campaign-other', { amount: 900_000_000 }, [
+      { sandbox: true, amount: 900_000_000 },
+    ]);
+  });
+
+  async function seed({ amount, collectedAmount, isDemo, payments = [{ sandbox: false }], sandboxGross }: Seed) {
+    await addCampaign(world.db, 'campaign-1', 'satu', {
+      collectedAmount,
+      isDemo: isDemo ?? false,
+      collectingEntityId: 'partner-1',
+    });
+    await addDonation(world.db, 'donation-1', 'campaign-1', { amount }, payments);
+    if (sandboxGross) {
+      await addDonation(world.db, 'donation-beta', 'campaign-1', { amount: sandboxGross }, [
+        { sandbox: true, amount: sandboxGross },
+      ]);
+    }
+  }
+
+  const evaluate = (donationId = 'donation-1', now: Date | undefined = NOW) =>
+    world.db.transaction((tx) => evaluateSettledDonationScrutiny(tx, { donationId, now }));
+  const donationMarkers = () => world.db.select().from(donationReviewMarker);
+  const auditMarkers = () => world.db.select().from(campaignAuditMarker);
+  const reviews = () => world.db.select().from(verificationRequest);
+  const nothing = async () => {
+    expect(await donationMarkers()).toEqual([]);
+    expect(await auditMarkers()).toEqual([]);
+    expect(await reviews()).toEqual([]);
   };
-  return { db, donationMarkers, auditMarkers, verificationRequests, rowLocks };
-}
 
-describe('evaluateSettledDonationScrutiny', () => {
   it('marks one Donation above the single-Donation threshold, without touching anything about the Donation', async () => {
-    const { db, donationMarkers } = makeDb();
+    await seed({ amount: 60_000_000, collectedAmount: 60_000_000 });
 
-    const result = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
+    const result = await evaluate();
 
-    expect(result.donationMarker).toMatchObject({
+    const marker = {
+      id: expect.any(String),
       donationId: 'donation-1',
+      campaignId: 'campaign-1',
       amount: 60_000_000,
       threshold: 50_000_000,
-    });
-    expect(donationMarkers).toHaveLength(1);
+      flaggedAt: NOW,
+    };
+    expect(result.donationMarker).toEqual(marker);
+    expect(await donationMarkers()).toEqual([marker]);
+
+    // A retried Settlement leaves the one marker, and returns it.
+    const again = await evaluate('donation-1', new Date('2026-09-29T05:00:00Z'));
+    expect(again.donationMarker).toEqual(result.donationMarker);
+    expect(await donationMarkers()).toHaveLength(1);
   });
 
   it('marks nothing on a Donation under the threshold, and nothing on the Campaign either', async () => {
-    const { db, donationMarkers, auditMarkers, verificationRequests } = makeDb({
-      donation: { id: 'donation-1', amount: 40_000_000, campaignId: 'campaign-1', collectedAmount: 40_000_000 },
-    });
+    await seed({ amount: 40_000_000, collectedAmount: 40_000_000 });
 
-    const result = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
-
-    expect(result).toMatchObject({ donationMarker: null, auditMarker: null, amountReview: null });
-    expect(donationMarkers).toEqual([]);
-    expect(auditMarkers).toEqual([]);
-    expect(verificationRequests).toEqual([]);
+    expect(await evaluate()).toEqual({ donationMarker: null, auditMarker: null, amountReview: null });
+    await nothing();
   });
 
   it('opens a PENDING Verifikasi Tambahan the moment the Campaign passes the Cumulative Gross threshold, and leaves the Campaign Active', async () => {
-    const { db, verificationRequests, rowLocks } = makeDb({
-      donation: { id: 'donation-1', amount: 60_000_000, campaignId: 'campaign-1', collectedAmount: 120_000_000 },
+    await seed({ amount: 60_000_000, collectedAmount: 120_000_000 });
+
+    const result = await world.db.transaction(async (tx) => {
+      const judged = await evaluateSettledDonationScrutiny(tx, { donationId: 'donation-1', now: NOW });
+      // Raised under the Campaign row lock, held until this commits.
+      await expect(
+        world.pool.query(`SELECT id FROM "Campaign" WHERE id = 'campaign-1' FOR UPDATE NOWAIT`),
+      ).rejects.toMatchObject({ code: '55P03' });
+      return judged;
     });
 
-    const result = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
-
-    expect(verificationRequests).toEqual([
-      {
-        id: 'verification-1',
-        campaignId: 'campaign-1',
-        submittedById: null,
-        submittedAt: NOW,
-        checklist: [
-          {
-            id: 'bukan-duplikat',
-            label: 'Sudah dipastikan bukan duplikat Campaign lain',
-            required: true,
-            position: 1,
-            ticked: false,
-          },
-        ],
-        isFirst: false,
-        collectingEntityId: 'partner-1',
-        kind: 'AMOUNT_REVIEW',
-        raisedByAmount: { cumulativeGross: 120_000_000, threshold: 100_000_000 },
-      },
-    ]);
-    expect(result.amountReview).toMatchObject({ id: 'verification-1' });
-    expect(rowLocks).toEqual(['Campaign:campaign-1']);
+    const [raised] = await reviews();
+    expect(await reviews()).toHaveLength(1);
+    expect(raised).toMatchObject({
+      campaignId: 'campaign-1',
+      submittedById: null,
+      submittedAt: NOW,
+      checklist: [
+        {
+          id: 'bukan-duplikat',
+          label: 'Sudah dipastikan bukan duplikat Campaign lain',
+          required: true,
+          position: 1,
+          ticked: false,
+          requiresDocument: false,
+        },
+      ],
+      outcome: 'PENDING',
+      isFirst: false,
+      collectingEntityId: 'partner-1',
+      kind: 'AMOUNT_REVIEW',
+      raisedByAmount: { cumulativeGross: 120_000_000, threshold: 100_000_000 },
+    });
+    expect(result.amountReview).toEqual(raised);
+    const [row] = await world.db.select().from(campaign).where(sql`${campaign.id} = 'campaign-1'`);
+    expect(row!.lifecycleStatus).toBe('ACTIVE');
   });
 
   it('does not raise a review for a Campaign that was already above the threshold before this Donation', async () => {
-    const { db, verificationRequests } = makeDb({
-      donation: { id: 'donation-1', amount: 10_000_000, campaignId: 'campaign-1', collectedAmount: 300_000_000 },
-    });
+    await seed({ amount: 10_000_000, collectedAmount: 300_000_000 });
 
-    const result = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
+    const result = await evaluate();
 
     // Only the Donation that crosses the threshold is what raises the review;
     // a later one is just another Donation.
-    expect(verificationRequests).toEqual([]);
+    expect(await reviews()).toEqual([]);
     expect(result.amountReview).toBeNull();
   });
 
   it('places one audit marker on a Campaign above the audit threshold, and keeps the first one it placed', async () => {
-    const first = makeDb({
-      donation: { id: 'donation-1', amount: 600_000_000, campaignId: 'campaign-1', collectedAmount: 600_000_000 },
-    });
+    await seed({ amount: 600_000_000, collectedAmount: 600_000_000 });
 
-    const result = await evaluateSettledDonationScrutiny(first.db as never, { donationId: 'donation-1', now: NOW });
+    const result = await evaluate();
 
-    expect(result.auditMarker).toMatchObject({
+    const marker = {
+      id: expect.any(String),
       campaignId: 'campaign-1',
       cumulativeGross: 600_000_000,
       threshold: 500_000_000,
-    });
+      placedAt: NOW,
+    };
+    expect(result.auditMarker).toEqual(marker);
 
     // A later, larger settlement asks again and the marker stays the one that
     // says when the Campaign was first noticed.
-    const later = makeDb({
-      donation: { id: 'donation-2', amount: 100_000_000, campaignId: 'campaign-1', collectedAmount: 700_000_000 },
-    });
-    await later.db.campaignAuditMarker.upsert({
-      where: { campaignId: 'campaign-1' },
-      create: { campaignId: 'campaign-1', cumulativeGross: 600_000_000, threshold: 500_000_000, placedAt: NOW },
-    });
-    const again = await evaluateSettledDonationScrutiny(later.db as never, { donationId: 'donation-2', now: NOW });
+    await world.db.update(campaign).set({ collectedAmount: 700_000_000 }).where(sql`${campaign.id} = 'campaign-1'`);
+    await addDonation(world.db, 'donation-2', 'campaign-1', { amount: 100_000_000 });
+    const again = await evaluate('donation-2', new Date('2026-09-29T05:00:00Z'));
 
-    expect(again.auditMarker).toMatchObject({ cumulativeGross: 600_000_000, placedAt: NOW });
-    expect(later.auditMarkers).toHaveLength(1);
+    expect(again.auditMarker).toEqual(result.auditMarker);
+    expect(await auditMarkers()).toHaveLength(1);
   });
 
   it('judges a Demo Campaign on nothing at all: its collected figure is fixture data', async () => {
-    const { db, donationMarkers, auditMarkers, verificationRequests } = makeDb({
-      donation: {
-        id: 'donation-1',
-        amount: 600_000_000,
-        campaignId: 'campaign-9',
-        collectedAmount: 900_000_000,
-        isDemo: true,
-      },
-    });
+    await seed({ amount: 600_000_000, collectedAmount: 900_000_000, isDemo: true });
 
-    const result = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
-
-    expect(result).toMatchObject({ donationMarker: null, auditMarker: null, amountReview: null });
-    expect(donationMarkers).toEqual([]);
-    expect(auditMarkers).toEqual([]);
-    expect(verificationRequests).toEqual([]);
+    expect(await evaluate()).toEqual({ donationMarker: null, auditMarker: null, amountReview: null });
+    await nothing();
   });
 
   it('uses the limits the Admin has set, not the PRD defaults', async () => {
-    const { db, donationMarkers, auditMarkers, verificationRequests } = makeDb({
-      donation: { id: 'donation-1', amount: 60_000_000, campaignId: 'campaign-1', collectedAmount: 60_000_000 },
-      thresholds: [
-        { kind: 'CAMPAIGN_REVIEW_GROSS', value: 50_000_000 },
-        { kind: 'CAMPAIGN_AUDIT_GROSS', value: 5_000_000_000 },
-        { kind: 'DONATION_REVIEW_AMOUNT', value: 100_000_000 },
-      ],
-    });
+    await seed({ amount: 60_000_000, collectedAmount: 60_000_000 });
+    await world.db.insert(abuseThreshold).values([
+      { kind: 'CAMPAIGN_REVIEW_GROSS', value: 50_000_000, setById: 'owner' },
+      { kind: 'CAMPAIGN_AUDIT_GROSS', value: 2_000_000_000, setById: 'owner' },
+      { kind: 'DONATION_REVIEW_AMOUNT', value: 100_000_000, setById: 'owner' },
+    ]);
 
-    await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1', now: NOW });
+    await evaluate();
 
     // The Campaign is now over the review threshold an Admin set, and the
     // Donation is under the one they set.
-    expect(verificationRequests).toEqual([
+    expect(await reviews()).toEqual([
       expect.objectContaining({
         kind: 'AMOUNT_REVIEW',
         raisedByAmount: { cumulativeGross: 60_000_000, threshold: 50_000_000 },
       }),
     ]);
-    expect(donationMarkers).toEqual([]);
-    expect(auditMarkers).toEqual([]);
+    expect(await donationMarkers()).toEqual([]);
+    expect(await auditMarkers()).toEqual([]);
   });
 
   it('refuses a Donation that is not there rather than inventing one', async () => {
-    const { db } = makeDb({ donation: null });
-
-    await expect(
-      evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-404', now: NOW })
-    ).rejects.toBeInstanceOf(DonationNotSettledForReviewError);
+    await expect(evaluate('donation-404')).rejects.toBeInstanceOf(DonationNotSettledForReviewError);
   });
 
   it('does not judge a Donation paid with test money (ticket 94): no marker, no review, however large', async () => {
-    const { db, donationMarkers, auditMarkers, verificationRequests } = makeDb({
-      donation: {
-        id: 'donation-1',
-        amount: 900_000_000,
-        campaignId: 'campaign-1',
-        collectedAmount: 900_000_000,
-        payments: [{ sandbox: true }],
-      },
-    });
+    await seed({ amount: 900_000_000, collectedAmount: 900_000_000, payments: [{ sandbox: true }] });
 
-    const outcome = await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1' });
-
-    expect(outcome).toEqual({ donationMarker: null, auditMarker: null, amountReview: null });
-    expect(donationMarkers).toHaveLength(0);
-    expect(auditMarkers).toHaveLength(0);
-    expect(verificationRequests).toHaveLength(0);
+    expect(await evaluate()).toEqual({ donationMarker: null, auditMarker: null, amountReview: null });
+    await nothing();
   });
 
   it('judges the Campaign on the Gross that counts: beta Gross inside collectedAmount does not trip the audit limit', async () => {
-    const { db, auditMarkers } = makeDb({
-      // 700_000_000 stored, of which 650_000_000 was beta money: 50_000_000 counts.
-      donation: {
-        id: 'donation-1',
-        amount: 10_000_000,
-        campaignId: 'campaign-1',
-        collectedAmount: 700_000_000,
-        sandboxGross: 650_000_000,
-      },
-    });
+    // 700_000_000 stored, of which 650_000_000 was beta money: 50_000_000 counts.
+    await seed({ amount: 10_000_000, collectedAmount: 700_000_000, sandboxGross: 650_000_000 });
 
-    await evaluateSettledDonationScrutiny(db as never, { donationId: 'donation-1' });
+    await evaluate();
 
-    expect(auditMarkers).toHaveLength(0);
+    expect(await auditMarkers()).toEqual([]);
   });
 });

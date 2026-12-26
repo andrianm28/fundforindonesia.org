@@ -2,7 +2,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
+import { endPool } from '../../../tests/support/end-pool';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +48,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
 
   const databaseName = `donasi_rutin_${process.pid}`;
   let prisma: PrismaClient;
+  let appPool: import('pg').Pool | undefined;
   let billing: typeof import('@/lib/recurring-donations/billing');
   let service: typeof import('@/lib/recurring-donations/service');
   let stopToken: typeof import('@/lib/recurring-donations/stop-token');
@@ -115,6 +122,9 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
     prisma = new RealPrismaClient({ adapter });
 
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    const drizzled = appDrizzleOver(url);
+    appPool = drizzled.pool;
+    vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
     // The active provider is a link provider (the mock adapter only does VAs);
     // everything else in the module is the real one.
     vi.doMock('@/lib/payments/active-provider', async () => {
@@ -154,6 +164,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(appPool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -365,13 +376,19 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
 
     it('issues nothing while an Admin has switched donations off, and resumes when they are switched on', async () => {
       const rec = await makeRecurring();
-      const { setOperations } = await import('@/lib/operations');
+      const { setOperations } = await import('@/lib/operations-write');
       const adminId = await makeUser();
-      await setOperations(prisma, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
-      await billing.runRecurringDonationBilling(NOW, mailer);
-      expect(await cyclesOf(rec.id)).toHaveLength(0);
+      const pool = new Pool({ connectionString: databaseUrlFor(databaseName) });
+      const db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+      try {
+        await setOperations(db, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
+        await billing.runRecurringDonationBilling(NOW, mailer);
+        expect(await cyclesOf(rec.id)).toHaveLength(0);
 
-      await setOperations(prisma, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
+        await setOperations(db, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
+      } finally {
+        await endPool(pool);
+      }
       await billing.runRecurringDonationBilling(NOW, mailer);
       expect(await cyclesOf(rec.id)).toHaveLength(1);
     });
