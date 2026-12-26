@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import * as t from '@/db/schema';
+import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
 import type { Database } from '@/db';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
 
@@ -357,7 +358,9 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
   });
 
   it('reads the Campaign as the Prisma select read it', async () => {
-    const viaPrisma = await prisma.campaign.findUnique({ where: { id: 'c-1' }, select: retryModule.RETRY_CAMPAIGN_SELECT });
+    const viaPrisma = await prisma.campaign.findUnique({ where: { id: 'c-1' }, select: {
+      id: true, lifecycleStatus: true, deadline: true, title: true, isDemo: true, kind: true, category: true, ...COLLECTING_ENTITY_SELECT,
+    } });
     const viaDrizzle = await campaigns.checkoutCampaign(db, 'c-1');
     expect(viaDrizzle!.collectingEntity).toMatchObject(viaPrisma!.collectingEntity!);
     expect({ ...viaDrizzle, collectingEntity: null }).toEqual({ ...viaPrisma, collectingEntity: null });
