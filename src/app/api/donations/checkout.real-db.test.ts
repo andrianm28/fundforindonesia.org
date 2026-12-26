@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { PrismaPg } from '@prisma/adapter-pg';
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { asc, desc, eq, like, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -369,6 +369,23 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
       }),
     ).rejects.toThrow('Transaction already closed');
     expect(free).toEqual({ locked: true });
+  });
+
+  it('a transaction past its timeout saves nothing, not even what its work writes afterwards', async () => {
+    const failure = (subjectId: string) => ({
+      subjectType: 'donation', subjectId, provider: 'mock', providerRef: subjectId, amount: 1, errorMessage: 'x',
+    });
+    let refused: unknown;
+    await expect(
+      limits.transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 100 }, async (tx) => {
+        await tx.insert(t.chargeWriteFailure).values(failure('batas-sebelum'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        refused = await tx.insert(t.chargeWriteFailure).values(failure('batas-sesudah')).catch((error: unknown) => error);
+      }),
+    ).rejects.toThrow('Transaction already closed');
+    expect(refused).toBeInstanceOf(Error);
+    const left = await db.select().from(t.chargeWriteFailure).where(like(t.chargeWriteFailure.subjectId, 'batas-%'));
+    expect(left).toEqual([]);
   });
 
   it('a transaction that cannot start in time never runs', async () => {
