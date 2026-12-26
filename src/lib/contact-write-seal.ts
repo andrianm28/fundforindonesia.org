@@ -15,11 +15,9 @@ import {
  * PartnershipInquiry, replace every plaintext contact detail with its sealed
  * columns and drop the plaintext.
  *
- * Two boundaries use it. src/lib/field-protection.ts installs it as a Prisma
- * client hook, and src/db/contact-writes.ts is the Drizzle repository that
- * every Drizzle write to those four tables goes through (drizzle-migration 02).
- * Drizzle has no client hook, so there the repository is the boundary and a
- * guard test keeps writes from going around it.
+ * Its boundary is src/db/contact-writes.ts, the repository every write to those
+ * four tables goes through: Drizzle has no client hook, so a guard test keeps
+ * writes from going around it.
  */
 
 type Data = Record<string, unknown>;

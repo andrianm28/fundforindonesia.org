@@ -1,11 +1,10 @@
 import { Pool } from "pg";
 
 /**
- * The one Postgres pool of a process (ADR 0029). Prisma (through
- * @prisma/adapter-pg) and Drizzle both draw from it during the migration, so
- * moving a call site from one to the other does not double the connections.
- * Cached on globalThis for the same reason src/lib/prisma.ts caches its client:
- * src/proxy.ts runs in its own module graph in production.
+ * The one Postgres pool of a process (ADR 0029). Cached on globalThis in every
+ * environment, not only in development: src/proxy.ts runs in its own module
+ * graph in production, and without the global it would open a second pool next
+ * to the pages' (rilis-1-benda/96).
  */
 const globalForPool = globalThis as unknown as { pgPool: Pool | undefined };
 
