@@ -22,12 +22,14 @@ import {
   BatchNotOpenError,
   CertificateNameMissingError,
   HoldLimitReachedError,
+  RegistrationNotCancellableError,
   TripNotSubmittedError,
   TripNotSuspendableError,
   TripNotSuspendedError,
 } from '@/lib/volunteer-trip-errors';
 import {
   cancelBatch,
+  cancelRegistration,
   completeBatch,
   createBatch,
   decideTripSubmission,
@@ -290,6 +292,32 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
     expect(won).toHaveLength(1);
     expect(lost).toEqual([expect.any(TripNotSuspendedError)]);
     expect((await trips()).map((t) => t.status)).toEqual(['ACTIVE', 'SUSPENDED']);
+  });
+
+  it('refuses to overwrite a status written between the read under the lock and the cancel', async () => {
+    await trip('t1');
+    await batch('b1', 't1');
+    await seat('r1', 'b1', 'v1', 'HOLD');
+    // No second session can write past the Registration lock, so the writer
+    // that skipped it is put inside the command's own transaction.
+    const interleaved = {
+      transaction: (run: (tx: unknown) => Promise<unknown>) =>
+        world.db.transaction((tx) => {
+          const read = tx.query.registration.findFirst.bind(tx.query.registration);
+          tx.query.registration.findFirst = (async (config: Parameters<typeof read>[0]) => {
+            const row = await read(config);
+            if (config?.with && 'payments' in config.with) {
+              await tx.update(registration).set({ status: 'EXPIRED' }).where(eq(registration.id, 'r1'));
+            }
+            return row;
+          }) as unknown as typeof tx.query.registration.findFirst;
+          return run(tx);
+        }),
+    };
+
+    await expect(
+      cancelRegistration(interleaved as never, { registrationId: 'r1', actor: { userId: 'v1' }, now: NOW }),
+    ).rejects.toThrow(RegistrationNotCancellableError);
   });
 
   it('adds an OPEN Batch with the given fields and returns the row it wrote', async () => {

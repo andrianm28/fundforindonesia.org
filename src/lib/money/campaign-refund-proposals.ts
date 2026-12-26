@@ -10,6 +10,7 @@ import {
   refund as refundTable,
 } from '@/db/schema';
 import { CampaignStatus } from '@/generated/prisma/client';
+import { DomainError } from '@/lib/domain-errors';
 import { effectiveStatus, lockAndLoad } from '@/lib/subject-guard';
 import { campaignBalance, platformFeePortionFor, providerFeePortionFor } from './ledger';
 import { CLOSED_CAMPAIGN_REFUND_REASON, createRefund, isRefundOrdinaryForKind, refundTransaction } from './refunds';
@@ -478,12 +479,12 @@ export async function proposeCampaignRefunds(
       // The Campaign stopped being closed: every later Payment would fail the
       // same way, so the run stops. Anything else is this Payment's alone.
       if (err instanceof CampaignNotClosedForRefundProposalError) throw err;
-      const known = err instanceof Error && 'code' in err;
+      const known = err instanceof DomainError;
       if (!known) console.error('[proposeCampaignRefunds] unexpected failure', candidate.id, err);
       result.gagal.push({
         paymentId: candidate.id,
         amount: candidate.amount,
-        error: known ? (err as Error).message : 'Gagal tidak terduga.',
+        error: known ? err.message : 'Gagal tidak terduga.',
       });
       continue;
     }

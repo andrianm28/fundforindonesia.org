@@ -20,12 +20,10 @@ import { ledgerWithoutUncountedPayments } from './counted-payment';
 import { createRealDrizzleDb, TEST_DATABASE_URL, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
- * The ledger against a real Postgres, through both clients: the Settlement
- * posts through Drizzle while Payout, Refund and Escrow code still posts and
- * reads through Prisma, so both sides have to write the same rows and read the
- * same figures.
+ * The ledger against a real Postgres: what a posting writes, what it refuses and
+ * what every balance read counts.
  */
-describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real Postgres', () => {
+describe.skipIf(!TEST_DATABASE_URL)('ledger -- against real Postgres', () => {
   if (!TEST_DATABASE_URL) {
     console.warn('[ledger real db] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
   }

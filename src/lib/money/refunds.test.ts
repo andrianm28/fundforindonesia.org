@@ -141,7 +141,7 @@ const PRD_TECHNICAL_FAILURES = [
 ] as const;
 
 /**
- * Minimal in-memory stand-in for a Prisma transaction client, using the shared
+ * Minimal in-memory stand-in for the models a transaction touches, using the shared
  * ledgerEntry.groupBy/createMany simulation
  * (tests/support/ledger-group-by.ts), so campaignBalance/tripBalance/
  * escrowBalance/tripEscrowBalance and postTransaction are exercised for

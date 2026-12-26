@@ -19,8 +19,7 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
  * "Donasi uji" line (`testDonationAmountForCampaign`).
  *
  * This is the ONE definition. A caller that needs "the Payments that count"
- * spreads `countedPaymentWhere()` into its Payment query (or puts
- * `countedPaymentCondition()` in a Drizzle one), or filters rows with
+ * puts `countedPaymentCondition()` in its Payment query, or filters rows with
  * `isCountedPayment`; nobody writes `sandbox: false` themselves.
  *
  * Deliberately not applied to the Ledger paths that read money by account

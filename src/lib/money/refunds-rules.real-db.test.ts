@@ -17,8 +17,10 @@ import {
   volunteerTrip,
 } from '@/db/schema';
 import type { RefundStatus } from '@/generated/prisma/client';
+import { LateSettlementNotProposableError } from './errors';
 import { sealBankAccountNumber, sealRefundDonorAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer } from '@/lib/mail';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /** The Refund rules that need a real Postgres: races, wrong statuses, persons, stamps and conditions. */
@@ -400,6 +402,70 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rules -- against real Postgres', () 
     });
   });
 
+  describe("what a Trip's approval counts as other undecided Refunds' freezes", () => {
+    /** A released, journalled Trip Fee Payment of 100_000 (fees 5_000 and 2_500) on its own Trip. */
+    async function tripPayment(id: string, tripId: string) {
+      await world.db.insert(registration).values({
+        id: `reg-${id}`, batchId: `batch-${tripId}`, volunteerId: id === 'p1' ? 'vol1' : 'vol2', status: 'CONFIRMED',
+        holdExpiresAt: new Date('2026-11-02'),
+      });
+      await world.db.insert(payment).values({
+        id, registrationId: `reg-${id}`, provider: 'mock', merchantEntity: 'YAYASAN', method: 'qris_redirect',
+        providerRef: `ref-${id}`, amount: 100_000, providerFee: 5_000, platformFee: 2_500, status: 'PAID',
+        settledAt: new Date('2026-10-30'), escrowReleasedAt: new Date('2026-10-31'),
+      });
+      const trip = { type: 'trip' as const, tripId };
+      const stamp = { merchantEntity: 'YAYASAN' as const, provider: 'mock', paymentId: id, sandbox: false };
+      await world.db.transaction(async (tx) => {
+        await ledger.postTransaction(
+          tx,
+          ledger.paymentSettledLegs({ subject: trip, grossAmount: 100_000, providerFee: 5_000, platformFee: 2_500 }),
+          { ...stamp, transactionId: `settled-${id}` },
+        );
+        await ledger.postTransaction(tx, ledger.escrowReleaseLegs({ subject: trip, amount: 92_500 }), {
+          ...stamp, transactionId: `released-${id}`,
+        });
+      });
+    }
+
+    it("leaves out another Trip's", async () => {
+      for (const id of ['t1', 't2']) {
+        await world.db.insert(volunteerTrip).values({
+          ...text, id, slug: id, title: id, destination: 'x', itinerary: 'x', tripFeeAmount: 100_000,
+          fundraiserId: 'fundraiser', status: 'ACTIVE',
+        });
+        await world.db.insert(volunteerBatch).values({
+          id: `batch-${id}`, tripId: id, startDate: new Date('2026-12-01'), endDate: new Date('2026-12-05'),
+          registrationDeadline: new Date('2026-11-20'), maxQuota: 10, minQuota: 5,
+        });
+      }
+      await tripPayment('p1', 't1');
+      await tripPayment('elsewhere', 't2');
+      const [target] = await Promise.all(
+        [['p1', 't1'], ['elsewhere', 't2']].map(([paymentId, tripId]) =>
+          refunds.refundTransaction(world.db, (tx) =>
+            refunds.createRefund(tx, {
+              subject: { type: 'trip', tripId: tripId! }, paymentId: paymentId!, amount: 100_000,
+              reason: 'salah bayar', requestedById: 'admin1',
+            }),
+          ),
+        ),
+      );
+      const poolBefore = await ledger.tripBalance(world.db, 't1', false);
+      await world.db.insert(ledgerEntry).values({
+        account: 'TRIP_BALANCE', volunteerTripId: 't1', direction: 'DEBIT', amount: poolBefore + 92_500, legIndex: 0,
+        transactionId: 'drawn', createdAt: new Date(),
+      });
+
+      await approve(target!.id);
+
+      const covered = (await journal()).filter(
+        (row) => row.transactionId === `refund-approved-${target!.id}` && row.account === 'REFUND_COST',
+      );
+      expect(covered.map((row) => row.amount)).toEqual([92_500]);
+    });
+  });
+
   describe("a Donor's own request", () => {
     const env = {
       DONOR_REFUND_WINDOW_HOURS: '72',
@@ -486,6 +552,45 @@ describe.skipIf(!TEST_DATABASE_URL)('Refund rules -- against real Postgres', () 
 
       await proposals.proposeLateSettlementRefund(world.db, { paymentId: 'clicked', actorAdminId: 'admin1', now: NOW });
       expect((await refundRows()).map((r) => [r.paymentId, r.amount])).toEqual([['clicked', 100_000]]);
+    });
+
+    it('reads the Payment under its lock: an escrow release committed meanwhile is seen by the bulk run', async () => {
+      await donationPayment('p1');
+      await suspend();
+      const holder = await world.pool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query(`SELECT id FROM "Payment" WHERE id = 'p1' FOR UPDATE`);
+        const run = proposals.proposeCampaignRefunds(world.db, { campaignId: 'camp', actorAdminId: 'admin1', now: NOW });
+        expect(await blockedStatements(world.pool, 1, run)).toHaveLength(1);
+        // Released, with nothing left in the balance to cover it.
+        await holder.query(`UPDATE "Payment" SET "escrowReleasedAt" = '2026-10-31' WHERE id = 'p1'`);
+        await holder.query('COMMIT');
+
+        expect(await run).toMatchObject({ created: [], skipped: [{ paymentId: 'p1', reason: 'sudahKeluar' }] });
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+    });
+
+    it("shows the bulk run's Admin only this platform's own refusals, never a driver's message", async () => {
+      await donationPayment('p1');
+      await suspend();
+      const failingWith = (error: Error) => ({
+        select: world.db.select.bind(world.db),
+        transaction: () => Promise.reject(error),
+      });
+      const messageFor = async (error: Error) =>
+        (await proposals.proposeCampaignRefunds(failingWith(error) as never, { campaignId: 'camp', actorAdminId: 'admin1', now: NOW }))
+          .gagal.map((row) => row.error);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const refused = Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:5432'), { code: 'ECONNREFUSED' });
+      expect(await messageFor(refused)).toEqual(['Gagal tidak terduga.']);
+      const own = new LateSettlementNotProposableError();
+      expect(await messageFor(own)).toEqual([own.message]);
+      logged.mockRestore();
     });
 
     it('the bulk run takes only PAID Payments, and only this Campaign\'s APPROVED transfers explain missing money', async () => {

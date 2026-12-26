@@ -273,6 +273,8 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
     expect(result).toMatchObject({ attemptedCount: 2, refundedCount: 1, failedCount: 1 });
     expect(await refundsOf(good.paymentId)).toHaveLength(1);
     expect(await refundsOf(bad.paymentId)).toHaveLength(0);
+    const stamped = await prisma.payment.findMany({ where: { refundSweepFailedAt: { not: null } }, select: { id: true } });
+    expect(stamped).toEqual([{ id: bad.paymentId }]);
     const logged = JSON.stringify(errorSpy.mock.calls.map((c) => c.map(String)));
     expect(logged).toContain(bad.registrationId);
     expect(logged).not.toContain('@');

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { cancelBatch, completeBatch, createBatch, editBatch, type TripActor } from './trip';
 import {
   BatchFieldsInvalidError,
@@ -12,6 +12,7 @@ import {
   TripNotFoundError,
 } from '@/lib/volunteer-trip-errors';
 import { NotAuthorizedError } from '@/lib/capacity';
+import { TransactionLimitError } from '@/db/transaction-limits';
 import { refundTiers } from './refund-table';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { batchRow, makeTripDb, paymentRow, registrationRow, tripRow } from '../../../tests/support/in-memory-trip-db';
@@ -905,5 +906,40 @@ describe('cancelBatch', () => {
       ['payment-b', 250_000],
       ['payment-c', 175_000],
     ]);
+  });
+});
+
+describe("cancelBatch's transaction", () => {
+  it('keeps the 2 s start limit of the Refund commands', async () => {
+    vi.useFakeTimers();
+    try {
+      // A pool with no free connection: the transaction never starts.
+      const db = { transaction: () => new Promise(() => {}) };
+      let refusal: unknown;
+      void cancelBatch(db as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW }).catch(
+        (error: unknown) => (refusal = error),
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(refusal).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refusal).toBeInstanceOf(TransactionLimitError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the 5 s run limit: the transaction is rolled back under a command still waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const execute = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(undefined);
+      const db = { transaction: (run: (tx: unknown) => unknown) => run({ execute }) };
+      void cancelBatch(db as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW }).catch(() => {});
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(execute).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

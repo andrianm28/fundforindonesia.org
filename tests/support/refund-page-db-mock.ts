@@ -1,4 +1,4 @@
-import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { Column, getTableName, is, type SQL, type Table } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 /**
@@ -38,6 +38,36 @@ const modelOf = (table: Table) => {
   return name[0]!.toLowerCase() + name.slice(1);
 };
 
+/** Every column a select asks for, as `key=Table.column`, nested ones under their key. */
+const columnsOf = (fields: object, prefix = ''): string[] =>
+  Object.entries(fields).flatMap(([key, value]) =>
+    is(value, Column)
+      ? [`${prefix}${key}=${getTableName(value.table)}.${value.name}`]
+      : columnsOf(value as object, `${prefix}${key}.`),
+  );
+
+const onCampaign = 'Campaign on "Campaign"."id" = "Donation"."campaignId"';
+const onDonation = 'Donation on "Donation"."id" = "Receipt"."donationId"';
+const CAMPAIGN_CARD = 'campaign.id=Campaign.id,campaign.slug=Campaign.slug,campaign.title=Campaign.title,campaign.kind=Campaign.kind';
+
+/**
+ * The plain reads the pages make, each as its columns, joins and condition: the
+ * answers below take the parameters by position, so anything else throws.
+ */
+const READS: RegExp[] = [
+  [`id=Donation.id,${CAMPAIGN_CARD}`, onCampaign, '"Donation"."id" = $1'],
+  [`id=Donation.id,${CAMPAIGN_CARD}`, `${onDonation};${onCampaign}`, '"Receipt"."token" = $1'],
+  ['id=Payment.id,amount=Payment.amount', '', '("Payment"."donationId" = $1 and "Payment"."status" = $2)'],
+  ['slug=Campaign.slug,title=Campaign.title,creatorId=Campaign.creatorId', '', '"Campaign"."id" = $1'],
+  ['id=Campaign.id,slug=Campaign.slug,title=Campaign.title,creatorId=Campaign.creatorId', '', '"Campaign"."id" in (…)'],
+  ['slug=VolunteerTrip.slug,title=VolunteerTrip.title,fundraiserId=VolunteerTrip.fundraiserId', '', '"VolunteerTrip"."id" = $1'],
+  [
+    'id=VolunteerTrip.id,slug=VolunteerTrip.slug,title=VolunteerTrip.title,fundraiserId=VolunteerTrip.fundraiserId',
+    '',
+    '"VolunteerTrip"."id" in (…)',
+  ],
+].map((read) => new RegExp(`^${read.join(' | ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('…', '[$\\d, ]+')}$`));
+
 export function refundPageDb(mocks: object) {
   const models = mocks as Models;
   return {
@@ -62,12 +92,15 @@ export function refundPageDb(mocks: object) {
         },
       },
     },
-    select: () => ({
+    select: (fields: object) => ({
       from: (table: Table) => {
         const name = modelOf(table);
         let condition: SQL;
+        const joins: string[] = [];
         const run = async (): Promise<unknown[]> => {
           const { sql, params } = text(condition);
+          const read = [columnsOf(fields).join(), joins.join(';'), sql].join(' | ');
+          if (!READS.some((known) => known.test(read))) throw new Error(`read not understood: ${read}`);
           if (name === 'donation') return some(await models.donation.findUnique({ where: { id: params[0] } }));
           if (name === 'receipt') {
             const receipt = (await models.receipt.findUnique({ where: { token: params[0] } })) as { donation: unknown } | null;
@@ -82,7 +115,7 @@ export function refundPageDb(mocks: object) {
         };
         const chain = {
           where: (where: SQL) => ((condition = where), chain),
-          innerJoin: () => chain,
+          innerJoin: (joined: Table, on: SQL) => (joins.push(`${getTableName(joined)} on ${text(on).sql}`), chain),
           orderBy: () => chain,
           limit: () => chain,
           then: (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) => run().then(resolve, reject),
