@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as t from '@/db/schema';
 import type { Database } from '@/db';
+import { blockedStatements } from '../../../../tests/support/lock-wait';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
 
 /**
@@ -243,6 +244,24 @@ describe.skipIf(!TEST_DATABASE_URL)('Donor reads -- against real Postgres', () =
     expect(await snapshot()).toEqual(anonymised(before, ['guest-1'], now));
   });
 
+  it('leaves a Guest Donation alone when an account claims it just before the transaction', async () => {
+    const { anonymiseGuestDonor } = await import('@/lib/donor-anonymisation');
+    const claimed = new Proxy(db, {
+      get: (target, key) =>
+        key === 'transaction'
+          ? async (...args: Parameters<Database['transaction']>) => {
+              await target.update(t.donation).set({ donorId: 'other' }).where(eq(t.donation.id, 'guest-2'));
+              return target.transaction(...args);
+            }
+          : Reflect.get(target, key),
+    });
+    const call = anonymiseGuestDonor(claimed, { token: 'tok-guest-2', email: 'tamu@example.test' });
+    expect(await call).toEqual({ status: 'already-anonymised', anonymisedCount: 0 });
+    const [row] = await db.select().from(t.donation).where(eq(t.donation.id, 'guest-2'));
+    expect(row).toMatchObject({ donorId: 'other', guestName: 'Tamu guest-2', anonymisedAt: null });
+    await db.update(t.donation).set({ donorId: null }).where(eq(t.donation.id, 'guest-2'));
+  });
+
   it('counts a Donation once when two requests anonymise it at the same time', async () => {
     const { anonymiseGuestDonor } = await import('@/lib/donor-anonymisation');
     const holder = await real.pool.connect();
@@ -251,7 +270,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Donor reads -- against real Postgres', () =
     const call = () => anonymiseGuestDonor(db, { token: 'tok-guest-2', email: 'tamu@example.test' });
     const both = Promise.all([call(), call()]);
     // Both have chosen the Donation and are queued behind the Payment lock.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await blockedStatements(real.pool, 2, both)).toHaveLength(2);
     await holder.query('COMMIT');
     holder.release();
     expect((await both).map((r) => ('anonymisedCount' in r ? r.anonymisedCount : -1)).sort()).toEqual([0, 1]);
