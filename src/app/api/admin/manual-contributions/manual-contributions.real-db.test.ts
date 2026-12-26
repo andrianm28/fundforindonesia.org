@@ -11,18 +11,21 @@ import { blockedStatements } from '../../../../../tests/support/lock-wait';
  * every row they write, as literals recorded from the Prisma version
  * (drizzle-migration 07), and what two Admins at once may do.
  */
-const { holder, delegate, session } = vi.hoisted(() => ({
+const { actor, holder, delegate } = await vi.hoisted(async () => ({
+  /** Who is signed in, per request: two requests at once keep their own Admin. */
+  actor: new (await import('node:async_hooks')).AsyncLocalStorage<string>(),
   holder: { db: null as unknown, prisma: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
   } }),
-  session: { user: { id: 'a1', assignments: ['ADMIN'] as string[] } },
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
 vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
-vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => session) }));
+vi.mock('@/lib/auth', () => ({
+  getServerSession: vi.fn(async () => ({ user: { id: actor.getStore(), assignments: ['ADMIN'] } })),
+}));
 
 import { POST as record } from './route';
 import { POST as decide } from './[id]/decision/route';
@@ -32,17 +35,15 @@ type Body = Record<string, unknown>;
 const post = (url: string, body: unknown) =>
   new NextRequest(`http://x${url}`, { method: 'POST', body: JSON.stringify(body) });
 
-async function recordAs(actor: string, body: Body) {
-  session.user.id = actor;
-  const response = await record(post('/api/admin/manual-contributions', body));
+async function recordAs(who: string, body: Body) {
+  const response = await actor.run(who, () => record(post('/api/admin/manual-contributions', body)));
   return { status: response.status, body: await response.json() };
 }
 
-async function decideAs(actor: string, id: string, body: Body) {
-  session.user.id = actor;
-  const response = await decide(post(`/api/admin/manual-contributions/${id}/decision`, body), {
+async function decideAs(who: string, id: string, body: Body) {
+  const response = await actor.run(who, () => decide(post(`/api/admin/manual-contributions/${id}/decision`, body), {
     params: Promise.resolve({ id }),
-  });
+  }));
   return { status: response.status, body: await response.json() };
 }
 

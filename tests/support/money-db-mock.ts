@@ -5,7 +5,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
  * A Drizzle client over the in-memory money fakes, which answer one question
  * per `model.method({ where, data })` (drizzle-migration 07): a select asks
  * `findUnique` (a list condition `findMany`, a grouped one `groupBy`), an
- * insert `create` or `createMany`, an update `updateMany`, a raw statement
+ * `db.query.<model>.findMany` the same `findMany`, an insert `create` or `createMany`, an update `updateMany`, a raw statement
  * `$queryRaw` with its text, and `transaction` the fake's `$transaction`.
  *
  * It reads only `=`, `<>`, `in`, `is null` and `is not null` joined by `and`,
@@ -96,7 +96,14 @@ function client(fake: () => Fake, inTransaction: boolean): Fake {
     },
   });
 
+  const relational = new Proxy({}, {
+    get: (_target, model: string) => ({
+      findMany: async ({ where }: { where?: SQL } = {}) => fake()[model].findMany({ where: whereOf(where) }),
+    }),
+  });
+
   return {
+    query: relational,
     select: select(false),
     selectDistinct: select(true),
     insert: (table: Table) => ({
@@ -132,7 +139,8 @@ function client(fake: () => Fake, inTransaction: boolean): Fake {
     },
     execute: async (query: SQL) => {
       if (!inTransaction) throw new Error('a row lock taken outside a transaction is released at once');
-      await fake().$queryRaw?.([dialect.sqlToQuery(query).sql]);
+      const { sql, params } = dialect.sqlToQuery(query);
+      await fake().$queryRaw?.([sql], ...params);
       return { rows: [] };
     },
     transaction: async (run: (tx: unknown) => unknown): Promise<unknown> => {
