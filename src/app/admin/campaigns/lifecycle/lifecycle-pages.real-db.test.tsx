@@ -84,10 +84,11 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
       { id: 'done', campaignId: 'resolved', verifierId: 'verifier', reason: 'Sudah ditolak', resolution: 'DISMISSED' },
     ]);
     await db.insert(cancellationRequest).values([
-      { id: 'cancel', campaignId: 'flagged', requestedById: 'owner', reason: 'Tidak butuh lagi' },
       { id: 'earlier', campaignId: 'flagged', requestedById: 'owner', reason: 'Pengajuan lama', status: 'REJECTED' },
       { id: 'elsewhere', campaignId: 'cancel-only', requestedById: 'owner', reason: 'Pengajuan Campaign lain' },
       { id: 'refused', campaignId: 'resolved', requestedById: 'owner', reason: 'Alasan lama', status: 'REJECTED' },
+      // Last, so a read that forgot a condition meets the others first.
+      { id: 'cancel', campaignId: 'flagged', requestedById: 'owner', reason: 'Tidak butuh lagi' },
     ]);
     const change = (campaignId: string, day: number, actorId: string, action: 'SUSPENDED' | 'SUSPENSION_LIFTED') => ({
       campaignId, action, capacity: 'ADMIN' as const, actorId, reason: 'Diperiksa', createdAt: new Date(Date.UTC(2026, 0, day)),
@@ -137,6 +138,8 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
     for (const other of ['Flag lama', 'Flag Campaign lain', 'Pengajuan lama', 'Pengajuan Campaign lain']) {
       expect(html).not.toContain(other);
     }
+    // A Campaign whose only request was already refused has none waiting.
+    expect(renderToStaticMarkup(await DetailPage(params('resolved')))).not.toContain('Alasan lama');
     await expect(DetailPage(params('tidak-ada'))).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
@@ -159,7 +162,8 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
     expect(quiet).toContain('Jembatan Kayu');
     expect(quiet).not.toContain('change-request-waiting');
     expect(quiet).not.toContain('cancellation-waiting');
-    expect(quiet).toContain('complete-needs-update');    const draft = renderToStaticMarkup(await ManagePage(params('draft')));
+    expect(quiet).toContain('complete-needs-update');
+    const draft = renderToStaticMarkup(await ManagePage(params('draft')));
     expect(draft).toContain('Masih Draf');
     expect(draft).toContain('Bencana Alam');
   });
