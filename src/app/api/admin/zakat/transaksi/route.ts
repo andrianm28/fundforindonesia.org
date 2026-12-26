@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { zakatAdminRoute } from '@/lib/zakat-route';
 import { InvalidRecapPeriodError, wibMonthOf } from '@/lib/money/finance-recap';
 import { zakatTransactions, zakatTransactionsCsv } from '@/lib/zakat-report';
@@ -16,7 +16,7 @@ export const GET = zakatAdminRoute(async (req: NextRequest) => {
   const to = req.nextUrl.searchParams.get('to') ?? from;
 
   try {
-    const rows = await zakatTransactions(prisma, { from, to });
+    const rows = await zakatTransactions(db, { from, to });
     return new NextResponse(zakatTransactionsCsv(rows), {
       status: 200,
       headers: {

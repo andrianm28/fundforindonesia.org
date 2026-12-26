@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { resolveOperations } from '@/lib/operations';
@@ -23,13 +24,13 @@ import {
  * Admin-only, and a 404 for everyone while the zakat module is off.
  */
 export const GET = zakatAdminRoute(async () => {
-  const { zakat } = await resolveOperations(prisma);
+  const { zakat } = await resolveOperations(db);
   if (zakat.recipientOrganisationId === null) {
     return NextResponse.json({ position: { received: 0, distributed: 0, remaining: 0 }, distributions: [] });
   }
   const [position, distributions] = await Promise.all([
-    zakatPosition(prisma, zakat.recipientOrganisationId),
-    listZakatDistributions(prisma, zakat.recipientOrganisationId),
+    zakatPosition(db, zakat.recipientOrganisationId),
+    listZakatDistributions(db, zakat.recipientOrganisationId),
   ]);
   return NextResponse.json({ position, distributions });
 });

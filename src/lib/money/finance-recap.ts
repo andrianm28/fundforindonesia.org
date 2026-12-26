@@ -1,4 +1,8 @@
-import { Prisma, type PrismaClient, type Kind } from '@/generated/prisma/client';
+import { sql } from 'drizzle-orm';
+import { anyOf } from '@/db/any-of';
+import type { DrizzleWriter } from '@/db/reader';
+import { campaign, ledgerEntry } from '@/db/schema';
+import type { Kind } from '@/generated/prisma/client';
 
 /**
  * Rekap keuangan per periode x Kind x Campaign (ticket 79; PRD section 9,
@@ -183,7 +187,7 @@ export function wibMonthOf(now: Date): string {
   return `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-interface RawRow {
+type RawRow = {
   period: string;
   campaignId: string | null;
   account: string;
@@ -193,16 +197,17 @@ interface RawRow {
   hasManual: boolean;
   hasWithdrawal: boolean;
   isRefundFailure: boolean;
-  total: bigint | number;
-}
+  /** SUM of an integer column is a bigint, which pg returns as a string. */
+  total: string;
+};
 
 export async function financeRecap(
-  db: Pick<PrismaClient, '$queryRaw' | 'campaign'>,
+  db: Pick<DrizzleWriter, 'execute' | 'select'>,
   range: { from: string; to: string },
 ): Promise<FinanceRecap> {
   const { from, toExclusive } = parseRecapPeriod(range.from, range.to);
 
-  const raw = await db.$queryRaw<RawRow[]>(Prisma.sql`
+  const { rows: raw } = await db.execute<RawRow>(sql`
     SELECT period, "campaignId", account::text AS account, direction::text AS direction,
            "hasRefund", "hasPayout", "hasManual", "hasWithdrawal", "isRefundFailure", SUM(amount) AS total
     FROM (
@@ -215,7 +220,8 @@ export async function financeRecap(
              ("providerWithdrawalId" IS NOT NULL) AS "hasWithdrawal",
              ("transactionId" LIKE 'refund-failed-%') AS "isRefundFailure"
       FROM "LedgerEntry"
-      WHERE sandbox = false AND "createdAt" >= ${from} AND "createdAt" < ${toExclusive}
+      WHERE sandbox = false AND "createdAt" >= ${sql.param(from, ledgerEntry.createdAt)}
+        AND "createdAt" < ${sql.param(toExclusive, ledgerEntry.createdAt)}
     ) legs
     GROUP BY period, "campaignId", account, direction, "hasRefund", "hasPayout", "hasManual", "hasWithdrawal", "isRefundFailure"
   `);
@@ -235,7 +241,10 @@ export async function financeRecap(
 
   const ids = [...new Set([...byKey.values()].map((r) => r.campaignId).filter((x): x is string => !!x))];
   const campaigns = ids.length
-    ? await db.campaign.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, kind: true } })
+    ? await db
+        .select({ id: campaign.id, title: campaign.title, kind: campaign.kind })
+        .from(campaign)
+        .where(anyOf(campaign.id, ids))
     : [];
   const meta = new Map(campaigns.map((c) => [c.id, c]));
 

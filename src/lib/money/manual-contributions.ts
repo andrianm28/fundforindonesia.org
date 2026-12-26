@@ -1,3 +1,6 @@
+import { and, eq, inArray, isNotNull, sum, type SQL } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { ledgerEntry } from '@/db/schema';
 import type { ManualContribution, Prisma, PrismaClient } from '@/generated/prisma/client';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
 import {
@@ -614,22 +617,29 @@ export async function reverseManualContribution(
  * (assertCsrReconciles in ./impact.ts).
  */
 export async function programBooks(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleReader,
   programIds: string[],
 ): Promise<{ booked: number; explained: number }> {
-  const net = async (extra: Prisma.LedgerEntryWhereInput) => {
-    const rows = await tx.ledgerEntry.groupBy({
-      by: ['direction'] as const,
-      where: { programId: { in: programIds }, account: 'PROGRAM_BALANCE', sandbox: false, ...extra },
-      _sum: { amount: true },
-    });
+  const net = async (extra?: SQL) => {
+    const rows = await tx
+      .select({ direction: ledgerEntry.direction, total: sum(ledgerEntry.amount) })
+      .from(ledgerEntry)
+      .where(
+        and(
+          inArray(ledgerEntry.programId, programIds),
+          eq(ledgerEntry.account, 'PROGRAM_BALANCE'),
+          eq(ledgerEntry.sandbox, false),
+          extra,
+        ),
+      )
+      .groupBy(ledgerEntry.direction);
     let credits = 0;
     let debits = 0;
     for (const row of rows) {
-      if (row.direction === 'CREDIT') credits += row._sum.amount ?? 0;
-      if (row.direction === 'DEBIT') debits += row._sum.amount ?? 0;
+      if (row.direction === 'CREDIT') credits += Number(row.total ?? 0);
+      if (row.direction === 'DEBIT') debits += Number(row.total ?? 0);
     }
     return credits - debits;
   };
-  return { booked: await net({}), explained: await net({ manualContributionId: { not: null } }) };
+  return { booked: await net(), explained: await net(isNotNull(ledgerEntry.manualContributionId)) };
 }
