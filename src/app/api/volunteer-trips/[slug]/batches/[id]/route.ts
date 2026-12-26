@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
+import { volunteerTrip } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiser, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
@@ -39,10 +41,10 @@ export async function PATCH(
 
     const { slug, id } = await params;
 
-    const trip = await prisma.volunteerTrip.findUnique({
-      where: { slug },
-      select: { id: true, fundraiserId: true },
-    });
+    const [trip] = await db
+      .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.slug, slug));
 
     if (!trip) {
       return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });

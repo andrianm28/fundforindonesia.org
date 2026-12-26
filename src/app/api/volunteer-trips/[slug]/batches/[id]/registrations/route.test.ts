@@ -2,18 +2,37 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import { NextRequest } from 'next/server';
 import { verifyRegistrationResultToken } from '@/lib/money/registration-result-token';
 
-vi.mock('@/db', () => ({ db: { tag: 'db' } }));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findUnique: vi.fn() },
-    siteSetting: { findUnique: vi.fn().mockResolvedValue(null) },
-    paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-    payment: { create: vi.fn() },
-    escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-    chargeWriteFailure: { create: vi.fn() },
-  },
+const { mockTripFindUnique, mockPaymentCreate, mockChargeWriteFailureCreate, settings } = vi.hoisted(() => ({
+  mockTripFindUnique: vi.fn(),
+  mockPaymentCreate: vi.fn(),
+  mockChargeWriteFailureCreate: vi.fn(),
+  settings: { siteSetting: vi.fn(), paymentProviderSetting: vi.fn(), escrowHoldSetting: vi.fn() },
 }));
+vi.mock('@/db', async () => {
+  const { payment } = await import('@/db/schema');
+  return {
+    db: {
+      query: {
+        siteSetting: { findFirst: settings.siteSetting },
+        paymentProviderSetting: { findFirst: settings.paymentProviderSetting },
+        escrowHoldSetting: { findFirst: settings.escrowHoldSetting },
+      },
+      // The one select this route makes itself: the Trip by its slug.
+      select: () => ({
+        from: () => ({
+          where: async (where: unknown) => {
+            const row = await mockTripFindUnique(where);
+            return row ? [row] : [];
+          },
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values: async (values: unknown) =>
+          table === payment ? mockPaymentCreate(values) : mockChargeWriteFailureCreate(values),
+      }),
+    },
+  };
+});
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -41,7 +60,8 @@ vi.mock('@/lib/donations', () => ({
 }));
 
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
 import { holdRegistration } from '@/lib/volunteer/trip';
@@ -58,9 +78,6 @@ import {
 import { ESCROW_HOLD_DAYS } from '@/lib/money/escrow';
 import { POST } from './route';
 
-const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
-const mockPaymentCreate = prisma.payment.create as unknown as Mock;
-const mockChargeWriteFailureCreate = prisma.chargeWriteFailure.create as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 const mockGetPaymentProvider = getPaymentProvider as unknown as Mock;
 const mockHoldRegistration = holdRegistration as unknown as Mock;
@@ -89,7 +106,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     vi.stubEnv('NEXT_PUBLIC_VOLUNTEER_ENABLED', 'true');
     mockDonationsEnabled.mockReturnValue(true);
     mockSandboxInProductionReason.mockReturnValue(null);
-    (prisma.siteSetting.findUnique as unknown as Mock).mockResolvedValue(null);
+    settings.siteSetting.mockResolvedValue(null);
     mockGuard.mockResolvedValue(null);
     mockGetServerSession.mockResolvedValue({ user: { id: 'volunteer-1' } });
     mockTripFindUnique.mockResolvedValue({ id: 'trip-1' });
@@ -145,7 +162,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
   });
 
   it('refuses to charge the Trip Fee while an Admin has switched donations off, holding nothing (PKS ticket 01)', async () => {
-    (prisma.siteSetting.findUnique as unknown as Mock).mockResolvedValue({
+    settings.siteSetting.mockResolvedValue({
       key: 'operations',
       value: { donationsOpen: false, maintenance: { on: false, message: '' }, history: [] },
     });
@@ -186,7 +203,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
   ])('answers 503 in production, holding nothing, when the Admin chose %s (prd-compliance 39)', async (_label, row, env) => {
     vi.stubEnv('NODE_ENV', 'production');
     for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
-    (prisma.paymentProviderSetting.findFirst as unknown as Mock).mockResolvedValueOnce(row);
+    settings.paymentProviderSetting.mockResolvedValueOnce(row);
     const createCharge = vi.fn();
     mockGetPaymentProvider.mockReturnValue({ name: row.provider, method: 'qris_redirect', createCharge });
 
@@ -244,7 +261,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
 
   it('asks the module to hold a seat on the Batch of the URL Trip for the signed-in Volunteer', async () => {
     await POST(createRequest(), routeContext());
-    expect(mockTripFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { slug: 'some-slug' } }));
+    expect(mockTripFindUnique).toHaveBeenCalledWith(eq(volunteerTrip.slug, 'some-slug'));
     expect(mockHoldRegistration).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       batchId: 'batch-1',
@@ -257,15 +274,12 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     expect(response.status).toBe(201);
     expect(mockPaymentCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({
           registrationId: 'registration-1',
-          donationId: undefined,
           amount: 1_500_000,
           status: 'PENDING',
           // ADR 0027: a Trip Fee is yayasan money until a Trip can be marked commercial.
           merchantEntity: 'YAYASAN',
         }),
-      }),
     );
     expect(await response.json()).toMatchObject({ registrationId: 'registration-1', amount: 1_500_000 });
   });
@@ -296,9 +310,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
   it('stores the QRIS link on the Payment so "Lanjutkan pembayaran" can show it again (ticket 37)', async () => {
     await POST(createRequest(), routeContext());
     expect(mockPaymentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ redirectUrl: 'https://pay.sumopod.com/x', vaNumber: null }),
-      }),
+      expect.objectContaining({ redirectUrl: 'https://pay.sumopod.com/x', vaNumber: null }),
     );
   });
 
@@ -314,7 +326,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     });
     const response = await POST(createRequest(), routeContext());
     expect(mockPaymentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ redirectUrl: null }) }),
+      expect.objectContaining({ redirectUrl: null }),
     );
     expect(JSON.stringify(await response.json())).not.toContain(redirectUrl);
   });
@@ -331,9 +343,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     });
     await POST(createRequest({ paymentMethod: 'bank_transfer' }), routeContext());
     expect(mockPaymentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ redirectUrl: null, vaNumber: '8808123456' }),
-      }),
+      expect.objectContaining({ redirectUrl: null, vaNumber: '8808123456' }),
     );
   });
 
@@ -364,7 +374,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
       await POST(createRequest(), routeContext());
 
       expect(mockPaymentCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ provider: 'sumopod' }) }),
+        expect.objectContaining({ provider: 'sumopod' }),
       );
     }
   });
@@ -397,19 +407,17 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     // releasing on a different schedule than Donation, which is the exact
     // failure this guards against.
     expect(mockPaymentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ escrowHoldDays: ESCROW_HOLD_DAYS }),
-      }),
+      expect.objectContaining({ escrowHoldDays: ESCROW_HOLD_DAYS }),
     );
   });
 
   it('freezes the Admin-set default Escrow Hold, which a Trip (having no Category) takes (ticket 90)', async () => {
-    vi.mocked(prisma.escrowHoldSetting.findFirst).mockResolvedValueOnce({ days: 12 } as never);
+    settings.escrowHoldSetting.mockResolvedValueOnce({ days: 12 });
 
     await POST(createRequest(), routeContext());
 
     expect(mockPaymentCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ escrowHoldDays: 12 }) }),
+      expect.objectContaining({ escrowHoldDays: 12 }),
     );
   });
 
@@ -417,13 +425,13 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     vi.stubEnv('BETA_SANDBOX', 'true');
     await POST(createRequest(), routeContext());
     expect(mockPaymentCreate).toHaveBeenLastCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ sandbox: true }) }),
+      expect.objectContaining({ sandbox: true }),
     );
 
     vi.stubEnv('BETA_SANDBOX', '');
     await POST(createRequest(), routeContext());
     expect(mockPaymentCreate).toHaveBeenLastCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ sandbox: false }) }),
+      expect.objectContaining({ sandbox: false }),
     );
   });
 
@@ -467,8 +475,8 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
     const response = await POST(createRequest(), routeContext());
 
     expect(response.status).toBe(503);
-    expect(mockChargeWriteFailureCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    expect(mockChargeWriteFailureCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
         provider: 'sumopod',
         providerRef: 'registration-1',
         subjectType: 'registration',
@@ -476,7 +484,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
         amount: 1_500_000,
         errorMessage: expect.stringContaining('connection reset'),
       }),
-    });
+    );
   });
 
   it('never logs a raw Error or an email when the charge or the route fails', async () => {

@@ -1,13 +1,23 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/db', () => ({ db: { tag: 'db' } }));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findUnique: vi.fn() },
+// The slug lookup answers what `mockTripFindUnique` holds; the commands get `db` itself.
+const { mockTripFindUnique } = vi.hoisted(() => ({ mockTripFindUnique: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          const row = await mockTripFindUnique();
+          return row ? [row] : [];
+        },
+      }),
+    }),
   },
 }));
+
+// Batch cancel still runs on Prisma (drizzle-migration 07).
+vi.mock('@/lib/prisma', () => ({ prisma: { tag: 'prisma' } }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -33,7 +43,6 @@ import {
 import { NotAuthorizedError } from '@/lib/capacity';
 import { PATCH } from './route';
 
-const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 const mockEditBatch = editBatch as unknown as Mock;
 const mockCancelBatch = cancelBatch as unknown as Mock;

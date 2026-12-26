@@ -1,11 +1,18 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/db', () => ({ db: { tag: 'db' } }));
-
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findUnique: vi.fn() },
+// The slug lookup answers what `mockTripFindUnique` holds; the commands get `db` itself.
+const { mockTripFindUnique } = vi.hoisted(() => ({ mockTripFindUnique: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          const row = await mockTripFindUnique();
+          return row ? [row] : [];
+        },
+      }),
+    }),
   },
 }));
 
@@ -18,14 +25,12 @@ vi.mock('@/lib/volunteer/trip', () => ({
 }));
 
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { createBatch } from '@/lib/volunteer/trip';
 import { BatchFieldsInvalidError, TripNotAcceptingBatchesError } from '@/lib/volunteer-trip-errors';
 import { NotAuthorizedError } from '@/lib/capacity';
 import { POST } from './route';
 
-const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
 const mockCreateBatch = createBatch as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
+import { and, asc, count, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
+import { registration, volunteerBatch, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { PUBLIC_BATCH_SELECT, PUBLIC_TRIP_DETAIL_SELECT } from '@/lib/volunteer/trip-public';
@@ -34,10 +35,10 @@ export async function PATCH(
 
     const { slug } = await params;
 
-    const trip = await prisma.volunteerTrip.findUnique({
-      where: { slug },
-      select: { id: true, fundraiserId: true, status: true },
-    });
+    const [trip] = await db
+      .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId, status: volunteerTrip.status })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.slug, slug));
 
     if (!trip) {
       return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
@@ -70,18 +71,20 @@ export async function PATCH(
     // A plain edit changes no status, so it is judged by the write itself:
     // predicated on the editable statuses, never on the status read above,
     // which a submit or decision may have changed since.
-    const { count } = await prisma.volunteerTrip.updateMany({
-      where: { id: trip.id, status: { in: [...TRIP_EDITABLE_STATUSES] } },
-      data: fields,
-    });
-    if (count === 0) {
+    const editable = and(eq(volunteerTrip.id, trip.id), inArray(volunteerTrip.status, [...TRIP_EDITABLE_STATUSES]));
+    // Nothing to set writes nothing, not even updatedAt (Drizzle refuses an empty SET).
+    const written =
+      Object.keys(fields).length === 0
+        ? await db.select({ id: volunteerTrip.id }).from(volunteerTrip).where(editable)
+        : await db.update(volunteerTrip).set(fields).where(editable).returning({ id: volunteerTrip.id });
+    if (written.length === 0) {
       return NextResponse.json(
         { error: 'Trip tidak bisa diedit pada status ini' },
         { status: 400 },
       );
     }
 
-    const updated = await prisma.volunteerTrip.findUnique({ where: { id: trip.id } });
+    const [updated] = await db.select().from(volunteerTrip).where(eq(volunteerTrip.id, trip.id));
     return NextResponse.json({ trip: updated });
   } catch (error) {
     const refusal = refusalResponse(error);
@@ -98,23 +101,27 @@ export async function GET(
   try {
     const { slug } = await params;
 
-    const trip = await prisma.volunteerTrip.findUnique({ where: { slug }, select: PUBLIC_TRIP_DETAIL_SELECT });
+    const trip = await db.query.volunteerTrip.findFirst({
+      where: eq(volunteerTrip.slug, slug),
+      columns: PUBLIC_TRIP_DETAIL_SELECT,
+    });
 
     if (!trip || trip.status !== 'ACTIVE') {
       return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
     }
 
-    const batches = await prisma.volunteerBatch.findMany({
-      where: { tripId: trip.id, status: 'OPEN' },
-      select: PUBLIC_BATCH_SELECT,
-      orderBy: { startDate: 'asc' },
+    const batches = await db.query.volunteerBatch.findMany({
+      where: and(eq(volunteerBatch.tripId, trip.id), eq(volunteerBatch.status, 'OPEN')),
+      columns: PUBLIC_BATCH_SELECT,
+      orderBy: asc(volunteerBatch.startDate),
     });
 
     const batchesWithRemaining = await Promise.all(
       batches.map(async (batch) => {
-        const occupied = await prisma.registration.count({
-          where: { batchId: batch.id, status: { in: ['HOLD', 'CONFIRMED'] } },
-        });
+        const [{ occupied }] = await db
+          .select({ occupied: count() })
+          .from(registration)
+          .where(and(eq(registration.batchId, batch.id), inArray(registration.status, ['HOLD', 'CONFIRMED'])));
         return { ...batch, remainingQuota: Math.max(0, batch.maxQuota - occupied) };
       }),
     );
