@@ -1,17 +1,38 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe as vitestDescribe, it, expect, vi, beforeAll, beforeEach, afterAll, type Mock } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { Client } from 'pg';
+import {
+  campaign,
+  donation,
+  ledgerEntry,
+  manualContribution,
+  payment,
+  payout,
+  providerWithdrawal,
+  refund,
+  registration,
+  volunteerBatch,
+} from '@/db/schema';
+import { appDrizzleOver, createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../../../tests/support/end-pool';
 import { NextRequest } from 'next/server';
 import { GET } from './route';
 import { DEFERRED_ESCROW_WATCHDOG_DAYS } from '@/lib/money/escrow';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-// Mock prisma wholesale, matching the rest of the money layer's route tests.
-// The fake tx below implements ledgerEntry.groupBy/findMany for real, so
-// findUnbalancedTransactions and the report's own aggregation run against
-// actual rows rather than a hand-fed result.
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    $transaction: vi.fn(),
+const state = vi.hoisted(() => ({ db: undefined as { transaction: (...args: never[]) => unknown } | undefined }));
+const mockTransaction = vi.hoisted(() => vi.fn());
+
+// The report runs its real statements on a real Postgres; `mockTransaction`
+// only records that it was asked for.
+vi.mock('@/db', () => ({
+  db: {
+    transaction: (...args: never[]) => {
+      mockTransaction();
+      return state.db!.transaction(...args);
+    },
   },
 }));
 
@@ -19,11 +40,8 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
-import { ledgerGroupBy } from '../../../../../tests/support/ledger-group-by';
 
-const mockTransaction = prisma.$transaction as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 
 type LedgerRow = {
@@ -61,11 +79,8 @@ type PaymentRow = {
   providerFee?: number;
   /**
    * Payment.platformFee, the Platform Fee the platform kept (prd-compliance
-   * 17). Left optional and passed through to the route untouched, so a
-   * fixture can be any of the three shapes this report has to survive: a
-   * charged fee (a number), an explicit null, and no field at all. The route
-   * reads the last two as 0, the same absence platformFeePortionFor
-   * (./ledger.ts) documents for every other reader of this column.
+   * 17). The column is NOT NULL DEFAULT 0, so a fixture that leaves it out or
+   * states null is written as 0.
    */
   platformFee?: number | null;
   status?: string;
@@ -118,55 +133,7 @@ type ManualContributionRow = {
   createdAt?: Date;
 };
 
-/**
- * Handles the `{ not }`, `{ in }`, `{ notIn }` and `{ lte }` Prisma filter
- * shapes this route's queries use. Any other object is refused outright
- * instead of being compared for equality: a filter this fake does not know
- * would match nothing, silently dropping every row, and a test about what the
- * report leaves OUT would then pass for want of any input at all.
- */
-function matchesWhere(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([k, v]) => {
-    // Boolean combinators (ticket 92: the "Payment yang dihitung" filters use
-    // AND / NOT / OR), and a nested relation filter such as
-    // `donation: { campaignId: { in: [...] } }`, matched against the row's own
-    // relation object.
-    if (k === 'AND') return (v as Record<string, unknown>[]).every((w) => matchesWhere(row, w));
-    if (k === 'OR') return (v as Record<string, unknown>[]).some((w) => matchesWhere(row, w));
-    if (k === 'NOT') return !matchesWhere(row, v as Record<string, unknown>);
-    // A fixture row without merchantEntity is a yayasan row, as the backfill made every real one.
-    const rowValue = row[k] ?? (k === 'sandbox' ? false : k === 'merchantEntity' ? 'YAYASAN' : null);
-    const OPERATORS = ['not', 'in', 'notIn', 'lte'];
-    if (
-      v &&
-      typeof v === 'object' &&
-      !(v instanceof Date) &&
-      !Array.isArray(v) &&
-      !OPERATORS.some((op) => op in (v as Record<string, unknown>)) &&
-      rowValue !== null &&
-      typeof rowValue === 'object'
-    ) {
-      return matchesWhere(rowValue as Record<string, unknown>, v as Record<string, unknown>);
-    }
-    if (v && typeof v === 'object' && !(v instanceof Date)) {
-      if ('not' in (v as Record<string, unknown>)) return rowValue !== (v as { not: unknown }).not;
-      if ('in' in (v as Record<string, unknown>)) return (v as { in: unknown[] }).in.includes(rowValue);
-      if ('notIn' in (v as Record<string, unknown>)) return !(v as { notIn: unknown[] }).notIn.includes(rowValue);
-      if ('lte' in (v as Record<string, unknown>)) {
-        return rowValue != null && (rowValue as Date) <= (v as { lte: Date }).lte;
-      }
-      throw new Error(`matchesWhere has no support for the filter on "${k}": ${JSON.stringify(v)}`);
-    }
-    return rowValue === v;
-  });
-}
-
-/**
- * Minimal in-memory stand-in for the transaction client the route wraps its
- * whole report in. groupBy is the shared simulation
- * (tests/support/ledger-group-by.ts), given this file's own `matchesWhere`
- * because a reconcile report filters on `lte` and `in`, not just equality.
- */
+/** The fixtures one test states; `seed` writes them as the rows the report reads. */
 function makeTx(options: {
   ledgerRows?: LedgerRow[];
   payouts?: PayoutRow[];
@@ -176,188 +143,113 @@ function makeTx(options: {
   manualContributions?: ManualContributionRow[];
   providerWithdrawals?: ProviderWithdrawalRow[];
 } = {}) {
-  const rows = options.ledgerRows ?? [];
-  const payouts = options.payouts ?? [];
-  const payments = options.payments ?? [];
-  const refunds = options.refunds ?? [];
-  const campaigns = options.campaigns ?? [];
-  const manualContributions = options.manualContributions ?? [];
-  const providerWithdrawals = options.providerWithdrawals ?? [];
+  return options;
+}
 
-  return {
-    ledgerEntry: {
-      groupBy: vi.fn(
-        ledgerGroupBy(rows, {
-          matches: (row, where) => matchesWhere(row as never as Record<string, unknown>, where),
-        }),
-      ),
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        rows.filter((r) => matchesWhere(r as never as Record<string, unknown>, where)),
-      ),
-    },
-    payment: {
-      // Backs two different call shapes in the route: `id: { in: [...] }`
-      // (PROVIDER_FEE attribution) and `escrowReleasedAt: { not: null }`
-      // (the strandedEscrow safety net) -- matchesWhere handles both, and
-      // returning every field regardless of which `select` was requested is
-      // harmless since each call site only reads the fields it asked for.
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-        // Default escrowReleasedAt to null (as a real, unreleased Payment
-        // row would have) rather than leaving it undefined, so `{ not: null
-        // }` correctly excludes a fixture that never mentioned the field.
-        // donationId/registrationId are also computed here, before
-        // filtering, so a `where` clause on either (e.g.
-        // `registrationId: { not: null }`, the orphanedCancelledRegistration
-        // Payments query) matches against them the same way Prisma would
-        // against real columns, not just the raw fixture's proxy fields.
-        const normalized = payments.map((p) => {
-          const isTrip = p.volunteerTripId != null;
-          const isCampaign = p.campaignId != null;
-          return {
-            ...p,
-            sandbox: p.sandbox ?? false,
-            donation: isCampaign ? { campaignId: p.campaignId } : null,
-            escrowReleasedAt: p.escrowReleasedAt ?? null,
-            donationId: isCampaign ? `donation-for-${p.id}` : null,
-            registrationId: isTrip ? `registration-for-${p.id}` : null,
-          };
-        });
-        return normalized
-          .filter((p) => matchesWhere(p as never as Record<string, unknown>, where))
-          .map((p) => {
-            // A payment fixture is registration-linked (Trip Fee) when it
-            // sets volunteerTripId instead of campaignId -- mirrors the
-            // real schema's exactly-one-of donationId/registrationId. A
-            // fixture with neither set simulates the anomalous, no-subject
-            // row assertExactlyOnePaymentSubject should have prevented at
-            // creation (reconcile's subjectlessPayments safety net).
-            const isTrip = p.volunteerTripId != null;
-            const isCampaign = p.campaignId != null;
-            return {
-              id: p.id,
-              amount: p.amount ?? 0,
-              providerFee: p.providerFee ?? 0,
-              // Passed through raw -- undefined for a fixture that never
-              // mentions the field, exactly as a Prisma row would look if the
-              // field were not selected -- rather than defaulted to 0 like
-              // amount and providerFee above. That is the input that matters:
-              // `x - undefined` is NaN, where `x - null` quietly coerces to 0
-              // and needs no guard at all, so a harness that supplied 0 (or
-              // null) here would let an unguarded subtraction read as green
-              // here while the report emitted `residual: null` for real.
-              platformFee: p.platformFee,
-              escrowReleaseAt: p.escrowReleaseAt ?? null,
-              donationId: p.donationId,
-              registrationId: p.registrationId,
-              donation: isCampaign
-                ? {
-                    campaignId: p.campaignId,
-                    campaign: {
-                      lifecycleStatus: p.campaignLifecycleStatus ?? 'ACTIVE',
-                      deadline: p.campaignDeadline ?? null,
-                    },
-                  }
-                : null,
-              registration: isTrip ? { status: p.registrationStatus ?? 'CONFIRMED', batch: { tripId: p.volunteerTripId } } : null,
-              // Nested relation select, backing the deferredEscrowWatchdog
-              // query -- reads off the same `refunds` fixture array
-              // refund.findMany below reads, joined by paymentId.
-              refunds: refunds
-                .filter((r) => r.paymentId === p.id)
-                .map((r) => ({ id: r.id, status: r.status ?? 'REQUESTED' })),
-            };
-          });
-      }),
-    },
-    refund: {
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        refunds
-          .filter((r) => matchesWhere(r as never as Record<string, unknown>, where))
-          .map((r) => {
-            const payment = payments.find((p) => p.id === r.paymentId);
-            const isTrip = payment?.volunteerTripId != null;
-            const isCampaign = payment?.campaignId != null;
-            return {
-              id: r.id,
-              paymentId: r.paymentId,
-              amount: r.amount ?? 0,
-              reason: r.reason ?? 'Test refund reason',
-              requestedById: r.requestedById ?? 'requester-1',
-              createdAt: r.createdAt ?? new Date('2026-01-01T00:00:00.000Z'),
-              payment: payment
-                ? {
-                    donationId: isCampaign ? `donation-for-${payment.id}` : null,
-                    registrationId: isTrip ? `registration-for-${payment.id}` : null,
-                    donation: isCampaign ? { campaignId: payment.campaignId } : null,
-                    registration: isTrip ? { batch: { tripId: payment.volunteerTripId } } : null,
-                  }
-                : null,
-            };
-          }),
-      ),
-    },
-    campaign: {
-      // Defaults `kind` to DONATION, as the column does, so a fixture that
-      // never mentions it is an ordinary social-fundraising Campaign rather than
-      // one whose `kind: 'DONATION'` predicate silently matches nothing.
-      findMany: vi.fn(async () => campaigns.map((c) => ({ ...c, kind: c.kind ?? 'DONATION' }))),
-    },
-    donation: {
-      // A Donation only ever exists as the subject of a Payment, so the fake
-      // derives them from the payments fixture using the same
-      // `donation-for-<paymentId>` convention payment.findMany above already
-      // uses, rather than asking every test to spell out a second fixture list.
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        payments
-          .filter((p) => p.campaignId != null)
-          .map((p) => ({ id: `donation-for-${p.id}`, campaignId: p.campaignId }))
-          .filter((d) => matchesWhere(d as never as Record<string, unknown>, where)),
-      ),
-    },
-    providerWithdrawal: {
-      // `where` is optional the way it is in Prisma: the per-provider
-      // reconciliation asks for every recorded sweep and only supplies an
-      // orderBy, so the fake has to treat a missing filter as no filter rather
-      // than reaching for undefined.
-      findMany: vi.fn(async ({ where }: { where?: Record<string, unknown> } = {}) =>
-        providerWithdrawals.filter((w) => matchesWhere(w as never as Record<string, unknown>, where ?? {})),
-      ),
-    },
-    manualContribution: {
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-        // status defaults to PENDING, as the column does, so a fixture that
-        // never mentions it is a real queued contribution rather than a row
-        // whose `status: 'PENDING'` predicate silently matches nothing.
-        const normalized = manualContributions.map((m) => ({
-          campaignId: null,
-          programId: null,
-          ...m,
-          status: m.status ?? 'PENDING',
-          createdAt: m.createdAt ?? new Date('2026-01-01T00:00:00.000Z'),
-        }));
-        return normalized.filter((m) => matchesWhere(m as never as Record<string, unknown>, where));
-      }),
-    },
-    payout: {
-      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        payouts
-          .filter((p) => matchesWhere(p as never as Record<string, unknown>, where))
-          .map((p) => ({
-            id: p.id,
-            campaignId: p.campaignId,
-            volunteerTripId: p.volunteerTripId ?? null,
-            amount: p.amount,
-            providerRef: p.providerRef,
-            approvedAt: p.approvedAt,
-          })),
-      ),
-    },
-  };
+const TABLES = ['Campaign', 'Donation', 'Payment', 'Refund', 'LedgerEntry', 'Payout', 'ManualContribution', 'ProviderWithdrawal', 'Registration', 'VolunteerBatch'];
+
+/**
+ * A fixture states only the columns a check reads; the rest are filled here. A
+ * Campaign that only a payment names is a Demo one, so it stays out of the
+ * collectedAmount comparison, as a Campaign the test did not list.
+ */
+async function seed(options: ReturnType<typeof makeTx>): Promise<void> {
+  if (!TEST_DATABASE_URL) return;
+  const { ledgerRows = [], payouts = [], payments = [], refunds = [], campaigns = [], manualContributions = [], providerWithdrawals = [] } = options;
+  await rows.execute(sql.raw(`TRUNCATE ${TABLES.map((t) => `"${t}"`).join(', ')} CASCADE`));
+
+  const listed = new Map(campaigns.map((c) => [c.id, c]));
+  const named = new Map(payments.filter((p) => p.campaignId != null).map((p) => [p.campaignId!, p]));
+  for (const id of new Set([...listed.keys(), ...named.keys()])) {
+    const c = listed.get(id);
+    await rows.insert(campaign).values({
+      id, slug: id, title: c?.title ?? id, description: 'd', story: 's', coverImage: '/a.jpg', targetAmount: 1,
+      category: 'bencana', creatorId: 'u', collectedAmount: c?.collectedAmount ?? 0, isDemo: c ? (c.isDemo ?? false) : true,
+      kind: (c?.kind ?? 'DONATION') as 'DONATION',
+      lifecycleStatus: (named.get(id)?.campaignLifecycleStatus ?? 'ACTIVE') as 'ACTIVE',
+      deadline: named.get(id)?.campaignDeadline ?? null,
+    });
+  }
+
+  for (const p of payments) {
+    const donationId = p.campaignId != null ? `donation-for-${p.id}` : null;
+    const registrationId = p.volunteerTripId != null ? `registration-for-${p.id}` : null;
+    if (donationId) await rows.insert(donation).values({ id: donationId, campaignId: p.campaignId!, amount: p.amount ?? 0, paymentMethod: 'qris' });
+    if (registrationId) {
+      await rows.insert(volunteerBatch)
+        .values({ id: `batch-${p.volunteerTripId}`, tripId: p.volunteerTripId!, startDate: new Date(), endDate: new Date(), registrationDeadline: new Date(), maxQuota: 9, minQuota: 1 })
+        .onConflictDoNothing();
+      await rows.insert(registration).values({
+        id: registrationId, batchId: `batch-${p.volunteerTripId}`, volunteerId: p.id,
+        status: (p.registrationStatus ?? 'CONFIRMED') as 'CONFIRMED', holdExpiresAt: new Date(),
+      });
+    }
+    await rows.insert(payment).values({
+      id: p.id, donationId, registrationId, provider: 'mock', method: 'qris', providerRef: p.id,
+      amount: p.amount ?? 0, providerFee: p.providerFee ?? 0, platformFee: p.platformFee ?? undefined,
+      status: p.status as 'PAID' | undefined, sandbox: p.sandbox ?? false,
+      escrowReleaseAt: p.escrowReleaseAt ?? null, escrowReleasedAt: p.escrowReleasedAt ?? null,
+    });
+  }
+
+  for (const r of refunds) {
+    await rows.insert(refund).values({
+      id: r.id, paymentId: r.paymentId, status: r.status as 'REQUESTED' | undefined, amount: r.amount ?? 0,
+      reason: r.reason ?? 'Test refund reason', requestedById: r.requestedById ?? 'requester-1',
+      createdAt: r.createdAt ?? new Date('2026-01-01T00:00:00.000Z'),
+    });
+  }
+
+  const legs = new Map<string, number>();
+  for (const row of ledgerRows) {
+    const legIndex = legs.get(row.transactionId) ?? 0;
+    legs.set(row.transactionId, legIndex + 1);
+    await rows.insert(ledgerEntry).values({ ...row, legIndex } as typeof ledgerEntry.$inferInsert);
+  }
+  for (const p of payouts) {
+    await rows.insert(payout).values({ ...p, status: p.status as 'APPROVED', bankAccountId: 'bank', description: 'd', requestedById: 'u' });
+  }
+  for (const m of manualContributions) {
+    await rows.insert(manualContribution).values({
+      ...m, status: (m.status ?? 'PENDING') as 'PENDING', createdAt: m.createdAt ?? new Date('2026-01-01T00:00:00.000Z'),
+    });
+  }
+  for (const w of providerWithdrawals) await rows.insert(providerWithdrawal).values(w);
 }
 
 function createRequest(): NextRequest {
   return new NextRequest('http://localhost:3000/api/admin/reconcile');
 }
+
+const describe = Object.assign(vitestDescribe.skipIf(!TEST_DATABASE_URL), { each: vitestDescribe.each });
+if (!TEST_DATABASE_URL) {
+  console.warn('[reconcile route] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+}
+
+let world: RealDrizzleDb;
+let app: ReturnType<typeof appDrizzleOver>;
+let seeder: Client;
+let rows: NodePgDatabase;
+
+beforeAll(async () => {
+  if (!TEST_DATABASE_URL) return;
+  useFieldKeys();
+  world = await createRealDrizzleDb('reconcile_route');
+  const url = world.pool.options.connectionString!;
+  app = appDrizzleOver(url);
+  state.db = app.db as never;
+  seeder = new Client({ connectionString: url });
+  await seeder.connect();
+  // Referential triggers off: a fixture names only the rows the report reads.
+  await seeder.query('SET session_replication_role = replica');
+  rows = drizzle({ client: seeder });
+}, 120_000);
+
+afterAll(async () => {
+  await seeder?.end();
+  if (app) await endPool(app.pool);
+  await world?.drop();
+});
 
 describe('GET /api/admin/reconcile', () => {
   beforeEach(() => {
@@ -397,7 +289,7 @@ describe('GET /api/admin/reconcile', () => {
       ],
       campaigns: [{ id: 'campaign-1', title: 'Campaign One', collectedAmount: 100_000 }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -422,7 +314,7 @@ describe('GET /api/admin/reconcile', () => {
         { transactionId: 'bad-1', direction: 'DEBIT', amount: 50_000, account: 'ESCROW_HOLD', campaignId: 'campaign-1' },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -438,7 +330,7 @@ describe('GET /api/admin/reconcile', () => {
         { transactionId: 't1', direction: 'DEBIT', amount: 10_000, account: 'CAMPAIGN_BALANCE', campaignId: 'campaign-1' },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -461,7 +353,7 @@ describe('GET /api/admin/reconcile', () => {
       // real finding, not pre-ledger noise.
       campaigns: [{ id: 'campaign-1', title: 'Campaign One', collectedAmount: 130_000 }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -489,7 +381,7 @@ describe('GET /api/admin/reconcile', () => {
       ],
       payments: [{ id: 'payment-1', volunteerTripId: 'trip-1' }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
@@ -506,7 +398,7 @@ describe('GET /api/admin/reconcile', () => {
       // bumps collectedAmount and never touches the ledger.
       campaigns: [{ id: 'campaign-1', title: 'Wallet-funded Campaign', collectedAmount: 500_000 }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -531,7 +423,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'demo-1', title: 'Bantu Korban Bencana (contoh)', collectedAmount: 25_000_000, isDemo: true },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -578,7 +470,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'campaign-2', title: 'Charged a Platform Fee, collectedAmount wrong', collectedAmount: 130_000 },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -605,7 +497,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'demo-1', title: 'Demo Campaign', collectedAmount: 25_000_000, isDemo: true },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -645,7 +537,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'payment-1', campaignId: 'campaign-1', amount: 100_000, providerFee: 0, escrowReleasedAt: new Date('2026-08-10') },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -698,7 +590,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'payment-2', campaignId: 'campaign-2', amount: 100_000, providerFee: 5_000, platformFee: 2_500, escrowReleasedAt: new Date('2026-08-10') },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -750,7 +642,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'payment-2', campaignId: 'campaign-2', amount: 100_000, providerFee: 0, platformFee: null, escrowReleasedAt: new Date('2026-08-10') },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -785,7 +677,7 @@ describe('GET /api/admin/reconcile', () => {
       ],
       refunds: [{ id: 'refund-1', paymentId: 'payment-1' }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -806,7 +698,7 @@ describe('GET /api/admin/reconcile', () => {
         { id: 'payment-1', campaignId: 'campaign-1', amount: 100_000, providerFee: 0, escrowReleasedAt: new Date('2026-08-10') },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -838,7 +730,7 @@ describe('GET /api/admin/reconcile', () => {
       ],
       refunds: [{ id: 'refund-1', paymentId: 'payment-1', status: 'REQUESTED' }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -868,7 +760,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -900,7 +792,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -930,7 +822,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -952,7 +844,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -973,7 +865,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1004,7 +896,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1039,7 +931,7 @@ describe('GET /api/admin/reconcile', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1053,7 +945,7 @@ describe('GET /api/admin/reconcile', () => {
       payments: [{ id: 'payment-1', campaignId: 'campaign-1' }],
       refunds: [{ id: 'refund-1', paymentId: 'payment-1', status: 'REQUESTED', amount: 50_000, reason: 'Donor overpaid', requestedById: 'admin-1', createdAt: new Date('2026-02-01T00:00:00.000Z') }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1068,6 +960,7 @@ describe('GET /api/admin/reconcile', () => {
         createdAt: '2026-02-01T00:00:00.000Z',
         campaignId: 'campaign-1',
         volunteerTripId: null,
+        sandbox: false,
       },
     ]);
   });
@@ -1077,7 +970,7 @@ describe('GET /api/admin/reconcile', () => {
       payments: [{ id: 'payment-2', volunteerTripId: 'trip-1' }],
       refunds: [{ id: 'refund-2', paymentId: 'payment-2', status: 'REQUESTED', amount: 250_000, reason: 'Registration cancelled', requestedById: 'volunteer-1', createdAt: new Date('2026-02-02T00:00:00.000Z') }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1092,6 +985,7 @@ describe('GET /api/admin/reconcile', () => {
         createdAt: '2026-02-02T00:00:00.000Z',
         campaignId: null,
         volunteerTripId: 'trip-1',
+        sandbox: false,
       },
     ]);
   });
@@ -1101,7 +995,7 @@ describe('GET /api/admin/reconcile', () => {
       payments: [{ id: 'payment-3', campaignId: 'campaign-1' }],
       refunds: [{ id: 'refund-3', paymentId: 'payment-3', status: 'APPROVED', amount: 10_000 }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1111,7 +1005,7 @@ describe('GET /api/admin/reconcile', () => {
 
   it('returns an empty pendingRefunds array, not an absent field, when there are no pending refunds', async () => {
     const tx = makeTx({});
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1123,7 +1017,7 @@ describe('GET /api/admin/reconcile', () => {
     const tx = makeTx({
       payments: [{ id: 'payment-4', volunteerTripId: 'trip-1', status: 'PAID', registrationStatus: 'CANCELLED' }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1138,7 +1032,7 @@ describe('GET /api/admin/reconcile', () => {
       payments: [{ id: 'payment-5', volunteerTripId: 'trip-1', status: 'PAID', registrationStatus: 'CANCELLED' }],
       refunds: [{ id: 'refund-5', paymentId: 'payment-5', status: 'REQUESTED' }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1151,7 +1045,7 @@ describe('GET /api/admin/reconcile', () => {
       payments: [{ id: 'payment-6', volunteerTripId: 'trip-1', status: 'PAID', registrationStatus: 'CANCELLED' }],
       refunds: [{ id: 'refund-6', paymentId: 'payment-6', status: 'REJECTED' }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1165,7 +1059,7 @@ describe('GET /api/admin/reconcile', () => {
     const tx = makeTx({
       payments: [{ id: 'payment-7', volunteerTripId: 'trip-1', status: 'PAID' }],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1189,7 +1083,7 @@ describe('GET /api/admin/reconcile -- Manual Contributions (prd-compliance 34)',
         { id: 'mc-2', programId: 'program-1', amount: 500_000_000, proofReference: 'invoice.pdf', recordedById: 'admin-3' },
       ],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const body = await response.json();
@@ -1223,7 +1117,7 @@ describe('GET /api/admin/reconcile -- Manual Contributions (prd-compliance 34)',
           { id: 'mc-1', campaignId: 'campaign-1', amount: 250_000, proofReference: 'bukti.pdf', recordedById: 'admin-1', status },
         ],
       });
-      mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+      await seed(tx);
 
       const body = await (await GET(createRequest())).json();
 
@@ -1256,7 +1150,7 @@ describe('GET /api/admin/reconcile -- Manual Contributions (prd-compliance 34)',
         },
       ],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const body = await (await GET(createRequest())).json();
 
@@ -1302,7 +1196,7 @@ describe('GET /api/admin/reconcile -- Manual Contributions (prd-compliance 34)',
         },
       ],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const body = await (await GET(createRequest())).json();
 
@@ -1332,7 +1226,7 @@ describe('GET /api/admin/reconcile -- Manual Contributions (prd-compliance 34)',
         },
       ],
     });
-    mockTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const body = await (await GET(createRequest())).json();
 
@@ -1349,7 +1243,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
 
   it('reports an empty tripNegativeBalances when there are no trip-scoped ledger entries at all', async () => {
     const tx = makeTx();
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1363,7 +1257,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
         { transactionId: 't1', direction: 'DEBIT', amount: 10_000, account: 'ESCROW_HOLD', campaignId: null, volunteerTripId: 'trip-1' },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1379,7 +1273,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
         { transactionId: 't1', direction: 'CREDIT', amount: 10_000, account: 'TRIP_BALANCE', campaignId: null, volunteerTripId: 'trip-2' },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1393,7 +1287,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
         { transactionId: 't1', direction: 'DEBIT', amount: 10_000, account: 'CAMPAIGN_BALANCE', campaignId: 'campaign-1' },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1418,7 +1312,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1449,7 +1343,7 @@ describe('GET /api/admin/reconcile -- trip-scoped checks', () => {
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1485,7 +1379,7 @@ describe('GET /api/admin/reconcile -- registration-linked (trip) payments', () =
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1533,7 +1427,7 @@ describe('GET /api/admin/reconcile -- registration-linked (trip) payments', () =
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1556,7 +1450,7 @@ describe('GET /api/admin/reconcile -- registration-linked (trip) payments', () =
       ],
       refunds: [{ id: 'refund-1', paymentId: 'payment-1', status: 'REQUESTED' }],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1586,7 +1480,7 @@ describe('GET /api/admin/reconcile -- registration-linked (trip) payments', () =
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -1698,7 +1592,7 @@ describe('GET /api/admin/reconcile -- a Refund that ended without paying the Don
 
   async function reportFor(options: Parameters<typeof makeTx>[0]) {
     const tx = makeTx(options);
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
     return response.json();
@@ -1955,7 +1849,7 @@ describe('GET /api/admin/reconcile -- subjectless payments (data-integrity safet
         { id: 'payment-1', amount: 100_000, providerFee: 0, escrowReleasedAt: new Date('2026-08-10') },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
@@ -1979,7 +1873,7 @@ describe('GET /api/admin/reconcile -- subjectless payments (data-integrity safet
         },
       ],
     });
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
@@ -1992,7 +1886,7 @@ describe('GET /api/admin/reconcile -- subjectless payments (data-integrity safet
 
   it('reports an empty subjectlessPayments on a clean ledger', async () => {
     const tx = makeTx();
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
 
     const response = await GET(createRequest());
     const data = await response.json();
@@ -2045,7 +1939,7 @@ describe('GET /api/admin/reconcile -- the Provider Balance and the sweep to the 
 
   async function reportFor(options: Parameters<typeof makeTx>[0]) {
     const tx = makeTx(options);
-    mockTransaction.mockImplementation((cb: (tx: unknown) => unknown) => cb(tx));
+    await seed(tx);
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
     return response.json();
@@ -2140,6 +2034,7 @@ describe('GET /api/admin/reconcile -- the Provider Balance and the sweep to the 
             amount: 750_000,
             destinationName: 'Yayasan Sehat Mandiri',
             collectingEntityId: 'org-1',
+            merchantEntity: 'YAYASAN',
             providerBalanceBefore: 1_200_000,
             providerBalanceAfter: 450_000,
             providerMovedBy: 750_000,
@@ -2338,7 +2233,7 @@ describe('GET /api/admin/reconcile -- Payment yang dihitung (ticket rilis-1-bend
   }
 
   async function report(tx: ReturnType<typeof makeTx>) {
-    mockTransaction.mockImplementation((cb: (t: unknown) => unknown) => cb(tx));
+    await seed(tx);
     const response = await GET(createRequest());
     expect(response.status).toBe(200);
     return response.json();

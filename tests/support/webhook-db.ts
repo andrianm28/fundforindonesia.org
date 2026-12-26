@@ -50,6 +50,8 @@ function whereOf(condition: SQL): Args {
     where[name!] = key ? { [key]: value(n!) } : value(n!);
   });
   read(`${column} in \\(([$\\d, ]+)\\)`, (name, list) => (where[name!] = { in: listed(list!) }));
+  // One array parameter (src/db/any-of.ts).
+  read(`${column} = any\\(\\$(\\d+)\\)`, (name, n) => (where[name!] = { in: value(n!) }));
   read(`${column} @> \\$(\\d+)`, (name, n) => (where[name!] = { has: value(n!) }));
   read(`${column} is null`, (name) => (where[name!] = null));
   read(`${column} is not null`, (name) => (where[name!] = { not: null }));

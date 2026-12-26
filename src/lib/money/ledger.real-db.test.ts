@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { sql } from 'drizzle-orm';
+import { asc, eq, sql, type SQL } from 'drizzle-orm';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@/generated/prisma/client';
@@ -18,7 +18,7 @@ import {
   type LedgerLeg,
   type PostOptions,
 } from './ledger';
-import { ledgerWhereWithoutUncountedPayments } from './counted-payment';
+import { ledgerWithoutUncountedPayments } from './counted-payment';
 import { createRealDrizzleDb, TEST_DATABASE_URL, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
@@ -198,14 +198,16 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       collection: await collectionAccountBalance(tx),
       collectionSandbox: await collectionAccountBalance(tx, true),
       collectionYayasan: await collectionAccountBalance(tx, false, 'YAYASAN'),
-      providers: await providerBalances(tx),
-      providersYayasan: await providerBalances(tx, false, 'YAYASAN'),
-      providersSandbox: await providerBalances(tx, true),
     });
 
     const drizzle = await world.db.transaction((tx) => reads(tx));
     expect(drizzle).toEqual(await prisma.$transaction((tx) => reads(tx)));
-    expect(drizzle).toEqual({
+    const providers = {
+      providers: await providerBalances(world.db),
+      providersYayasan: await providerBalances(world.db, false, 'YAYASAN'),
+      providersSandbox: await providerBalances(world.db, true),
+    };
+    expect({ ...drizzle, ...providers }).toEqual({
       campaign: 700,
       campaignSandbox: 11,
       escrow: 500,
@@ -230,7 +232,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     });
   });
 
-  it('finds the same unbalanced transactions through both clients', async () => {
+  it('finds the unbalanced transactions', async () => {
     await viaDrizzle(settlement, { merchantEntity: 'YAYASAN', transactionId: 'balanced' });
     await world.db.insert(ledgerEntry).values([
       { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 10, transactionId: 'broken', legIndex: 0 },
@@ -238,7 +240,6 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     ]);
     const expected = [{ transactionId: 'broken', debits: 10, credits: 4 }];
     expect(await findUnbalancedTransactions(world.db)).toEqual(expected);
-    expect(await findUnbalancedTransactions(prisma)).toEqual(expected);
   });
 
   it('leaves out the entries of uncounted Payments', async () => {
@@ -269,12 +270,12 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       entry('live-refund', { refundId: 'refund-live' }),
     ]);
 
-    const kept = async (where?: Parameters<typeof ledgerWhereWithoutUncountedPayments>[1]) => {
-      const scope = where ?? {};
-      const rows = await prisma.ledgerEntry.findMany({
-        where: await ledgerWhereWithoutUncountedPayments(prisma, scope),
-        orderBy: { memo: 'asc' },
-      });
+    const kept = async (scope?: SQL) => {
+      const rows = await world.db
+        .select({ memo: ledgerEntry.memo })
+        .from(ledgerEntry)
+        .where(await ledgerWithoutUncountedPayments(world.db, scope))
+        .orderBy(asc(ledgerEntry.memo));
       return rows.map((r) => r.memo);
     };
     expect(await kept()).toHaveLength(6);
@@ -287,6 +288,6 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     ]);
 
     expect(await kept()).toEqual(['live-payment', 'live-refund', 'no-reference']);
-    expect(await kept({ id: 'beta' })).toEqual(['live-payment', 'live-refund', 'no-reference', 'other-sandbox-payment']);
+    expect(await kept(eq(payment.id, 'beta'))).toEqual(['live-payment', 'live-refund', 'no-reference', 'other-sandbox-payment']);
   });
 });

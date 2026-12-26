@@ -394,7 +394,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     // The provider pots are platform-wide and this database is shared by the
     // tests above, so the claim is stated as what THIS world adds to each pot.
     const pot = async (sandbox: boolean) =>
-      (await prisma.$transaction((tx) => ledger.providerBalances(tx, sandbox))).find((r) => r.provider === 'sumopod')
+      (await ledger.providerBalances(reads.db, sandbox)).find((r) => r.provider === 'sumopod')
         ?.balance ?? 0;
     const [liveBefore, testBefore] = [await pot(false), await pot(true)];
 

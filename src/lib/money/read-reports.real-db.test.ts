@@ -26,7 +26,6 @@ import {
 import { ledgerFixture } from '../../../tests/support/in-memory-impact-db';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 import { impactBreakdown } from './impact';
-import { ledgerWhereWithoutUncountedPayments, ledgerWithoutUncountedPayments } from './counted-payment';
 import { standingRefundCondition, STANDING_REFUND_WHERE } from './refund-standing';
 import { dormantBalanceReport } from './dormant-balances';
 import { financeRecap } from './finance-recap';
@@ -73,17 +72,6 @@ describe.skipIf(!TEST_DATABASE_URL)('money reports -- against real Postgres', ()
     try {
       expect(await zakatPosition(prisma, 'org-z')).toEqual(await zakatPosition(world.db, 'org-z'));
       expect(await zakatPosition(prisma, 'org-other')).toEqual(await zakatPosition(world.db, 'org-other'));
-
-      const left = await prisma.ledgerEntry.findMany({
-        where: await ledgerWhereWithoutUncountedPayments(prisma, {}),
-        select: { id: true },
-      });
-      const right = await world.db
-        .select({ id: ledgerEntry.id })
-        .from(ledgerEntry)
-        .where(await ledgerWithoutUncountedPayments(world.db, undefined));
-      expect(right.map((r) => r.id).sort()).toEqual(left.map((r) => r.id).sort());
-      expect(right.length).toBeLessThan(await prisma.ledgerEntry.count());
 
       const standing = await prisma.refund.findMany({ where: STANDING_REFUND_WHERE, select: { id: true } });
       const same = await world.db.select({ id: refund.id }).from(refund).where(standingRefundCondition());
