@@ -1,3 +1,6 @@
+import { eq } from "drizzle-orm";
+import type { Database } from "@/db";
+import { fundraisingPermit, kindAuthorisation, partnerOrganisation } from "@/db/schema";
 import type { Kind, Prisma } from "@/generated/prisma/client";
 import {
   CollectingEntityNotEligibleError,
@@ -13,7 +16,8 @@ import { holdsValidKindAuthorisation, holdsValidPermit, requiresKindAuthorisatio
  * Which Partner Organisation may be a Campaign's Collecting Entity, and
  * whether it may open (CONTEXT.md, Collecting Entity, Fundraising Permit;
  * ADR 0010). Server-side: it reads Partner Organisations in the caller's
- * transaction or client.
+ * transaction or client. `organisationOf` takes a Prisma client and
+ * `organisationOfDrizzle` a Drizzle one.
  *
  * - A Campaign created by an organisation's linked Fundraiser account always
  *   collects under that organisation.
@@ -24,12 +28,19 @@ import { holdsValidKindAuthorisation, holdsValidPermit, requiresKindAuthorisatio
  */
 
 type Db = Pick<Prisma.TransactionClient, "partnerOrganisation">;
+type DrizzleDb = Pick<Database, "select">;
 
 type Organisation = { id: string; name: string; fundraiserId: string; acceptsIndividualCampaigns: boolean };
 
 /** The Partner Organisation this user's account acts for, if any. */
 export async function organisationOf(db: Db, userId: string): Promise<Organisation | null> {
   return db.partnerOrganisation.findUnique({ where: { fundraiserId: userId } });
+}
+
+/** The Drizzle twin of `organisationOf`. */
+export async function organisationOfDrizzle(db: DrizzleDb, userId: string): Promise<Organisation | null> {
+  const [row] = await db.select().from(partnerOrganisation).where(eq(partnerOrganisation.fundraiserId, userId));
+  return row ?? null;
 }
 
 /**
@@ -69,17 +80,17 @@ function requireEligible(entity: Organisation, own: Organisation | null): void {
  * the column as it is.
  */
 export async function resolveCollectingEntity(
-  db: Db,
+  db: DrizzleDb,
   creatorId: string,
   requested: string | null | undefined
 ): Promise<string | null | undefined> {
-  const own = await organisationOf(db, creatorId);
+  const own = await organisationOfDrizzle(db, creatorId);
   if (own) {
     if (requested && requested !== own.id) throw notOwnOrganisation(own);
     return own.id;
   }
   if (requested === undefined || requested === null) return requested;
-  const entity = await db.partnerOrganisation.findUnique({ where: { id: requested } });
+  const [entity] = await db.select().from(partnerOrganisation).where(eq(partnerOrganisation.id, requested));
   if (!entity) throw new CollectingEntityNotEligibleError("Partner Organisation tidak ditemukan.");
   requireEligible(entity, own);
   return entity.id;
@@ -94,24 +105,34 @@ export async function resolveCollectingEntity(
  * submission or approval.
  */
 export async function requireOpenable(
-  db: Db,
+  db: DrizzleDb,
   campaign: { creatorId: string; kind: Kind; collectingEntityId: string | null },
   now: Date,
   step: OpeningStep
 ): Promise<void> {
   if (!campaign.collectingEntityId) throw new CollectingEntityRequiredError();
-  const own = await organisationOf(db, campaign.creatorId);
+  const own = await organisationOfDrizzle(db, campaign.creatorId);
   requireDonationOnlyForIndividual(own, campaign.kind);
-  const entity = await db.partnerOrganisation.findUnique({
-    where: { id: campaign.collectingEntityId },
-    include: { permits: true, kindAuthorisations: true },
-  });
+  const [entity] = await db
+    .select()
+    .from(partnerOrganisation)
+    .where(eq(partnerOrganisation.id, campaign.collectingEntityId));
   if (!entity) throw new CollectingEntityRequiredError();
   requireEligible(entity, own);
-  if (!holdsValidPermit(entity, campaign.kind, now)) {
+  const permitRows = await db
+    .select()
+    .from(fundraisingPermit)
+    .where(eq(fundraisingPermit.partnerOrganisationId, entity.id));
+  // Nullable in Postgres: a permit that names no Kind covers none.
+  const permits = permitRows.map((permit) => ({ ...permit, kinds: permit.kinds ?? [] }));
+  const kindAuthorisations = await db
+    .select()
+    .from(kindAuthorisation)
+    .where(eq(kindAuthorisation.partnerOrganisationId, entity.id));
+  if (!holdsValidPermit({ permits }, campaign.kind, now)) {
     throw new FundraisingPermitRequiredError(entity.name, campaign.kind, step);
   }
-  if (requiresKindAuthorisation(campaign.kind) && !holdsValidKindAuthorisation(entity, campaign.kind, now)) {
+  if (requiresKindAuthorisation(campaign.kind) && !holdsValidKindAuthorisation({ kindAuthorisations }, campaign.kind, now)) {
     throw new KindAuthorisationRequiredError(entity.name, campaign.kind, step);
   }
 }

@@ -49,7 +49,7 @@ describe('submitCampaign', () => {
       checklistItems: CHECKLIST,
     });
 
-    const result = await submitCampaign(db.prisma as never, {
+    const result = await submitCampaign(db.db as never, {
       campaignId: 'campaign-1',
       truthStatement: true,
       actor: fundraiser,
@@ -105,7 +105,7 @@ describe('submitCampaign', () => {
         checklistItems: CHECKLIST,
       });
 
-      const error = await submitCampaign(db.prisma as never, {
+      const error = await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement,
         actor: fundraiser,
@@ -130,7 +130,7 @@ describe('submitCampaign', () => {
       checklistItems: CHECKLIST,
     });
 
-    const error = await submitCampaign(db.prisma as never, {
+    const error = await submitCampaign(db.db as never, {
       campaignId: 'campaign-1',
       truthStatement: true,
       actor: fundraiser,
@@ -149,7 +149,7 @@ describe('submitCampaign', () => {
       checklistItems: CHECKLIST,
     });
 
-    const result = await submitCampaign(db.prisma as never, {
+    const result = await submitCampaign(db.db as never, {
       campaignId: 'campaign-1',
       truthStatement: true,
       actor: fundraiser,
@@ -173,7 +173,7 @@ describe('submitCampaign', () => {
       verificationRequests: [rejected],
     });
 
-    const result = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
+    const result = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
 
     expect(result.campaign.lifecycleStatus).toBe('SUBMITTED');
     expect(db.verificationRequests).toHaveLength(2);
@@ -194,7 +194,7 @@ describe('submitCampaign', () => {
       ],
     });
 
-    await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
+    await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
 
     expect(db.verificationRequests[0].checklist).toEqual([
       { id: 'first', label: 'Pertama', required: false, position: 1, ticked: false, requiresDocument: false },
@@ -210,7 +210,7 @@ describe('submitCampaign', () => {
         checklistItems: CHECKLIST,
       });
 
-      const error = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
+      const error = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
         (e: unknown) => e,
       );
 
@@ -232,7 +232,7 @@ describe('submitCampaign', () => {
       checklistItems: CHECKLIST,
     });
 
-    const error = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor, now: NOW }).catch(
+    const error = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -248,7 +248,7 @@ describe('submitCampaign', () => {
       checklistItems: CHECKLIST,
     });
 
-    await submitCampaign(db.prisma as never, {
+    await submitCampaign(db.db as never, {
       campaignId: 'campaign-1',
       truthStatement: true,
       actor: { userId: 'creator-1', assignments: ['ADMIN', 'VERIFIER'] },
@@ -268,7 +268,7 @@ describe('submitCampaign', () => {
       data.verificationRequests.push(verificationRequestRow({ id: 'verification-first' }));
     });
 
-    const error = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
+    const error = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -283,7 +283,7 @@ describe('submitCampaign', () => {
         checklistItems: CHECKLIST,
       });
 
-      const error = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
+      const error = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
         (e: unknown) => e,
       );
 
@@ -300,7 +300,7 @@ describe('submitCampaign', () => {
         checklistItems: CHECKLIST,
       });
 
-      await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
+      await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
 
       expect(db.campaign().lifecycleStatus).toBe('SUBMITTED');
     });
@@ -316,7 +316,7 @@ describe('submitCampaign', () => {
         checklistItems: CHECKLIST,
       });
 
-      const error = await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
+      const error = await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
         (e: unknown) => e,
       );
 
@@ -342,7 +342,7 @@ describe('submitCampaign', () => {
         kindAuthorisations: [kindAuthorisationRow({ kind: 'WAKAF' })],
       });
 
-      const result = await submitCampaign(db.prisma as never, {
+      const result = await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -355,7 +355,7 @@ describe('submitCampaign', () => {
 
   describe('the Collecting Entity and its Fundraising Permit (prd-compliance 10, ADR 0010)', () => {
     async function refusal(db: ReturnType<typeof makeCampaignDb>) {
-      return submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
+      return submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW }).catch(
         (e: unknown) => e,
       );
     }
@@ -421,7 +421,7 @@ describe('submitCampaign', () => {
         partnerOrganisations: [partnerOrganisationRow({ acceptsIndividualCampaigns: false })],
       });
 
-      const result = await submitCampaign(db.prisma as never, {
+      const result = await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -438,7 +438,7 @@ describe('submitCampaign', () => {
         ],
       });
 
-      await submitCampaign(db.prisma as never, {
+      await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -461,7 +461,7 @@ describe('submitCampaign', () => {
         fundraisingPermits: [fundraisingPermitRow(), fundraisingPermitRow({ id: 'permit-2', partnerOrganisationId: 'partner-2' })],
       });
 
-      const error = await submitCampaign(db.prisma as never, {
+      const error = await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -474,7 +474,7 @@ describe('submitCampaign', () => {
 
   describe('Kind Authorisation (prd-compliance 11, CONTEXT.md, ADR 0013)', () => {
     async function refusal(db: ReturnType<typeof makeCampaignDb>, actor = fundraiser) {
-      return submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor, now: NOW }).catch(
+      return submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor, now: NOW }).catch(
         (e: unknown) => e,
       );
     }
@@ -504,7 +504,7 @@ describe('submitCampaign', () => {
         kindAuthorisations: [kindAuthorisationRow()],
       });
 
-      const result = await submitCampaign(db.prisma as never, {
+      const result = await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -574,7 +574,7 @@ describe('submitCampaign', () => {
         kindAuthorisations: [kindAuthorisationRow()],
       });
 
-      await submitCampaign(db.prisma as never, {
+      await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -593,7 +593,7 @@ describe('submitCampaign', () => {
         checklistItems: PER_KIND_CHECKLIST,
       });
 
-      await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
+      await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
 
       expect(db.verificationRequests[0].checklist).toEqual([
         { id: 'general', label: 'Rencana anggaran', required: true, position: 1, ticked: false, requiresDocument: false },
@@ -633,7 +633,7 @@ describe('submitCampaign', () => {
         kindAuthorisations: [kindAuthorisationRow({ kind: 'HIBAH' })],
       });
 
-      await submitCampaign(db.prisma as never, {
+      await submitCampaign(db.db as never, {
         campaignId: 'campaign-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -656,7 +656,7 @@ describe('submitCampaign', () => {
         kindAuthorisations: [kindAuthorisationRow({ id: 'kind-authorisation-2', kind: 'WAKAF' })],
       });
 
-      await submitCampaign(db.prisma as never, {
+      await submitCampaign(db.db as never, {
         campaignId: 'wakaf-1',
         truthStatement: true,
         actor: { userId: 'partner-fundraiser-1', assignments: [] },
@@ -685,8 +685,8 @@ describe('submitCampaign', () => {
       });
 
       const partner = { userId: 'partner-fundraiser-1', assignments: [] };
-      await submitCampaign(db.prisma as never, { campaignId: 'hibah-1', truthStatement: true, actor: partner, now: NOW });
-      await submitCampaign(db.prisma as never, { campaignId: 'wakaf-1', truthStatement: true, actor: partner, now: NOW });
+      await submitCampaign(db.db as never, { campaignId: 'hibah-1', truthStatement: true, actor: partner, now: NOW });
+      await submitCampaign(db.db as never, { campaignId: 'wakaf-1', truthStatement: true, actor: partner, now: NOW });
 
       const byCampaign = Object.fromEntries(
         db.verificationRequests.map((request) => [request.campaignId, (request.checklist as { id: string }[]).map((i) => i.id)]),

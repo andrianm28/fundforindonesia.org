@@ -59,7 +59,7 @@ function submittedDb(
 }
 
 function approve(db: ReturnType<typeof submittedDb>) {
-  return decideVerificationRequest(db.prisma as never, {
+  return decideVerificationRequest(db.db as never, {
     campaignId: 'campaign-1',
     requestId: 'request-1',
     actor: verifier,

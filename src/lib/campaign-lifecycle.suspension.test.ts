@@ -27,7 +27,7 @@ function active(overrides: Partial<CampaignRow> = {}): CampaignRow {
 }
 
 function suspend(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string, unknown> = {}) {
-  return suspendCampaign(db.prisma as never, {
+  return suspendCampaign(db.db as never, {
     campaignId: 'campaign-1',
     actor: adminA,
     reason: 'Laporan penipuan terverifikasi',
@@ -37,7 +37,7 @@ function suspend(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string
 }
 
 function lift(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string, unknown> = {}) {
-  return liftSuspension(db.prisma as never, {
+  return liftSuspension(db.db as never, {
     campaignId: 'campaign-1',
     actor: adminB,
     reason: 'Klarifikasi diterima',

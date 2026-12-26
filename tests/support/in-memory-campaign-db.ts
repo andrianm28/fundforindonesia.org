@@ -1,9 +1,11 @@
 import type { CampaignStatus, Kind, VerificationRequestKind } from '@/generated/prisma/client';
 import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
+import { drizzleOver } from './in-memory-campaign-drizzle';
 
 /**
- * In-memory stand-in for the slice of PrismaClient that the Campaign
- * lifecycle module (src/lib/campaign-lifecycle.ts) touches, in the style of
+ * In-memory stand-in for the database the Campaign lifecycle module
+ * (src/lib/campaign-lifecycle.ts) touches: the rows, a PrismaClient over them
+ * and a Drizzle one (./in-memory-campaign-drizzle.ts), in the style of
  * the Payout service tests: the real module runs against it, and tests
  * assert on the rows it leaves behind rather than on which methods were
  * called.
@@ -719,6 +721,83 @@ export function makeCampaignDb(
   // its read, so model its competitors with beforeNextRowLock instead.
   let pendingInterleave: ((data: Data) => void) | null = null;
 
+  function runCampaignInterleave(getData: () => Data) {
+    if (!pendingInterleave) return;
+    const interleave = pendingInterleave;
+    pendingInterleave = null;
+    interleave(committed);
+    // The concurrent writer committed; our working copy must see it, exactly
+    // as a row-level predicate in Postgres would.
+    for (const row of getData().campaigns) {
+      const fresh = committed.campaigns.find((c) => c.id === row.id);
+      if (fresh) Object.assign(row, fresh);
+    }
+  }
+
+  function lockRow(getData: () => Data, table: string, id: string) {
+    if (pendingLockInterleave) {
+      const interleave = pendingLockInterleave;
+      pendingLockInterleave = null;
+      interleave(committed);
+      // Waiting for the lock let the other writer commit; every read after the
+      // lock sees it, rows it changed and rows it added, as READ COMMITTED
+      // does in Postgres. Every lifecycle command takes this lock before its
+      // first read or write, so there is nothing of our own in the working
+      // copy for this to overwrite.
+      Object.assign(getData(), clone(committed));
+    }
+    rowLocks.push(`${table}:${id}`);
+  }
+
+  /** What the Drizzle face reads and writes: the same rows as the Prisma one. */
+  function drizzleBackend(getData: () => Data) {
+    const prismaLike = client(getData) as unknown as Record<string, Record<string, (args: unknown) => Promise<unknown>>>;
+    const tables: Record<string, () => unknown[]> = {
+      Campaign: () => getData().campaigns,
+      CampaignStatusChange: () => getData().statusChanges,
+      Notification: () => getData().notifications,
+      CampaignUpdate: () => getData().campaignUpdates,
+      CancellationRequest: () => getData().cancellationRequests,
+      Payout: () => getData().payouts,
+      CampaignFlag: () => getData().campaignFlags,
+      VerificationChecklistItem: () => getData().checklistItems,
+      Document: () => getData().documents,
+      VerificationRequest: () => getData().verificationRequests,
+      IdentityVerification: () => getData().identityVerifications,
+      PartnerOrganisation: () => getData().partnerOrganisations,
+      FundraisingPermit: () => getData().fundraisingPermits,
+      KindAuthorisation: () => getData().kindAuthorisations,
+      User: () => users,
+      AbuseThreshold: () => abuseThresholds,
+    };
+    // Usage Reports are seeded with what their Payout and Campaign say.
+    const reports = seed.usageReports ?? [];
+    const behindReports: Record<string, () => unknown[]> = {
+      UsageReport: () => reports.map((r) => ({ ...r, payoutId: r.id })),
+      Payout: () => reports.map((r) => ({ id: r.id, campaignId: r.creatorId === null ? null : r.id })),
+      Campaign: () => reports.map((r) => ({ id: r.id, creatorId: r.creatorId, isDemo: r.isDemo ?? false })),
+    };
+    return {
+      rows(table: string, from: string) {
+        const source = (from === 'UsageReport' ? behindReports : tables)[table];
+        if (!source) throw new Error(`in-memory db has no table ${table}`);
+        return source() as Record<string, unknown>[];
+      },
+      async insert(table: string, values: Record<string, unknown>) {
+        if (table === 'IdentityVerification') {
+          const made = (await prismaLike.identityVerification.createMany({ data: [values], skipDuplicates: true })) as {
+            count: number;
+          };
+          return made.count ? { ...getData().identityVerifications.at(-1)! } : null;
+        }
+        const model = table[0]!.toLowerCase() + table.slice(1);
+        return (await prismaLike[model]!.create({ data: values })) as Record<string, unknown>;
+      },
+      lockRow: (table: string, id: string) => lockRow(getData, table, id),
+      beforeCampaignWrite: () => runCampaignInterleave(getData),
+    };
+  }
+
   function client(getData: () => Data) {
     return {
       campaign: {
@@ -764,18 +843,7 @@ export function makeCampaignDb(
           );
         },
         updateMany: async ({ where, data }: { where: Where; data: Partial<CampaignRow> }) => {
-          if (pendingInterleave) {
-            const interleave = pendingInterleave;
-            pendingInterleave = null;
-            interleave(committed);
-            // The concurrent writer committed; our working copy must see
-            // it, exactly as a row-level predicate in Postgres would.
-            const current = getData();
-            for (const row of current.campaigns) {
-              const fresh = committed.campaigns.find((c) => c.id === row.id);
-              if (fresh) Object.assign(row, fresh);
-            }
-          }
+          runCampaignInterleave(getData);
           const rows = getData().campaigns.filter((c) => matches(c, where));
           for (const row of rows) Object.assign(row, data);
           return { count: rows.length };
@@ -1294,18 +1362,7 @@ export function makeCampaignDb(
         const sql = strings.join('?');
         const table = /FROM "(\w+)" WHERE id = \? FOR UPDATE/.exec(sql)?.[1];
         if (!table) throw new Error(`in-memory db does not understand: ${sql}`);
-        if (pendingLockInterleave) {
-          const interleave = pendingLockInterleave;
-          pendingLockInterleave = null;
-          interleave(committed);
-          // Waiting for the lock let the other writer commit; every read
-          // after the lock sees it, rows it changed and rows it added, as
-          // READ COMMITTED does in Postgres. Every lifecycle command takes
-          // this lock before its first read or write, so there is nothing
-          // of our own in the working copy for this to overwrite.
-          Object.assign(getData(), clone(committed));
-        }
-        rowLocks.push(`${table}:${String(values[0])}`);
+        lockRow(getData, table, String(values[0]));
         return [{ id: values[0] }];
       },
       // Only `LOCK TABLE "<Table>" IN SHARE ROW EXCLUSIVE MODE`, recorded as
@@ -1338,8 +1395,21 @@ export function makeCampaignDb(
     },
   };
 
+  const committedBackend = () => drizzleBackend(() => committed);
+  const db = {
+    ...drizzleOver(committedBackend),
+    async transaction<T>(callback: (tx: unknown) => Promise<T>): Promise<T> {
+      const working = clone(committed);
+      const result = await callback(drizzleOver(() => drizzleBackend(() => working)));
+      committed = working;
+      return result;
+    },
+  };
+
   return {
     prisma,
+    /** The same database for code on Drizzle (`@/db`). */
+    db,
     /** Committed rows only: what a later request would see. */
     get campaigns() {
       return committed.campaigns;

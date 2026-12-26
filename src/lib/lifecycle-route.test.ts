@@ -11,6 +11,12 @@ import { campaignRow, makeCampaignDb } from '../../tests/support/in-memory-campa
 const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: new Proxy(
+    {},
+    { get: (_target, key) => (state.db.db as unknown as Record<string | symbol, unknown>)[key] },
+  ),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy(
     {},
@@ -222,7 +228,7 @@ describe('lifecycleRoute', () => {
   it('answers the same logged 500 when the slug lookup itself fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const failure = new Error('database down');
-    state.db = { ...state.db, prisma: { campaign: { findUnique: async () => { throw failure; } } } } as unknown as typeof state.db;
+    state.db = { ...state.db, db: { select: () => { throw failure; } } } as unknown as typeof state.db;
     const { command, call } = slugRoute();
 
     const response = await call({ reason: 'x' });

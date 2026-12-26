@@ -20,6 +20,7 @@ export type Statement = {
   fields?: Record<string, unknown>;
   limit?: number;
   offset?: number;
+  orderBy?: SQL[];
 };
 
 /** What a relational query was asked: `columns`, `with`, `where`. */
@@ -43,7 +44,8 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
     values: (values: never) => ((statement.values = values), chain),
     set: (values: never) => ((statement.values = values), chain),
     where: (where: SQL) => ((statement.where = where), chain),
-    orderBy: () => chain,
+    orderBy: (...orderBy: SQL[]) => ((statement.orderBy = orderBy), chain),
+    leftJoin: () => chain,
     innerJoin: () => chain,
     onConflictDoNothing: () => chain,
     limit: (limit: number) => ((statement.limit = limit), chain),
