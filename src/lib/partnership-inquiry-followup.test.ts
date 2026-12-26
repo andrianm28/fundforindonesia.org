@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
+import type { Database } from '@/db';
 
 /**
  * The pipeline seam (tickets 06 and pks-pemenuhan/17): a member of the
@@ -27,32 +28,36 @@ import {
   PartnershipInquiryNotFoundError,
   ConcurrentInquiryStatusChangeError,
 } from './partnership-inquiry-followup';
-import {
-  inquiryChangeRow,
-  inquiryRow,
-  makeInquiryDb,
-  programOfInquiry,
-  proposalRow,
-  userRow,
-} from '../../tests/support/in-memory-inquiry-db';
+import { inquiryChangeRow, inquiryRow, programOfInquiry, proposalRow, userRow } from '../../tests/support/inquiry-rows';
+import { setUpInquiryDb, TEST_DATABASE_URL } from '../../tests/support/inquiry-world';
+import { blockedStatements } from '../../tests/support/lock-wait';
+
+const holder = {} as { db: Database };
+const world = setUpInquiryDb('followup', holder);
+
+/** A fresh database state; returns the handle the commands run on. */
+async function seeded(seed: Parameters<typeof world.reset>[0] = {}) {
+  await world.reset(seed);
+  return holder.db;
+}
 
 const ACTOR = 'admin-1';
 const NOW = new Date('2026-11-09T09:00:00Z');
 const USERS = [userRow(), userRow({ id: 'admin-2', name: 'Bagas Kemitraan' }), userRow({ id: 'fundraiser-1', name: 'Siti Penggalang' })];
 const ADMINS = ['admin-1', 'admin-2'];
 
-function update(db: unknown, change: { status?: unknown; picId?: unknown; note?: unknown }, now: Date = NOW) {
-  return updatePartnershipInquiry(db as never, { inquiryId: 'inquiry-1', actorId: ACTOR, now, ...change });
+function update(db: Database, change: { status?: unknown; picId?: unknown; note?: unknown }, now: Date = NOW) {
+  return updatePartnershipInquiry(db, { inquiryId: 'inquiry-1', actorId: ACTOR, now, ...change });
 }
 
-describe('updatePartnershipInquiry: stages', () => {
+describe.skipIf(!TEST_DATABASE_URL)('updatePartnershipInquiry: stages', () => {
   it('moves an Inquiry to any stage, not just the next, and records who did it and when', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
 
-    const result = await update(prisma, { status: 'APPROVED' });
+    const result = await update(db, { status: 'APPROVED' });
 
-    expect(inquiries[0].status).toBe('APPROVED');
-    expect(changes).toEqual([
+    expect((await world.inquiry()).status).toBe('APPROVED');
+    expect(await world.changes()).toEqual([
       expect.objectContaining({
         inquiryId: 'inquiry-1',
         fromStatus: 'NEW',
@@ -67,101 +72,135 @@ describe('updatePartnershipInquiry: stages', () => {
   });
 
   it('lets an Inquiry go back a stage without a reason', async () => {
-    const { prisma, inquiries } = makeInquiryDb({ inquiries: [inquiryRow({ status: 'NEGOTIATION' })], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow({ status: 'NEGOTIATION' })], users: USERS });
 
-    await update(prisma, { status: 'PROPOSAL' });
+    await update(db, { status: 'PROPOSAL' });
 
-    expect(inquiries[0].status).toBe('PROPOSAL');
+    expect((await world.inquiry()).status).toBe('PROPOSAL');
   });
 
   it('keeps the follow-up note with the change it explains', async () => {
-    const { prisma, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS });
 
-    await update(prisma, { status: 'CONTACTED', note: '  Sudah ditelepon, minta kirim proposal.  ' });
+    await update(db, { status: 'CONTACTED', note: '  Sudah ditelepon, minta kirim proposal.  ' });
 
-    expect(changes[0].note).toBe('Sudah ditelepon, minta kirim proposal.');
+    expect((await world.changes())[0].note).toBe('Sudah ditelepon, minta kirim proposal.');
   });
 
   it.each(['DONE', 'DROPPED'] as const)('needs a reason to leave %s, and records nothing without one', async (closed) => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow({ status: closed })], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow({ status: closed })], users: USERS });
 
-    await expect(update(prisma, { status: 'NEGOTIATION' })).rejects.toBeInstanceOf(InquiryReasonRequiredError);
-    await expect(update(prisma, { status: 'NEGOTIATION', note: '   ' })).rejects.toBeInstanceOf(InquiryReasonRequiredError);
+    await expect(update(db, { status: 'NEGOTIATION' })).rejects.toBeInstanceOf(InquiryReasonRequiredError);
+    await expect(update(db, { status: 'NEGOTIATION', note: '   ' })).rejects.toBeInstanceOf(InquiryReasonRequiredError);
 
-    expect(inquiries[0].status).toBe(closed);
-    expect(changes).toEqual([]);
+    expect((await world.inquiry()).status).toBe(closed);
+    expect(await world.changes()).toEqual([]);
   });
 
   it('reopens a closed Inquiry when a reason is given, and the reason is in the history', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow({ status: 'DROPPED' })], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow({ status: 'DROPPED' })], users: USERS });
 
-    await update(prisma, { status: 'NEW', note: 'Perusahaan menghubungi kembali dengan anggaran baru.' });
+    await update(db, { status: 'NEW', note: 'Perusahaan menghubungi kembali dengan anggaran baru.' });
 
-    expect(inquiries[0].status).toBe('NEW');
-    expect(changes[0]).toEqual(
+    expect((await world.inquiry()).status).toBe('NEW');
+    expect((await world.changes())[0]).toEqual(
       expect.objectContaining({ fromStatus: 'DROPPED', toStatus: 'NEW', note: 'Perusahaan menghubungi kembali dengan anggaran baru.' }),
     );
   });
 
   it('refuses a status the platform does not know, including the three old codes', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS });
 
     for (const status of ['ARCHIVED', 'NOT_YET_FOLLOWED_UP', 'IN_PROGRESS', 42, null]) {
-      await expect(update(prisma, { status })).rejects.toBeInstanceOf(InvalidInquiryStatusError);
+      await expect(update(db, { status })).rejects.toBeInstanceOf(InvalidInquiryStatusError);
     }
-    expect(inquiries[0].status).toBe('NEW');
-    expect(changes).toEqual([]);
+    expect((await world.inquiry()).status).toBe('NEW');
+    expect(await world.changes()).toEqual([]);
   });
 
   it('refuses a change that changes nothing, rather than recording a no-op', async () => {
-    const { prisma, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS });
 
-    await expect(update(prisma, { status: 'NEW', note: 'tidak ada yang berubah' })).rejects.toBeInstanceOf(NothingToChangeError);
-    await expect(update(prisma, { note: 'catatan saja' })).rejects.toBeInstanceOf(NothingToChangeError);
-    expect(changes).toEqual([]);
+    await expect(update(db, { status: 'NEW', note: 'tidak ada yang berubah' })).rejects.toBeInstanceOf(NothingToChangeError);
+    await expect(update(db, { note: 'catatan saja' })).rejects.toBeInstanceOf(NothingToChangeError);
+    expect(await world.changes()).toEqual([]);
   });
 
   it('refuses a note that is not text or is too long', async () => {
-    const { prisma, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS });
 
-    await expect(update(prisma, { status: 'CONTACTED', note: 42 })).rejects.toBeInstanceOf(InvalidInquiryNoteError);
-    await expect(update(prisma, { status: 'CONTACTED', note: 'x'.repeat(1001) })).rejects.toBeInstanceOf(InvalidInquiryNoteError);
-    expect(changes).toEqual([]);
+    await expect(update(db, { status: 'CONTACTED', note: 42 })).rejects.toBeInstanceOf(InvalidInquiryNoteError);
+    await expect(update(db, { status: 'CONTACTED', note: 'x'.repeat(1001) })).rejects.toBeInstanceOf(InvalidInquiryNoteError);
+    expect(await world.changes()).toEqual([]);
   });
 
   it('refuses an Inquiry no company ever submitted', async () => {
-    const { prisma, changes } = makeInquiryDb({ users: USERS });
+    const db = await seeded({ users: USERS });
 
-    await expect(update(prisma, { status: 'CONTACTED' })).rejects.toBeInstanceOf(PartnershipInquiryNotFoundError);
-    expect(changes).toEqual([]);
+    await expect(update(db, { status: 'CONTACTED' })).rejects.toBeInstanceOf(PartnershipInquiryNotFoundError);
+    expect(await world.changes()).toEqual([]);
   });
 
+  /** Another admin's move is uncommitted; the command reads the old row, then waits on its own write. */
+  async function loseTo(move: string, change: { status?: unknown; picId?: unknown }) {
+    const db = holder.db;
+    const other = await world.pool().connect();
+    try {
+      await other.query('BEGIN');
+      await other.query(move);
+      const command = update(db, change);
+      const settled = command.then(
+        () => undefined,
+        () => undefined,
+      );
+      expect(await blockedStatements(world.pool(), 1, settled)).toEqual([
+        expect.stringMatching(/update "PartnershipInquiry"/),
+      ]);
+      await other.query('COMMIT');
+      await expect(command).rejects.toBeInstanceOf(ConcurrentInquiryStatusChangeError);
+    } finally {
+      other.release();
+    }
+    expect(await world.changes()).toEqual([]);
+  }
+
   it('lets exactly one of two people changing the same Inquiry at once win', async () => {
-    // The second admin's move has already committed when the first one writes.
-    const { prisma, inquiries, changes } = makeInquiryDb({
-      inquiries: [inquiryRow()],
-      users: USERS,
-      onBeforeStatusWrite: () => {
-        inquiries[0].status = 'CONTACTED';
-      },
-    });
+    await seeded({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
 
-    await expect(update(prisma, { status: 'PROPOSAL' })).rejects.toBeInstanceOf(ConcurrentInquiryStatusChangeError);
+    await loseTo(`UPDATE "PartnershipInquiry" SET status = 'CONTACTED'`, { status: 'PROPOSAL' });
 
-    expect(inquiries[0].status).toBe('CONTACTED');
-    expect(changes).toEqual([]);
+    expect((await world.inquiry()).status).toBe('CONTACTED');
+  });
+
+  it.each([
+    ['an Inquiry with no PIC', null],
+    ['an Inquiry with a PIC', 'admin-1'],
+  ])('also refuses the loser when only the PIC moved under it: %s', async (_name, picId) => {
+    await seeded({ inquiries: [inquiryRow({ picId })], users: USERS, adminIds: ADMINS });
+
+    await loseTo(`UPDATE "PartnershipInquiry" SET "picId" = 'admin-2'`, { status: 'PROPOSAL' });
+
+    expect(await world.inquiry()).toMatchObject({ status: 'NEW', picId: 'admin-2' });
+  });
+
+  it('sets updatedAt on the Inquiry it changes', async () => {
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS });
+
+    await update(db, { status: 'CONTACTED' });
+
+    expect((await world.inquiry()).updatedAt.getTime()).toBeGreaterThan(inquiryRow().updatedAt.getTime());
   });
 });
 
-describe('updatePartnershipInquiry: PIC', () => {
+describe.skipIf(!TEST_DATABASE_URL)('updatePartnershipInquiry: PIC', () => {
   it('assigns an Admin as PIC and records who was assigned, from whom, with the note', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
 
-    await update(prisma, { picId: 'admin-2', note: 'Bagas yang pegang karena sektor kesehatan.' });
+    await update(db, { picId: 'admin-2', note: 'Bagas yang pegang karena sektor kesehatan.' });
 
-    expect(inquiries[0].picId).toBe('admin-2');
-    expect(inquiries[0].status).toBe('NEW');
-    expect(changes).toEqual([
+    expect((await world.inquiry()).picId).toBe('admin-2');
+    expect((await world.inquiry()).status).toBe('NEW');
+    expect(await world.changes()).toEqual([
       expect.objectContaining({
         fromStatus: 'NEW',
         toStatus: 'NEW',
@@ -175,50 +214,51 @@ describe('updatePartnershipInquiry: PIC', () => {
   });
 
   it('refuses a PIC who is not an Admin, and writes nothing', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
 
-    await expect(update(prisma, { picId: 'fundraiser-1' })).rejects.toBeInstanceOf(InvalidInquiryPicError);
-    await expect(update(prisma, { picId: 'nobody' })).rejects.toBeInstanceOf(InvalidInquiryPicError);
-    await expect(update(prisma, { picId: 7 })).rejects.toBeInstanceOf(InvalidInquiryPicError);
+    await expect(update(db, { picId: 'fundraiser-1' })).rejects.toBeInstanceOf(InvalidInquiryPicError);
+    await expect(update(db, { picId: 'nobody' })).rejects.toBeInstanceOf(InvalidInquiryPicError);
+    await expect(update(db, { picId: 7 })).rejects.toBeInstanceOf(InvalidInquiryPicError);
 
-    expect(inquiries[0].picId).toBeNull();
-    expect(changes).toEqual([]);
+    expect((await world.inquiry()).picId).toBeNull();
+    expect(await world.changes()).toEqual([]);
   });
 
   it('clears the PIC with null, recording who it was taken from', async () => {
-    const { prisma, inquiries, changes } = makeInquiryDb({
+    const db = await seeded({
       inquiries: [inquiryRow({ picId: 'admin-2' })],
       users: USERS,
       adminIds: ADMINS,
     });
 
-    await update(prisma, { picId: null });
+    await update(db, { picId: null });
 
-    expect(inquiries[0].picId).toBeNull();
-    expect(changes[0]).toEqual(expect.objectContaining({ picChanged: true, picFromId: 'admin-2', picToId: null }));
+    expect((await world.inquiry()).picId).toBeNull();
+    expect((await world.changes())[0]).toEqual(expect.objectContaining({ picChanged: true, picFromId: 'admin-2', picToId: null }));
   });
 
   it('records a stage move and a PIC change made together as one history entry', async () => {
-    const { prisma, changes } = makeInquiryDb({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
+    const db = await seeded({ inquiries: [inquiryRow()], users: USERS, adminIds: ADMINS });
 
-    await update(prisma, { status: 'CONTACTED', picId: 'admin-1', note: 'Saya ambil.' });
+    await update(db, { status: 'CONTACTED', picId: 'admin-1', note: 'Saya ambil.' });
 
-    expect(changes).toHaveLength(1);
-    expect(changes[0]).toEqual(
+    expect(await world.changes()).toHaveLength(1);
+    expect((await world.changes())[0]).toEqual(
       expect.objectContaining({ fromStatus: 'NEW', toStatus: 'CONTACTED', picChanged: true, picToId: 'admin-1', note: 'Saya ambil.' }),
     );
   });
 
   it('does not count assigning the PIC who is already assigned as a change', async () => {
-    const { prisma, changes } = makeInquiryDb({ inquiries: [inquiryRow({ picId: 'admin-2' })], users: USERS, adminIds: ADMINS });
+    const db = await seeded({ inquiries: [inquiryRow({ picId: 'admin-2' })], users: USERS, adminIds: ADMINS });
 
-    await expect(update(prisma, { picId: 'admin-2' })).rejects.toBeInstanceOf(NothingToChangeError);
-    expect(changes).toEqual([]);
+    await expect(update(db, { picId: 'admin-2' })).rejects.toBeInstanceOf(NothingToChangeError);
+    expect(await world.changes()).toEqual([]);
   });
 });
 
-describe('listPartnershipInquiries', () => {
-  const three = makeInquiryDb({
+describe.skipIf(!TEST_DATABASE_URL)('listPartnershipInquiries', () => {
+  beforeEach(async () => {
+    await world.reset({
     inquiries: [
       inquiryRow({ id: 'inquiry-1', companyName: 'PT Sinar Abadi', createdAt: new Date('2026-09-20T00:00:00Z') }),
       inquiryRow({
@@ -259,9 +299,10 @@ describe('listPartnershipInquiries', () => {
     users: USERS,
     adminIds: ADMINS,
   });
+  });
 
   it('shows every Inquiry, newest first, with its Program, company, stage and PIC', async () => {
-    const inquiries = await listPartnershipInquiries(three.prisma as never);
+    const inquiries = await listPartnershipInquiries(holder.db);
 
     expect(inquiries.map((row) => [row.id, row.companyName, row.status])).toEqual([
       ['inquiry-2', 'PT Bumi Hijau', 'DONE'],
@@ -274,7 +315,7 @@ describe('listPartnershipInquiries', () => {
   });
 
   it('shows the budget range, the period and whether a proposal is attached', async () => {
-    const [done, , plain] = await listPartnershipInquiries(three.prisma as never);
+    const [done, , plain] = await listPartnershipInquiries(holder.db);
 
     expect(done).toEqual(
       expect.objectContaining({ budgetRange: 'OVER_1B', periodStart: '2027-01', periodEnd: '2027-12', hasProposal: true }),
@@ -283,7 +324,7 @@ describe('listPartnershipInquiries', () => {
   });
 
   it('shows who moved an Inquiry between stages last, and nothing for one never moved', async () => {
-    const inquiries = await listPartnershipInquiries(three.prisma as never);
+    const inquiries = await listPartnershipInquiries(holder.db);
 
     expect(inquiries[0].lastStatusChange).toEqual(
       expect.objectContaining({ fromStatus: 'ONGOING', toStatus: 'DONE', actedByName: 'Bagas Kemitraan' }),
@@ -292,22 +333,23 @@ describe('listPartnershipInquiries', () => {
   });
 
   it('never hands out the contact details, address or NPWP', async () => {
-    const inquiries = await listPartnershipInquiries(three.prisma as never);
+    const inquiries = await listPartnershipInquiries(holder.db);
 
     expect(JSON.stringify(inquiries)).not.toMatch(/Ciphertext|rina@|0812|\+62/);
   });
 
   it('shows an empty queue rather than failing when no company has enquired', async () => {
-    const empty = makeInquiryDb();
+    const empty = await seeded();
 
-    expect(await listPartnershipInquiries(empty.prisma as never)).toEqual([]);
+    expect(await listPartnershipInquiries(empty)).toEqual([]);
   });
 });
 
-describe('getPartnershipInquiryDetail', () => {
+describe.skipIf(!TEST_DATABASE_URL)('getPartnershipInquiryDetail', () => {
   // A run of zeros is nobody's NPWP.
   const NPWP = '0'.repeat(16);
-  const db = makeInquiryDb({
+  beforeEach(async () => {
+    await world.reset({
     inquiries: [
       inquiryRow({
         picId: 'admin-2',
@@ -336,9 +378,10 @@ describe('getPartnershipInquiryDetail', () => {
     users: USERS,
     adminIds: ADMINS,
   });
+  });
 
   it('reads the sealed fields back for an Admin, with the history and the proposal', async () => {
-    const detail = await getPartnershipInquiryDetail(db.prisma as never, 'inquiry-1');
+    const detail = await getPartnershipInquiryDetail(holder.db, 'inquiry-1');
 
     expect(detail).toEqual(
       expect.objectContaining({
@@ -360,15 +403,15 @@ describe('getPartnershipInquiryDetail', () => {
   });
 
   it('refuses an Inquiry that does not exist', async () => {
-    await expect(getPartnershipInquiryDetail(db.prisma as never, 'nope')).rejects.toBeInstanceOf(PartnershipInquiryNotFoundError);
+    await expect(getPartnershipInquiryDetail(holder.db, 'nope')).rejects.toBeInstanceOf(PartnershipInquiryNotFoundError);
   });
 });
 
-describe('listPartnershipPicCandidates', () => {
+describe.skipIf(!TEST_DATABASE_URL)('listPartnershipPicCandidates', () => {
   it('offers the Admin users only', async () => {
-    const { prisma } = makeInquiryDb({ users: USERS, adminIds: ['admin-2'] });
+    const db = await seeded({ users: USERS, adminIds: ['admin-2'] });
 
-    expect(await listPartnershipPicCandidates(prisma as never)).toEqual([{ id: 'admin-2', name: 'Bagas Kemitraan' }]);
+    expect(await listPartnershipPicCandidates(db)).toEqual([{ id: 'admin-2', name: 'Bagas Kemitraan' }]);
   });
 });
 

@@ -1,6 +1,8 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
-import { bankAccountRow, bankAccountVerificationRequestRow, makeCampaignDb } from "../../../../tests/support/in-memory-campaign-db";
+import { bankAccountRow, bankAccountVerificationRequestRow } from "../../../../tests/support/in-memory-campaign-db";
+import { setUpBankAccountDb, TEST_DATABASE_URL } from "../../../../tests/support/bank-account-world";
 
 /**
  * The owner's own Bank Account collection (ticket 16), through the real
@@ -8,11 +10,14 @@ import { bankAccountRow, bankAccountVerificationRequestRow, makeCampaignDb } fro
  * user may reach it, and the rules themselves are the module's
  * (src/lib/bank-account-verification.test.ts).
  */
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+const world = setUpBankAccountDb("api_bankaccounts_route", holder);
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: new Proxy({}, { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] }),
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { GET, POST } from "./route";
@@ -28,10 +33,10 @@ function post(body: unknown): Promise<Response> {
   return POST(new NextRequest(URL, { method: "POST", body: JSON.stringify(body) }));
 }
 
-describe("GET /api/bank-accounts", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("GET /api/bank-accounts", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    state.db = makeCampaignDb({ bankAccounts: [], bankAccountVerificationRequests: [] });
+    await world.reset({ bankAccounts: [], bankAccountVerificationRequests: [] });
     mockSession.mockResolvedValue({ user: { id: "owner-1" } });
   });
 
@@ -41,7 +46,7 @@ describe("GET /api/bank-accounts", () => {
   });
 
   it("lists only the signed-in person's own accounts, masking the number", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow({ id: "mine", ownerId: "owner-1" }), bankAccountRow({ id: "not-mine", ownerId: "someone-else" })],
     });
 
@@ -55,7 +60,7 @@ describe("GET /api/bank-accounts", () => {
   });
 
   it("marks an account with a request row as not deletable and names its PENDING request", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow()],
       bankAccountVerificationRequests: [bankAccountVerificationRequestRow()],
     });
@@ -66,10 +71,10 @@ describe("GET /api/bank-accounts", () => {
   });
 });
 
-describe("POST /api/bank-accounts", () => {
-  beforeEach(() => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/bank-accounts", () => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    state.db = makeCampaignDb({ bankAccounts: [] });
+    await world.reset({ bankAccounts: [] });
     mockSession.mockResolvedValue({ user: { id: "owner-1" } });
   });
 
@@ -85,7 +90,7 @@ describe("POST /api/bank-accounts", () => {
     expect(res.status).toBe(201);
     expect(body.account).toMatchObject({ bankCode: "bca", accountName: "Siti Fundraiser", verifiedAt: null });
     expect(JSON.stringify(body)).not.toContain("9988776655");
-    expect(state.db.bankAccounts[0].ownerId).toBe("owner-1");
+    expect((await world.accounts())[0].ownerId).toBe("owner-1");
   });
 
   it("answers a refusal with its status and code", async () => {

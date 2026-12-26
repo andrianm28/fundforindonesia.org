@@ -34,9 +34,9 @@ export type RateLimitResult = { allowed: boolean; count: number; retryAfterSecon
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /**
- * A Drizzle client, or the Prisma one that POST /api/partnership-inquiries and
- * the receipt anonymise route (drizzle-migration 06) still pass; the Prisma
- * branches go when those move, at the latest with ticket 09.
+ * A Drizzle client, or the Prisma one that the receipt anonymise route
+ * (drizzle-migration 06) still passes; the Prisma branches go when it moves,
+ * at the latest with ticket 09.
  */
 export type RateLimitClient = PrismaClient | DrizzleClient;
 type DrizzleClient = Pick<Database, 'execute' | 'select'>;

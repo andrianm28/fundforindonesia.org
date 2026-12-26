@@ -1,12 +1,15 @@
-import { BankAccountRevocationAction, Prisma, VerificationOutcome } from "@/generated/prisma/client";
-import type {
-  BankAccount,
-  BankAccountRevocation,
-  BankAccountVerificationRequest,
-  PrismaClient,
-} from "@/generated/prisma/client";
-import { sealBankAccountNumber, SELECT_BANK_ACCOUNT_NUMBER } from "./contact-fields";
-import { requireNotTeamMemberLocked } from "./organisation-member-guard";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import type { Database } from "@/db";
+import { insertWithContact, updateWithContactReturning } from "@/db/contact-writes";
+import { isUniqueViolation } from "@/db/errors";
+import {
+  bankAccount,
+  bankAccountRevocation,
+  bankAccountVerificationRequest,
+  notification,
+  user,
+} from "@/db/schema";
+import { requireNotTeamMemberLockedDrizzle } from "./organisation-member-guard";
 import {
   BankAccountAlreadyVerifiedError,
   BankAccountDecisionInvalidError,
@@ -31,7 +34,7 @@ import {
  * lives only in a route or a React component is not a rule.
  *
  * `verifiedAt` on BankAccount is written only by `decideBankAccountVerification`
- * approving, through a conditional `updateMany` that throws on `count === 0`
+ * approving, through a conditional update that throws when it matched no row
  * (the same guard `closeRequest` in ./campaign-lifecycle.ts uses), and never
  * by submitting, withdrawing, or the seed. There is deliberately no `FOR
  * UPDATE` on BankAccount and no LedgerSubject entry for it: a bank account is
@@ -51,7 +54,12 @@ import {
  * choice, not an oversight.
  */
 
-type Tx = Prisma.TransactionClient;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type Reader = Pick<Database, "select">;
+
+export type BankAccount = typeof bankAccount.$inferSelect;
+export type BankAccountVerificationRequest = typeof bankAccountVerificationRequest.$inferSelect;
+export type BankAccountRevocation = typeof bankAccountRevocation.$inferSelect;
 
 const MAX_TEXT_LENGTH = 200;
 
@@ -81,12 +89,68 @@ function optionalNote(raw: unknown): string | null {
   return text;
 }
 
+/** The columns the commands decide on; the account number is never read here. */
+async function loadBankAccount(tx: Tx, accountId: string) {
+  const [account] = await tx
+    .select({
+      id: bankAccount.id,
+      ownerId: bankAccount.ownerId,
+      bankCode: bankAccount.bankCode,
+      verifiedAt: bankAccount.verifiedAt,
+    })
+    .from(bankAccount)
+    .where(eq(bankAccount.id, accountId));
+  return account;
+}
+
+async function pendingRequestOf(tx: Tx, bankAccountId: string) {
+  const [pending] = await tx
+    .select()
+    .from(bankAccountVerificationRequest)
+    .where(
+      and(
+        eq(bankAccountVerificationRequest.bankAccountId, bankAccountId),
+        eq(bankAccountVerificationRequest.outcome, "PENDING"),
+      ),
+    )
+    .limit(1);
+  return pending;
+}
+
+/** Writes the outcome of a request only while it is still PENDING; false when it no longer is. */
+async function closePendingRequest(
+  tx: Tx,
+  requestId: string,
+  data: Partial<typeof bankAccountVerificationRequest.$inferInsert>,
+): Promise<boolean> {
+  const closed = await tx
+    .update(bankAccountVerificationRequest)
+    .set(data)
+    .where(
+      and(eq(bankAccountVerificationRequest.id, requestId), eq(bankAccountVerificationRequest.outcome, "PENDING")),
+    )
+    .returning({ id: bankAccountVerificationRequest.id });
+  return closed.length > 0;
+}
+
+/** An in-app notification about the account, to its owner. */
+async function notifyOwner(tx: Tx, userId: string, title: string, message: string): Promise<void> {
+  await tx.insert(notification).values({
+    type: "bank_account_verification",
+    userId,
+    title,
+    message,
+    link: "/akun/rekening",
+    createdAt: new Date(),
+  });
+}
+
 /**
  * The owner's own account, or the 404 that also covers "not yours": a route
  * never tells a caller whose account an id belongs to.
  */
-async function loadOwnedBankAccount(tx: Tx, accountId: string, ownerId: string): Promise<BankAccount> {
-  const account = await tx.bankAccount.findUnique({ where: { id: accountId } });
+async function loadOwnedBankAccount(tx: Tx, accountId: string, ownerId: string) {
+  const account = await loadBankAccount(tx, accountId);
   if (!account || account.ownerId !== ownerId) throw new BankAccountNotFoundError();
   return account;
 }
@@ -102,17 +166,20 @@ async function loadOwnedBankAccount(tx: Tx, accountId: string, ownerId: string):
  * `requireNotTeamMember`); the owner commands below ask the same.
  */
 export async function createBankAccount(
-  prisma: PrismaClient,
+  db: Database,
   params: { ownerId: string; bankCode: unknown; accountName: unknown; accountNumber: unknown }
 ): Promise<BankAccount> {
   const bankCode = cleanText(params.bankCode, "Kode bank", "bankCode", 50);
   const accountName = cleanText(params.accountName, "Nama pemilik rekening", "accountName");
   const accountNumber = cleanText(params.accountNumber, "Nomor rekening", "accountNumber", 64);
-  const sealed = sealBankAccountNumber(accountNumber);
-  return prisma.$transaction(async (tx) => {
-    await requireNotTeamMemberLocked(tx, params.ownerId);
-    return tx.bankAccount.create({
-      data: { ownerId: params.ownerId, bankCode, accountName, ...sealed },
+  return db.transaction(async (tx) => {
+    await requireNotTeamMemberLockedDrizzle(tx, params.ownerId);
+    return insertWithContact(tx, "bankAccount", {
+      ownerId: params.ownerId,
+      bankCode,
+      accountName,
+      accountNumber,
+      createdAt: new Date(),
     });
   });
 }
@@ -125,44 +192,38 @@ export async function createBankAccount(
  * resubmitted Campaign follows.
  */
 export async function submitBankAccountVerification(
-  prisma: PrismaClient,
+  db: Database,
   params: { accountId: string; ownerId: string; now?: Date }
 ): Promise<BankAccountVerificationRequest> {
   const now = params.now ?? new Date();
-  return prisma.$transaction(async (tx) => {
-    await requireNotTeamMemberLocked(tx, params.ownerId);
+  return db.transaction(async (tx) => {
+    await requireNotTeamMemberLockedDrizzle(tx, params.ownerId);
     const account = await loadOwnedBankAccount(tx, params.accountId, params.ownerId);
     if (account.verifiedAt !== null) throw new BankAccountAlreadyVerifiedError();
-    const pending = await tx.bankAccountVerificationRequest.findFirst({
-      where: { bankAccountId: account.id, outcome: VerificationOutcome.PENDING },
-    });
-    if (pending) throw new BankAccountVerificationAlreadyPendingError();
-    // The findFirst above is the friendly refusal; the partial unique index
+    if (await pendingRequestOf(tx, account.id)) throw new BankAccountVerificationAlreadyPendingError();
+    // The read above is the friendly refusal; the partial unique index
     // "BankAccountVerificationRequest_bankAccountId_pending_key" is the rule.
-    // Two submissions racing past the check both reach this create, and the
-    // index keeps the first: the loser's P2002 is the same refusal.
-    const request = await tx.bankAccountVerificationRequest
-      .create({ data: { bankAccountId: account.id, submittedById: params.ownerId, submittedAt: now } })
+    // Two submissions racing past the check both reach this insert, and the
+    // index keeps the first: the loser's unique violation is the same refusal.
+    const [request] = await tx
+      .insert(bankAccountVerificationRequest)
+      .values({ bankAccountId: account.id, submittedById: params.ownerId, submittedAt: now })
+      .returning()
       .catch((error: unknown) => {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-          throw new BankAccountVerificationAlreadyPendingError();
-        }
+        if (isUniqueViolation(error)) throw new BankAccountVerificationAlreadyPendingError();
         throw error;
       });
     // The owner's own confirmation that their submission went through, the
     // same shape as the withdraw confirmation a Fundraiser gets for their own
     // action on a Campaign (campaign-lifecycle.ts): there is no per-Verifier
     // recipient to notify, since a Verifier reads the queue directly.
-    await tx.notification.create({
-      data: {
-        type: "bank_account_verification",
-        userId: params.ownerId,
-        title: "Rekening Diajukan untuk Verifikasi",
-        message: `Rekening ${account.bankCode} Anda telah diajukan untuk diverifikasi.`,
-        link: "/akun/rekening",
-      },
-    });
-    return request;
+    await notifyOwner(
+      tx,
+      params.ownerId,
+      "Rekening Diajukan untuk Verifikasi",
+      `Rekening ${account.bankCode} Anda telah diajukan untuk diverifikasi.`,
+    );
+    return request!;
   });
 }
 
@@ -173,23 +234,22 @@ export async function submitBankAccountVerification(
  * same conditional-write guard `closeRequest` uses.
  */
 export async function withdrawBankAccountVerification(
-  prisma: PrismaClient,
+  db: Database,
   params: { accountId: string; ownerId: string; now?: Date }
 ): Promise<BankAccountVerificationRequest> {
   const now = params.now ?? new Date();
-  return prisma.$transaction(async (tx) => {
-    await requireNotTeamMemberLocked(tx, params.ownerId);
+  return db.transaction(async (tx) => {
+    await requireNotTeamMemberLockedDrizzle(tx, params.ownerId);
     const account = await loadOwnedBankAccount(tx, params.accountId, params.ownerId);
-    const pending = await tx.bankAccountVerificationRequest.findFirst({
-      where: { bankAccountId: account.id, outcome: VerificationOutcome.PENDING },
-    });
+    const pending = await pendingRequestOf(tx, account.id);
     if (!pending) throw new BankAccountVerificationNotPendingError();
-    const written = await tx.bankAccountVerificationRequest.updateMany({
-      where: { id: pending.id, outcome: VerificationOutcome.PENDING },
-      data: { outcome: VerificationOutcome.WITHDRAWN, decidedById: params.ownerId, decidedAt: now },
+    const written = await closePendingRequest(tx, pending.id, {
+      outcome: "WITHDRAWN",
+      decidedById: params.ownerId,
+      decidedAt: now,
     });
-    if (written.count === 0) throw new BankAccountVerificationNotPendingError();
-    return { ...pending, outcome: VerificationOutcome.WITHDRAWN, decidedById: params.ownerId, decidedAt: now };
+    if (!written) throw new BankAccountVerificationNotPendingError();
+    return { ...pending, outcome: "WITHDRAWN" as const, decidedById: params.ownerId, decidedAt: now };
   });
 }
 
@@ -201,19 +261,22 @@ export async function withdrawBankAccountVerification(
  * no edit path anywhere: a wrong number is fixed by deleting and re-adding.
  */
 export async function deleteBankAccount(
-  prisma: PrismaClient,
+  db: Database,
   params: { accountId: string; ownerId: string }
 ): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await requireNotTeamMemberLocked(tx, params.ownerId);
+  await db.transaction(async (tx) => {
+    await requireNotTeamMemberLockedDrizzle(tx, params.ownerId);
     const account = await loadOwnedBankAccount(tx, params.accountId, params.ownerId);
-    const requestCount = await tx.bankAccountVerificationRequest.count({
-      where: { bankAccountId: account.id },
-    });
+    const [{ value: requestCount }] = await tx
+      .select({ value: count() })
+      .from(bankAccountVerificationRequest)
+      .where(eq(bankAccountVerificationRequest.bankAccountId, account.id));
     if (account.verifiedAt !== null || requestCount > 0) {
       throw new BankAccountNotDeletableError();
     }
-    await tx.bankAccount.delete({ where: { id: account.id } });
+    const deleted = await tx.delete(bankAccount).where(eq(bankAccount.id, account.id)).returning({ id: bankAccount.id });
+    // Prisma's delete threw when the row was already gone.
+    if (deleted.length === 0) throw new Error(`Bank Account ${account.id} disappeared while being deleted`);
   });
 }
 
@@ -225,8 +288,8 @@ export type BankAccountDecision = "approve" | "reject";
  * A Verifier decides a PENDING request (flow step 4; decision 2, 5, 6).
  * Approval requires `checkedBankCode` and `documentedAccountName` (what was
  * read off the document) and writes `verifiedAt` on the account through a
- * conditional `updateMany` (`where: { verifiedAt: null }`), throwing when
- * `count === 0` -- approval is the only writer of `verifiedAt`, and this
+ * conditional update (`"verifiedAt" IS NULL`), throwing when no row was
+ * updated -- approval is the only writer of `verifiedAt`, and this
  * guard is what keeps that true under a race. A rejection requires a reason;
  * the schema has one free-text column, `note`, not two, so a rejection's
  * required reason is written there instead of into a column this table does
@@ -235,7 +298,7 @@ export type BankAccountDecision = "approve" | "reject";
  * 0018), checked here rather than left to the UI.
  */
 export async function decideBankAccountVerification(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     requestId: string;
     verifierId: string;
@@ -249,10 +312,13 @@ export async function decideBankAccountVerification(
 ): Promise<BankAccountVerificationRequest> {
   const now = params.now ?? new Date();
 
-  return prisma.$transaction(async (tx) => {
-    const request = await tx.bankAccountVerificationRequest.findUnique({ where: { id: params.requestId } });
+  return db.transaction(async (tx) => {
+    const [request] = await tx
+      .select()
+      .from(bankAccountVerificationRequest)
+      .where(eq(bankAccountVerificationRequest.id, params.requestId));
     if (!request) throw new BankAccountVerificationRequestNotFoundError();
-    const account = await tx.bankAccount.findUnique({ where: { id: request.bankAccountId } });
+    const account = await loadBankAccount(tx, request.bankAccountId);
     if (!account) throw new BankAccountNotFoundError();
     // Same shape as requireNotOwnerAsAdmin/OwnSubjectConflictError for a
     // Campaign or Volunteer Trip (./capacity.ts), put in the command rather
@@ -260,7 +326,7 @@ export async function decideBankAccountVerification(
     if (account.ownerId === params.verifierId) throw new OwnBankAccountVerificationError();
 
     const data: {
-      outcome: VerificationOutcome;
+      outcome: "APPROVED" | "REJECTED";
       checkedBankCode: string | null;
       documentedAccountName: string | null;
       note: string | null;
@@ -269,7 +335,7 @@ export async function decideBankAccountVerification(
     } =
       params.decision === "approve"
         ? {
-            outcome: VerificationOutcome.APPROVED,
+            outcome: "APPROVED",
             checkedBankCode: cleanDecisionText(params.checkedBankCode, "Kode bank pada dokumen", "checkedBankCode", 50),
             documentedAccountName: cleanDecisionText(
               params.documentedAccountName,
@@ -281,7 +347,7 @@ export async function decideBankAccountVerification(
             decidedAt: now,
           }
         : {
-            outcome: VerificationOutcome.REJECTED,
+            outcome: "REJECTED",
             checkedBankCode: null,
             documentedAccountName: null,
             note: cleanRejectionReason(params.reason),
@@ -289,35 +355,30 @@ export async function decideBankAccountVerification(
             decidedAt: now,
           };
 
-    const closed = await tx.bankAccountVerificationRequest.updateMany({
-      where: { id: request.id, outcome: VerificationOutcome.PENDING },
-      data,
-    });
-    if (closed.count === 0) throw new BankAccountVerificationNotPendingError();
+    if (!(await closePendingRequest(tx, request.id, data))) throw new BankAccountVerificationNotPendingError();
 
     if (params.decision === "approve") {
       // The only writer of verifiedAt, ever (ADR 0018): not the submit path,
       // not an Admin route, not the seed. Conditional so a race with another
       // approval of the same account throws instead of overwriting.
-      const verified = await tx.bankAccount.updateMany({
-        where: { id: account.id, verifiedAt: null },
-        data: { verifiedAt: now },
-      });
-      if (verified.count === 0) throw new BankAccountAlreadyVerifiedError();
+      const verified = await updateWithContactReturning(
+        tx,
+        "bankAccount",
+        and(eq(bankAccount.id, account.id), isNull(bankAccount.verifiedAt)),
+        { verifiedAt: now },
+        { id: bankAccount.id },
+      );
+      if (verified.length === 0) throw new BankAccountAlreadyVerifiedError();
     }
 
-    await tx.notification.create({
-      data: {
-        type: "bank_account_verification",
-        userId: account.ownerId,
-        title: params.decision === "approve" ? "Rekening Disetujui" : "Rekening Ditolak",
-        message:
-          params.decision === "approve"
-            ? `Rekening ${account.bankCode} Anda telah disetujui Verifier.`
-            : `Rekening ${account.bankCode} Anda ditolak Verifier. Alasan: ${data.note}`,
-        link: "/akun/rekening",
-      },
-    });
+    await notifyOwner(
+      tx,
+      account.ownerId,
+      params.decision === "approve" ? "Rekening Disetujui" : "Rekening Ditolak",
+      params.decision === "approve"
+        ? `Rekening ${account.bankCode} Anda telah disetujui Verifier.`
+        : `Rekening ${account.bankCode} Anda ditolak Verifier. Alasan: ${data.note}`,
+    );
 
     return { ...request, ...data };
   });
@@ -350,40 +411,28 @@ export type PendingBankAccountVerification = {
  * Shared by `GET /api/moderasi/bank-accounts` (which masks the number) and
  * `/moderasi/rekening` (which additionally decrypts the full number,
  * server-rendered, for the decide panel -- decision 6) so the two do not
- * each hand-roll the same query and include shape.
+ * each hand-roll the same query and row shape.
  */
-export async function pendingBankAccountVerifications(
-  prisma: Pick<PrismaClient, "bankAccountVerificationRequest">
-): Promise<PendingBankAccountVerification[]> {
-  const requests = await prisma.bankAccountVerificationRequest.findMany({
-    where: { outcome: VerificationOutcome.PENDING },
-    orderBy: { submittedAt: "asc" },
-    include: {
+export async function pendingBankAccountVerifications(db: Reader): Promise<PendingBankAccountVerification[]> {
+  return db
+    .select({
+      id: bankAccountVerificationRequest.id,
+      submittedAt: bankAccountVerificationRequest.submittedAt,
       bankAccount: {
-        select: {
-          id: true,
-          bankCode: true,
-          accountName: true,
-          ownerId: true,
-          owner: { select: { name: true } },
-          ...SELECT_BANK_ACCOUNT_NUMBER,
-        },
+        id: bankAccount.id,
+        bankCode: bankAccount.bankCode,
+        accountName: bankAccount.accountName,
+        ownerId: bankAccount.ownerId,
+        ownerName: user.name,
+        accountNumberCiphertext: bankAccount.accountNumberCiphertext,
+        accountNumberKeyId: bankAccount.accountNumberKeyId,
       },
-    },
-  });
-  return requests.map((request) => ({
-    id: request.id,
-    submittedAt: request.submittedAt,
-    bankAccount: {
-      id: request.bankAccount.id,
-      bankCode: request.bankAccount.bankCode,
-      accountName: request.bankAccount.accountName,
-      ownerId: request.bankAccount.ownerId,
-      ownerName: request.bankAccount.owner.name,
-      accountNumberCiphertext: request.bankAccount.accountNumberCiphertext,
-      accountNumberKeyId: request.bankAccount.accountNumberKeyId,
-    },
-  }));
+    })
+    .from(bankAccountVerificationRequest)
+    .innerJoin(bankAccount, eq(bankAccount.id, bankAccountVerificationRequest.bankAccountId))
+    .innerJoin(user, eq(user.id, bankAccount.ownerId))
+    .where(eq(bankAccountVerificationRequest.outcome, "PENDING"))
+    .orderBy(asc(bankAccountVerificationRequest.submittedAt));
 }
 
 // ==================== Revocation (ticket 11; owner decision 2026-09-28) ====================
@@ -396,11 +445,14 @@ export async function pendingBankAccountVerifications(
  * whether the account is eligible right now; this is only the "why" and
  * "who" of the last time that changed.
  */
-async function latestRevocation(tx: Tx, bankAccountId: string): Promise<BankAccountRevocation | null> {
-  return tx.bankAccountRevocation.findFirst({
-    where: { bankAccountId },
-    orderBy: { createdAt: "desc" },
-  });
+async function latestRevocation(tx: Tx, bankAccountId: string): Promise<BankAccountRevocation | undefined> {
+  const [latest] = await tx
+    .select()
+    .from(bankAccountRevocation)
+    .where(eq(bankAccountRevocation.bankAccountId, bankAccountId))
+    .orderBy(desc(bankAccountRevocation.createdAt))
+    .limit(1);
+  return latest;
 }
 
 /** A revoke or reinstate's required reason: 422, fixable by filling the form in, the same shape as a rejection's. */
@@ -429,55 +481,57 @@ function cleanRevocationReason(raw: unknown): string {
  * row); nothing here needs to change for that to hold.
  */
 export async function revokeBankAccountVerification(
-  prisma: PrismaClient,
+  db: Database,
   params: { accountId: string; verifierId: string; reason: unknown; now?: Date }
 ): Promise<BankAccountRevocation> {
   const now = params.now ?? new Date();
   const reason = cleanRevocationReason(params.reason);
 
-  return prisma.$transaction(async (tx) => {
-    const account = await tx.bankAccount.findUnique({ where: { id: params.accountId } });
+  return db.transaction(async (tx) => {
+    const account = await loadBankAccount(tx, params.accountId);
     if (!account) throw new BankAccountNotFoundError();
     if (account.ownerId === params.verifierId) throw new OwnBankAccountVerificationError();
 
     // The Verifier who most recently approved this account, if any -- never
     // the one allowed to revoke it themselves.
-    const approval = await tx.bankAccountVerificationRequest.findFirst({
-      where: { bankAccountId: account.id, outcome: VerificationOutcome.APPROVED },
-      orderBy: { decidedAt: "desc" },
-    });
+    const [approval] = await tx
+      .select({ decidedById: bankAccountVerificationRequest.decidedById })
+      .from(bankAccountVerificationRequest)
+      .where(
+        and(
+          eq(bankAccountVerificationRequest.bankAccountId, account.id),
+          eq(bankAccountVerificationRequest.outcome, "APPROVED"),
+        ),
+      )
+      .orderBy(desc(bankAccountVerificationRequest.decidedAt))
+      .limit(1);
     if (approval?.decidedById === params.verifierId) throw new RevokerWasApproverError();
 
     // Conditional write, the same guard as decideBankAccountVerification's
     // own approval: throws under a race with a concurrent revoke of the
     // same account, and refuses outright when there was nothing to clear.
-    const cleared = await tx.bankAccount.updateMany({
-      where: { id: account.id, verifiedAt: { not: null } },
-      data: { verifiedAt: null },
-    });
-    if (cleared.count === 0) throw new BankAccountNotRevocableError();
+    const cleared = await updateWithContactReturning(
+      tx,
+      "bankAccount",
+      and(eq(bankAccount.id, account.id), isNotNull(bankAccount.verifiedAt)),
+      { verifiedAt: null },
+      { id: bankAccount.id },
+    );
+    if (cleared.length === 0) throw new BankAccountNotRevocableError();
 
-    const revocation = await tx.bankAccountRevocation.create({
-      data: {
-        bankAccountId: account.id,
-        action: BankAccountRevocationAction.REVOKED,
-        reason,
-        actorId: params.verifierId,
-        createdAt: now,
-      },
-    });
+    const [revocation] = await tx
+      .insert(bankAccountRevocation)
+      .values({ bankAccountId: account.id, action: "REVOKED", reason, actorId: params.verifierId, createdAt: now })
+      .returning();
 
-    await tx.notification.create({
-      data: {
-        type: "bank_account_verification",
-        userId: account.ownerId,
-        title: "Verifikasi Rekening Dicabut",
-        message: `Verifikasi rekening ${account.bankCode} Anda dicabut oleh Verifier. Alasan: ${reason}`,
-        link: "/akun/rekening",
-      },
-    });
+    await notifyOwner(
+      tx,
+      account.ownerId,
+      "Verifikasi Rekening Dicabut",
+      `Verifikasi rekening ${account.bankCode} Anda dicabut oleh Verifier. Alasan: ${reason}`,
+    );
 
-    return revocation;
+    return revocation!;
   });
 }
 
@@ -497,19 +551,19 @@ export async function revokeBankAccountVerification(
  * asked again here.
  */
 export async function reinstateBankAccountVerification(
-  prisma: PrismaClient,
+  db: Database,
   params: { accountId: string; verifierId: string; reason: unknown; now?: Date }
 ): Promise<BankAccountRevocation> {
   const now = params.now ?? new Date();
   const reason = cleanRevocationReason(params.reason);
 
-  return prisma.$transaction(async (tx) => {
-    const account = await tx.bankAccount.findUnique({ where: { id: params.accountId } });
+  return db.transaction(async (tx) => {
+    const account = await loadBankAccount(tx, params.accountId);
     if (!account) throw new BankAccountNotFoundError();
     if (account.ownerId === params.verifierId) throw new OwnBankAccountVerificationError();
 
     const latest = await latestRevocation(tx, account.id);
-    if (!latest || latest.action !== BankAccountRevocationAction.REVOKED) {
+    if (!latest || latest.action !== "REVOKED") {
       throw new BankAccountNotReinstatableError();
     }
     if (latest.actorId === params.verifierId) throw new ReinstaterWasRevokerError();
@@ -518,33 +572,28 @@ export async function reinstateBankAccountVerification(
     // reinstatement (or a fresh approval landing concurrently) throws
     // instead of overwriting, reusing BankAccountAlreadyVerifiedError since
     // that is exactly the state it finds.
-    const restored = await tx.bankAccount.updateMany({
-      where: { id: account.id, verifiedAt: null },
-      data: { verifiedAt: now },
-    });
-    if (restored.count === 0) throw new BankAccountAlreadyVerifiedError();
+    const restored = await updateWithContactReturning(
+      tx,
+      "bankAccount",
+      and(eq(bankAccount.id, account.id), isNull(bankAccount.verifiedAt)),
+      { verifiedAt: now },
+      { id: bankAccount.id },
+    );
+    if (restored.length === 0) throw new BankAccountAlreadyVerifiedError();
 
-    const revocation = await tx.bankAccountRevocation.create({
-      data: {
-        bankAccountId: account.id,
-        action: BankAccountRevocationAction.REINSTATED,
-        reason,
-        actorId: params.verifierId,
-        createdAt: now,
-      },
-    });
+    const [revocation] = await tx
+      .insert(bankAccountRevocation)
+      .values({ bankAccountId: account.id, action: "REINSTATED", reason, actorId: params.verifierId, createdAt: now })
+      .returning();
 
-    await tx.notification.create({
-      data: {
-        type: "bank_account_verification",
-        userId: account.ownerId,
-        title: "Verifikasi Rekening Dipulihkan",
-        message: `Verifikasi rekening ${account.bankCode} Anda dipulihkan oleh Verifier. Alasan: ${reason}`,
-        link: "/akun/rekening",
-      },
-    });
+    await notifyOwner(
+      tx,
+      account.ownerId,
+      "Verifikasi Rekening Dipulihkan",
+      `Verifikasi rekening ${account.bankCode} Anda dipulihkan oleh Verifier. Alasan: ${reason}`,
+    );
 
-    return revocation;
+    return revocation!;
   });
 }
 
@@ -560,36 +609,19 @@ export type RevocableBankAccount = {
   accountNumberKeyId: string;
 };
 
-const REVOCABLE_SELECT = {
-  id: true,
-  bankCode: true,
-  accountName: true,
-  ownerId: true,
-  owner: { select: { name: true } },
-  verifiedAt: true,
-  ...SELECT_BANK_ACCOUNT_NUMBER,
-} as const;
+const REVOCABLE_COLUMNS = {
+  id: bankAccount.id,
+  bankCode: bankAccount.bankCode,
+  accountName: bankAccount.accountName,
+  ownerId: bankAccount.ownerId,
+  ownerName: user.name,
+  verifiedAt: bankAccount.verifiedAt,
+  accountNumberCiphertext: bankAccount.accountNumberCiphertext,
+  accountNumberKeyId: bankAccount.accountNumberKeyId,
+};
 
-function toRevocableBankAccount(account: {
-  id: string;
-  bankCode: string;
-  accountName: string;
-  ownerId: string;
-  owner: { name: string };
-  verifiedAt: Date | null;
-  accountNumberCiphertext: string;
-  accountNumberKeyId: string;
-}): RevocableBankAccount {
-  return {
-    id: account.id,
-    bankCode: account.bankCode,
-    accountName: account.accountName,
-    ownerId: account.ownerId,
-    ownerName: account.owner.name,
-    verifiedAt: account.verifiedAt,
-    accountNumberCiphertext: account.accountNumberCiphertext,
-    accountNumberKeyId: account.accountNumberKeyId,
-  };
+function revocableAccounts(db: Reader) {
+  return db.select(REVOCABLE_COLUMNS).from(bankAccount).innerJoin(user, eq(user.id, bankAccount.ownerId));
 }
 
 /**
@@ -598,46 +630,31 @@ function toRevocableBankAccount(account: {
  * single source of "eligible right now" (ADR 0018); this reads it directly
  * rather than joining BankAccountRevocation's history.
  */
-export async function verifiedBankAccounts(
-  prisma: Pick<PrismaClient, "bankAccount">
-): Promise<RevocableBankAccount[]> {
-  const accounts = await prisma.bankAccount.findMany({
-    where: { verifiedAt: { not: null } },
-    orderBy: { verifiedAt: "desc" },
-    select: REVOCABLE_SELECT,
-  });
-  return accounts.map(toRevocableBankAccount);
+export async function verifiedBankAccounts(db: Reader): Promise<RevocableBankAccount[]> {
+  return revocableAccounts(db)
+    .where(isNotNull(bankAccount.verifiedAt))
+    .orderBy(desc(bankAccount.verifiedAt));
 }
 
 /**
  * Every Bank Account whose latest revoke/reinstate row is REVOKED, most
  * recently revoked first: the Verifier's "reinstate" list. Computed in
- * application code, not a join, because "latest row per account" is not a
- * `WHERE` clause Prisma's query API expresses directly, and this table is
- * small (one row per revoke or reinstate, ever).
+ * application code, not a join, and this table is small (one row per revoke
+ * or reinstate, ever).
  */
-export async function revokedBankAccounts(
-  prisma: Pick<PrismaClient, "bankAccount" | "bankAccountRevocation">
-): Promise<RevocableBankAccount[]> {
-  const revocations = await prisma.bankAccountRevocation.findMany({
-    orderBy: { createdAt: "desc" },
-    select: { bankAccountId: true, action: true, createdAt: true },
-  });
-  const latestByAccount = new Map<string, BankAccountRevocationAction>();
+export async function revokedBankAccounts(db: Reader): Promise<RevocableBankAccount[]> {
+  const revocations = await db
+    .select({ bankAccountId: bankAccountRevocation.bankAccountId, action: bankAccountRevocation.action })
+    .from(bankAccountRevocation)
+    .orderBy(desc(bankAccountRevocation.createdAt));
+  const latestByAccount = new Map<string, BankAccountRevocation["action"]>();
   for (const row of revocations) {
     if (!latestByAccount.has(row.bankAccountId)) latestByAccount.set(row.bankAccountId, row.action);
   }
-  const revokedIds = [...latestByAccount.entries()]
-    .filter(([, action]) => action === BankAccountRevocationAction.REVOKED)
-    .map(([id]) => id);
+  const revokedIds = [...latestByAccount.entries()].filter(([, action]) => action === "REVOKED").map(([id]) => id);
   if (revokedIds.length === 0) return [];
 
-  const accounts = await prisma.bankAccount.findMany({
-    where: { id: { in: revokedIds } },
-    select: REVOCABLE_SELECT,
-  });
+  const accounts = await revocableAccounts(db).where(inArray(bankAccount.id, revokedIds));
   const order = new Map(revokedIds.map((id, index) => [id, index]));
-  return accounts
-    .map(toRevocableBankAccount)
-    .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  return accounts.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }

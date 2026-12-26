@@ -27,7 +27,7 @@ import { publicUrl } from './public-url';
  * (c) NO MONEY ACCESS. A member cannot request a Payout or add or change a
  *     Bank Account. That is enforced where the money is handled, not here and
  *     not in the UI: `requestPayout` (./money/payouts.ts) and the Bank Account
- *     commands (./bank-account-verification.ts) call `requireNotTeamMember`
+ *     commands (./bank-account-verification.ts) ask the locked team check
  *     (./organisation-member-guard.ts). Payout approval and completion are
  *     untouched: they never consult a team, so the two-person rule and the
  *     segregation of duties are what they were.

@@ -8,29 +8,13 @@ import {
 } from './partnership-inquiries';
 import { readInquiryCompanyAddress, readInquiryCompanyNpwp } from './contact-fields';
 import { MockMailer } from './mail/mock-mailer';
+import { makeInquiryCreateDb as makeDb } from '../../tests/support/inquiry-db-double';
 
 /**
  * pks-pemenuhan/17 (PKS Pasal 3.6): the extra fields of the full collaboration
  * form. Budget is a choice of range, the period is a start and end month, the
  * company address and NPWP are optional and sealed like the contact phone.
  */
-
-function makeDb() {
-  const inquiries: Record<string, unknown>[] = [];
-  const db = {
-    program: {
-      findUnique: async () => ({ id: 'program-1', title: 'Klinik Keliling Pesisir', sector: 'HEALTH' }),
-    },
-    partnershipInquiry: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `inquiry-${inquiries.length + 1}`, ...data };
-        inquiries.push(row);
-        return { ...row };
-      },
-    },
-  };
-  return { db, inquiries };
-}
 
 const VALID: PartnershipInquiryCreateInput = {
   programId: 'program-1',

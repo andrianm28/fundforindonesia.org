@@ -1,16 +1,20 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { NextRequest } from "next/server";
 import {
   bankAccountRow,
   bankAccountVerificationRequestRow,
-  makeCampaignDb,
 } from "../../../../../../tests/support/in-memory-campaign-db";
+import { setUpBankAccountDb, TEST_DATABASE_URL } from "../../../../../../tests/support/bank-account-world";
 
-const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
+const holder = vi.hoisted(() => ({ db: null as unknown as import("@/db").Database }));
+const world = setUpBankAccountDb("api_bankaccounts_id_verificati", holder);
 
 vi.mock("@/lib/auth", () => ({ getServerSession: vi.fn() }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: new Proxy({}, { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] }),
+vi.mock("@/db", () => ({
+  get db() {
+    return holder.db;
+  },
 }));
 
 import { DELETE, POST } from "./route";
@@ -27,13 +31,13 @@ function del(id: string): Promise<Response> {
   return DELETE(new NextRequest(url(id), { method: "DELETE" }), ctx(id));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  state.db = makeCampaignDb({ bankAccounts: [bankAccountRow()] });
+  await world.reset({ bankAccounts: [bankAccountRow()] });
   mockSession.mockResolvedValue({ user: { id: "owner-1" } });
 });
 
-describe("POST /api/bank-accounts/[id]/verification-requests", () => {
+describe.skipIf(!TEST_DATABASE_URL)("POST /api/bank-accounts/[id]/verification-requests", () => {
   it("answers 401 when signed out", async () => {
     mockSession.mockResolvedValue(null);
     expect((await post("bank-account-1")).status).toBe(401);
@@ -59,9 +63,9 @@ describe("POST /api/bank-accounts/[id]/verification-requests", () => {
   });
 });
 
-describe("DELETE /api/bank-accounts/[id]/verification-requests", () => {
+describe.skipIf(!TEST_DATABASE_URL)("DELETE /api/bank-accounts/[id]/verification-requests", () => {
   it("withdraws the account's own PENDING request", async () => {
-    state.db = makeCampaignDb({
+    await world.reset({
       bankAccounts: [bankAccountRow()],
       bankAccountVerificationRequests: [bankAccountVerificationRequestRow()],
     });

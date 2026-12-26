@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { clientAddress } from "@/lib/client-ip";
 import { readInquiryRequestBody } from "@/lib/inquiry-request";
 import { consumeRateLimit, type RateLimitInput, type RateLimitResult } from "@/lib/rate-limit";
@@ -59,7 +59,7 @@ class GlobalLimitReachedError extends Error {
  */
 async function consumeOrOpen(input: RateLimitInput): Promise<RateLimitResult | null> {
   try {
-    return await consumeRateLimit(prisma, input);
+    return await consumeRateLimit(db, input);
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -105,7 +105,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const inquiry = await createPartnershipInquiry(prisma, parsed as PartnershipInquiryCreateInput, undefined, async () => {
+    const inquiry = await createPartnershipInquiry(db, parsed as PartnershipInquiryCreateInput, undefined, async () => {
       // The all-clients ceiling counts only what would be recorded: invalid,
       // trapped or malformed requests cannot burn it for real partners.
       const overall = await consumeOrOpen({

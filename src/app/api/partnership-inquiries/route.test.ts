@@ -24,45 +24,41 @@ const state = vi.hoisted(() => ({
   programs: [{ id: 'program-1', title: 'Klinik Keliling Pesisir', slug: 'klinik-keliling-pesisir', sector: 'HEALTH' }],
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    // consumeRateLimit's one atomic statement: bump the bucket, answer the count.
-    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      void strings;
-      if (state.dbFailure) throw state.dbFailure;
-      const key = `${values[0]}:${values[1]}`;
-      const count = (state.buckets.get(key) ?? 0) + 1;
-      state.buckets.set(key, count);
-      return [{ count }];
-    },
-    $executeRaw: async () => {
-      if (state.deleteFailure) throw state.deleteFailure;
-      return 0;
-    },
-    program: {
-      findUnique: async ({ where }: { where: Record<string, unknown> }) => {
-        const row = state.programs.find((p) => p.id === where.id);
-        return row ? { ...row } : null;
+vi.mock('@/db', async () => {
+  const { dbDouble, rendered, statements } = await import('../../../../tests/support/db-double');
+  statements.select.mockImplementation(async ({ table, where }) => {
+    const id = rendered(where).params[0];
+    const rows: Record<string, unknown>[] = table === 'Program' ? state.programs : state.rows;
+    return rows.filter((row) => row.id === id).map((row) => ({ ...row }));
+  });
+  statements.insert.mockImplementation(async ({ table, values }) => {
+    // Anything else (a mail that failed to send, recorded for retry) is not this file's.
+    if (table !== 'Document' && table !== 'PartnershipInquiry') return [];
+    const [rows, prefix] = table === 'Document' ? [state.documents, 'doc'] : [state.rows, 'inquiry'];
+    const row = { id: `${prefix}-${rows.length + 1}`, ...values };
+    rows.push(row);
+    return [{ ...row }];
+  });
+  return {
+    db: {
+      ...dbDouble,
+      // consumeRateLimit's two statements: bump the bucket and answer the count,
+      // and the cleanup of old windows.
+      execute: async (statement: unknown) => {
+        const { sql, params } = rendered(statement);
+        if (sql.includes('DELETE FROM')) {
+          if (state.deleteFailure) throw state.deleteFailure;
+          return { rows: [] };
+        }
+        if (state.dbFailure) throw state.dbFailure;
+        const key = `${params[0]}:${params[1]}`;
+        const count = (state.buckets.get(key) ?? 0) + 1;
+        state.buckets.set(key, count);
+        return { rows: [{ count }] };
       },
     },
-    partnershipInquiry: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `inquiry-${state.rows.length + 1}`, contactPhone: null, ...data };
-        state.rows.push(row);
-        return { ...row };
-      },
-      findUnique: async ({ where }: { where: Record<string, unknown> }) =>
-        state.rows.find((r) => r.id === where.id) ?? null,
-    },
-    document: {
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: `doc-${state.documents.length + 1}`, uploadedAt: new Date(), ...data };
-        state.documents.push(row);
-        return row;
-      },
-    },
-  },
-}));
+  };
+});
 
 import { POST } from './route';
 import { MAX_INQUIRY_JSON_SIZE } from '@/lib/inquiry-request';

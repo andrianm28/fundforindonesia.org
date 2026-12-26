@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { bankAccountRoute } from "@/lib/bank-account-route";
 import { submitBankAccountVerification, withdrawBankAccountVerification } from "@/lib/bank-account-verification";
 
@@ -10,7 +10,7 @@ import { submitBankAccountVerification, withdrawBankAccountVerification } from "
  */
 export const POST = bankAccountRoute(
   async ({ actorId, params }) => {
-    const request = await submitBankAccountVerification(prisma, { accountId: params.id, ownerId: actorId });
+    const request = await submitBankAccountVerification(db, { accountId: params.id, ownerId: actorId });
     return NextResponse.json({ request }, { status: 201 });
   },
   { readsBody: false }
@@ -23,7 +23,7 @@ export const POST = bankAccountRoute(
  */
 export const DELETE = bankAccountRoute(
   async ({ actorId, params }) => {
-    const request = await withdrawBankAccountVerification(prisma, { accountId: params.id, ownerId: actorId });
+    const request = await withdrawBankAccountVerification(db, { accountId: params.id, ownerId: actorId });
     return NextResponse.json({ request });
   },
   { readsBody: false }
