@@ -288,7 +288,7 @@ fi
 # 20260930010000_drop_contact_plaintext under "applied". If it does not, run the
 # backfill from the last commit on main that has it,
 # 8aa57ddd7df4ce2c8106fc39da3e5cfeb11eecfa: check that commit out, run
-# `npm ci && npx prisma generate`, then, against the same DATABASE_URL with the
+# `npm ci && npx prisma generate` (that commit still uses Prisma), then, against the same DATABASE_URL with the
 # production .env loaded:
 #
 #   npx tsx prisma/backfill-contact-fields.ts

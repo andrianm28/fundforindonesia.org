@@ -362,6 +362,7 @@ step "4. Bila berhenti di sana: jalankan backfill di host, dengan .env produksi.
 note "   commit terakhir di main yang memuatnya: 8aa57ddd7df4ce2c8106fc39da3e5cfeb11eecfa."
 note "   Produksi sudah melewati migrasi itu HANYA bila 'migrate.mjs status' (image migrate) mencantumkan"
 note "   20260930010000_drop_contact_plaintext di bawah 'applied'; bila ya, backfill tidak perlu."
+note "   (commit lama itu masih memakai Prisma, karena itu ada prisma generate di bawah.)"
 note "   cd <checkout> && git checkout 8aa57ddd7df4ce2c8106fc39da3e5cfeb11eecfa && npm ci && npx prisma generate && set -a && . $DEPLOY_DIR/.env && set +a && DATABASE_URL=postgresql://fundindo:\$DB_PASSWORD@127.0.0.1:18093/fund_indonesia npx tsx prisma/backfill-contact-fields.ts"
 note "   Lalu Run workflow Deploy lagi dan approve."
 step "5. Verifikasi: curl -fsS http://127.0.0.1:8093/api/health di host, lalu buka situs publik."

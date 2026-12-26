@@ -7,7 +7,7 @@ menyentuh staging atau produksi, jalankan:
 scripts/dev-thread.sh            # Postgres lokal, migrate, seed sekali, next dev di :3000
 scripts/dev-thread.sh --reset    # hapus DB lokal dulu (seed ulang dari nol)
 scripts/dev-thread.sh --stop     # hentikan next dev dan Postgres
-eval "$(scripts/dev-thread.sh --env)"   # env yang sama untuk perintah lain (prisma studio, tsx, playwright)
+eval "$(scripts/dev-thread.sh --env)"   # env yang sama untuk perintah lain (psql, tsx, playwright)
 ```
 
 Hasilnya `http://localhost:3000` dengan data demo `prisma/seed.ts`. Semua akun

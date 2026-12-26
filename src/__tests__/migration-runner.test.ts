@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, connect as tcp, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -23,12 +23,11 @@ import recording from '../../tests/support/prisma-migrate-recording.json';
 /**
  * scripts/migrate.mjs, which replaces `prisma migrate deploy` (ADR 0029,
  * drizzle-migration ticket 09). What Prisma does is recorded in
- * tests/support/prisma-migrate-recording.json, so these still prove the same
- * once Prisma is gone; the block that runs the CLI itself goes with it.
+ * tests/support/prisma-migrate-recording.json (taken from Prisma 7.10.1 before
+ * it was removed), so these prove the same without it.
  */
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
-const PRISMA = resolve('node_modules/.bin/prisma');
 const run = promisify(execFile);
 const recorded: Record<string, { checksum: string; queries: number }> = recording.migrations;
 const names = Object.keys(recorded).sort();
@@ -169,19 +168,6 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
   const history = `SELECT migration_name, checksum, applied_steps_count, logs, rolled_back_at,
                           finished_at IS NOT NULL AS finished
                      FROM _prisma_migrations ORDER BY migration_name, started_at`;
-  const catalog = `
-    SELECT format('%s.%s %s %s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
-                  pg_get_expr(d.adbin, d.adrelid)) AS line
-      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
-      LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
-    UNION ALL SELECT format('%s %s', conname, pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
-    UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
-    UNION ALL SELECT format('%s %s', t.typname, e.enumlabel || e.enumsortorder) FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
-    UNION ALL SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
-    UNION ALL SELECT pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND prolang <> 13 AND probin IS NULL
-    ORDER BY line`;
-
   const expectedHistory = names.map((name) => ({
     migration_name: name,
     checksum: recorded[name].checksum,
@@ -209,25 +195,6 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
     expect(await migrate({ url: db.url, dir })).toEqual([]);
     expect(await status({ url: db.url, dir })).toEqual({ applied: names, pending: [], failed: [], missing: [], changed: [] });
   }, 180_000);
-
-  it.skipIf(!existsSync(PRISMA))(
-    'and the Prisma CLI read each other\'s databases as up to date, with the same schema and history',
-    async () => {
-      const [ours, theirs] = [await database(), await database()];
-      const prisma = (command: string, url: string) =>
-        run(PRISMA, ['migrate', command], { env: { ...process.env, DATABASE_URL: url } });
-
-      await migrate({ url: ours.url });
-      await prisma('deploy', theirs.url);
-
-      expect(await ours.rows(catalog)).toEqual(await theirs.rows(catalog));
-      expect(await ours.rows(history)).toEqual(await theirs.rows(history));
-      expect(await migrate({ url: theirs.url })).toEqual([]);
-      expect((await prisma('deploy', ours.url)).stdout).toContain('No pending migrations to apply.');
-      expect((await prisma('status', ours.url)).stdout).toContain('Database schema is up to date!');
-    },
-    300_000,
-  );
 
   it('completes a database that is on the first migrations only', async () => {
     const db = await database();

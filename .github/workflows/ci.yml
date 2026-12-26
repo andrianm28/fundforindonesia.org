@@ -50,8 +50,8 @@ jobs:
       # The drop migration's guard is run against a real Postgres rather than
       # read as text (src/lib/drop-migration-guard.test.ts): a guard that is
       # meant to refuse has to be seen refusing. Deliberately not DATABASE_URL:
-      # the unit tests must keep seeing no database at all, or src/lib/prisma.ts
-      # builds a real client and every test that touches it waits for a
+      # the unit tests must keep seeing no database at all, or src/db/pool.ts
+      # opens a real pool and every test that touches it waits for a
       # connection that is not the point.
       TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
     steps:
@@ -63,7 +63,6 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npx prisma generate
       - run: npx vitest run --shard=${{ matrix.shard }}/3
 
   # Branch protection on main requires a check named exactly `test`, and
@@ -90,7 +89,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # A "dummy" URL makes src/lib/prisma.ts use its build-time mock.
+      # A "dummy" URL makes src/db/index.ts use its build-time mock.
       DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
       NEXTAUTH_SECRET: ci-placeholder-not-a-secret
       NEXTAUTH_URL: http://localhost:3000
@@ -104,7 +103,6 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npx prisma generate
       - run: npx next build
 
   migrations:
@@ -143,22 +141,16 @@ jobs:
       - run: npm ci
       - name: Apply every migration to an empty Postgres
         run: node scripts/migrate.mjs
-      - name: The migrated database must match schema.prisma exactly
-        run: |
-          diff_sql="$(npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script)"
-          echo "$diff_sql"
-          if ! printf '%s' "$diff_sql" | grep -q "This is an empty migration"; then
-            echo "::error::schema.prisma and prisma/migrations disagree; add or fix a migration."
-            exit 1
-          fi
+      - name: The migrated database must match src/db/schema.ts exactly
+        # Builds one database from prisma/migrations and one from the Drizzle
+        # schema and compares their catalogs.
+        run: TEST_DATABASE_URL="$DATABASE_URL" npx vitest run src/db/schema-parity.test.ts
       # Migrating an EMPTY database proves the DDL is valid and nothing more.
       # This step is the one that would have caught the precheck the claim
       # migration used to carry, which refused to apply to any ledger holding
       # a single posted transaction.
       - name: The claim migration, applied to a database that already holds ledger rows
-        run: |
-          npx prisma generate
-          npx vitest run src/__tests__/ledger-transaction-claim-migration.test.ts
+        run: npx vitest run src/__tests__/ledger-transaction-claim-migration.test.ts
 
   ratchet:
     name: ratchet
@@ -177,7 +169,6 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npx prisma generate
       - name: TypeScript and lint error counts may only go down
         # The counts go against ci/baselines.json here, and that file goes
         # against ci/baselines.json on the base branch, so a pull request that
@@ -272,7 +263,6 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npx prisma generate
       - name: Install Playwright's chromium
         run: npx playwright install --with-deps chromium
       - name: Migrate the throwaway database
@@ -288,7 +278,7 @@ jobs:
         run: npx tsx tests/e2e/seed-e2e.ts
       - name: Build the bundle under test
         env:
-          # A "dummy" URL makes src/lib/prisma.ts use its build-time mock,
+          # A "dummy" URL makes src/db/index.ts use its build-time mock,
           # as in build; the server under test gets the real URL instead.
           DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
         run: npx next build

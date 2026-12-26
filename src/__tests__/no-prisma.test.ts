@@ -5,13 +5,18 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Nothing imports Prisma again (ADR 0029, drizzle-migration 09): data access
- * is Drizzle's, and the Prisma packages are going. `prisma/migrations` stays,
+ * is Drizzle's, and the Prisma packages are gone. `prisma/migrations` stays,
  * as SQL read from disk, not as an import.
  */
 const PRISMA_IMPORT =
   /(?:\bfrom\s*|\bimport\s*\(?\s*(?:\/\*[^*]*\*\/\s*)?|\brequire(?:\.resolve)?\s*\(\s*|\b(?:mock|doMock|importActual|importOriginal)(?:<[^>]*>)?\(\s*)(['"`])(?:@prisma\/[^'"`]*|@auth\/prisma-adapter|(?:@\/|(?:\.\.?\/)+(?:src\/)?)(?:generated\/prisma(?:\/[^'"`]*)?|lib\/prisma(?:\.[cm]?[jt]s)?)|(?:\.\.?\/)+prisma(?:\.[cm]?[jt]s)?)\1/g;
 
 const prismaImports = (source: string) => [...source.matchAll(PRISMA_IMPORT)].map((match) => match[0]);
+
+/** The package names, or `package-lock.json` paths, that are Prisma's. */
+const PRISMA_PACKAGE = /(?:^|node_modules\/)(?:prisma|@prisma\/[^/]+|@auth\/prisma-adapter)$/;
+
+const readJson = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
 
 function codeFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -49,6 +54,24 @@ describe('Prisma stays gone', () => {
     }
     // The directory beside src/ keeps its seed and migrations.
     expect(prismaImports("import seed from '../../prisma/seed'; join('..', 'prisma')")).toEqual([]);
+  });
+
+  it('is in neither package.json nor package-lock.json', () => {
+    for (const name of ['prisma', '@prisma/client', 'node_modules/@prisma/engines', 'node_modules/x/node_modules/prisma']) {
+      expect(name).toMatch(PRISMA_PACKAGE);
+    }
+    expect('@auth/drizzle-adapter').not.toMatch(PRISMA_PACKAGE);
+
+    const manifest = readJson('package.json');
+    expect(manifest.prisma).toBeUndefined();
+    const declared = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'].flatMap(
+      (section) => Object.keys(manifest[section] ?? {}),
+    );
+    expect(declared.length).toBeGreaterThan(0);
+    expect(declared.filter((name) => PRISMA_PACKAGE.test(name))).toEqual([]);
+    const installed = Object.keys(readJson('package-lock.json').packages);
+    expect(installed.length).toBeGreaterThan(1);
+    expect(installed.filter((name) => PRISMA_PACKAGE.test(name))).toEqual([]);
   });
 
   it('is imported by nothing in src/, tests/, the seed or scripts/', () => {

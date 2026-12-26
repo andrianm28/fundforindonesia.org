@@ -65,13 +65,3 @@ answer the skill asks for, not as a supplement to it.
   earlier specflow + Superpowers workflow, which this repo no longer uses (only
   `mattpocock-skills`). History, not an intake surface: don't write new plans
   there.
-
-## Fresh-worktree setup gap
-
-`npm install` alone leaves a fresh worktree's test suite red: `src/generated/prisma`
-(the generated Prisma client, imported as `@/generated/prisma/client` across the
-codebase) is itself gitignored and worktree-local, and nothing runs `prisma
-generate` automatically after install. Symptom: ~29 test files fail with
-`Failed to resolve import "@/generated/prisma/client"`. Fix: run `npx prisma
-generate` once per fresh worktree, right after `npm install`, before trusting any
-red/green baseline result.

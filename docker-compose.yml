@@ -135,7 +135,6 @@ services:
     working_dir: /app
     volumes:
       - ./prisma:/app/prisma
-      - ./prisma.config.ts:/app/prisma.config.ts
       - ./package.json:/app/package.json
       - ./package-lock.json:/app/package-lock.json
       - ./tsconfig.json:/app/tsconfig.json
@@ -145,7 +144,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    entrypoint: sh -c "npm install prisma@7.8.0 @prisma/client@7.8.0 tsx dotenv --save && npx prisma generate && npx tsx prisma/seed.ts"
+    entrypoint: sh -c "npm ci --no-audit --no-fund && npx tsx prisma/seed.ts"
     profiles:
       - setup
 

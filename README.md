@@ -7,7 +7,7 @@ Repo ini publik. Tidak ada host, IP, kredensial, atau data pribadi di dalamnya; 
 ## Stack
 
 - Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, next-intl
-- Prisma 7 dengan PostgreSQL (`@prisma/adapter-pg`); skema di `prisma/schema.prisma`
+- Drizzle ORM (`pg`) dengan PostgreSQL; skema di `src/db/schema.ts`, migrasi SQL di `prisma/migrations` ([ADR 0029](docs/adr/0029-drizzle-replaces-prisma.md))
 - next-auth 4 (kredensial, plus Google bila dikonfigurasi)
 - Nodemailer untuk email (SMTP), Sentry-kompatibel (GlitchTip) untuk pemantauan galat
 - Vitest (unit dan integrasi), Playwright (e2e)
@@ -20,7 +20,7 @@ Repo ini publik. Tidak ada host, IP, kredensial, atau data pribadi di dalamnya; 
 | `src/app/` | Halaman dan route handler. `admin/` (panel Admin), `moderasi/` (panel Verifier), `akun/` (akun Fundraiser, organisasi, CSR), `api/` (REST internal, `api/webhooks/[provider]` untuk webhook penyedia, `api/internal/jobs/run` untuk pekerjaan terjadwal, `api/health`) |
 | `src/lib/` | Logika domain. `money/` memegang buku besar, Escrow Hold, Payout, Refund, rekonsiliasi; `mail/` mailer; `site-identity.ts` identitas operator |
 | `src/components/` | Komponen UI per area (`admin/`, `moderasi/`, `campaign/`, dst.) |
-| `prisma/` | `schema.prisma`, `migrations/`, `seed.ts` |
+| `prisma/` | `migrations/`, `seed.ts` |
 | `tests/e2e/` | Spesifikasi Playwright dan seed e2e |
 | `ci/` | `local.sh`, `ratchet.mjs`, `baselines.json`, `deploy-gate.sh` |
 | `ops/` | `deploy.sh` (skrip deploy di host produksi), `mcp-ops/` |
@@ -36,17 +36,16 @@ Prasyarat: Node 26 LTS (`engines`: `>=26 <27`), npm, PostgreSQL.
 npm ci
 cp .env.example .env          # lalu isi nilai lokal; lihat bagian Variabel lingkungan
 # DATABASE_URL harus menunjuk ke Postgres lokal (dibaca dari .env)
-npx prisma generate
 node scripts/migrate.mjs      # menerapkan migrasi; `node scripts/migrate.mjs status` hanya membaca
-npx prisma db seed            # data demo (prisma/seed.ts); hanya untuk database kosong
+npx tsx prisma/seed.ts        # data demo; hanya untuk database kosong
 npm run dev                   # http://localhost:3000
 ```
 
 ## Menulis migrasi baru
 
-Migrasi diterapkan oleh `scripts/migrate.mjs` (ADR 0029), bukan `prisma migrate`.
+Migrasi diterapkan oleh `scripts/migrate.mjs` (ADR 0029).
 
-1. Ubah `src/db/schema.ts` (dan `src/db/relations.ts` bila ada relasi). Selama `prisma/schema.prisma` masih ada, ubah juga dia: job `migrations` masih membandingkannya.
+1. Ubah `src/db/schema.ts` (dan `src/db/relations.ts` bila ada relasi).
 2. Tulis `prisma/migrations/<YYYYMMDDHHMMSS>_<nama>/migration.sql` dengan tangan. Stempel waktunya harus lebih besar dari semua folder yang ada. Sebagai contekan DDL, `npx drizzle-kit generate --dialect postgresql --schema src/db/schema.ts --out /tmp/<folder-kosong>` menulis seluruh skema ke folder sementara; salin bagian yang perlu saja. Jangan pernah `drizzle-kit push`, dan jangan mengubah migrasi yang sudah diterapkan.
 3. `TEST_DATABASE_URL=... npx vitest run src/db/schema-parity.test.ts` membuktikan `migration.sql` dan `src/db/schema.ts` sepakat. Migrasi data atau penjaga tetap butuh tes database-asli sendiri (lihat `docs/agents/verification.md`).
 

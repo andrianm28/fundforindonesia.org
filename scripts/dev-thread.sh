@@ -90,7 +90,6 @@ as_postgres "psql -tc \"SELECT 1 FROM pg_database WHERE datname='$DB_NAME'\" | g
 
 echo "== Dependencies"
 if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
-npx prisma generate > /dev/null
 
 echo "== Migrations"
 node scripts/migrate.mjs

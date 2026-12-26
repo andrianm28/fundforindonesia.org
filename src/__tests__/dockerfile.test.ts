@@ -101,7 +101,7 @@ describe("Dockerfile", () => {
   });
 
   // Ticket 14: an `npm install` in the runner reifies the whole dependency
-  // tree (next's SWC compiler, prisma's CLI and studio, typescript, …), which
+  // tree (next's SWC compiler, typescript, …), which
   // made the image over a gigabyte. The standalone output already holds every
   // runtime file the server needs, so the runner installs nothing and copies no
   // node_modules.

@@ -17,9 +17,6 @@ COPY . .
 # Repo ships no static assets; ensure the dir exists for the runtime tree below
 RUN mkdir -p public
 
-# Generate Prisma client
-RUN npx prisma generate
-
 # Build-time public values. Next inlines NEXT_PUBLIC_* into the server and
 # client bundles during `next build`, so these are fixed per image: changing
 # one means building a new image, not restarting a container. cd.yml passes
@@ -40,7 +37,7 @@ ARG NEXT_PUBLIC_DONATIONS_ENABLED="false"
 ARG NEXT_PUBLIC_VOLUNTEER_ENABLED="false"
 
 # Build Next.js. DATABASE_URL and NEXTAUTH_SECRET are placeholders, not
-# secrets: a "dummy" URL makes src/lib/prisma.ts use its build-time mock. They
+# secrets: a "dummy" URL makes src/db/index.ts use its build-time mock. They
 # live in this stage only; the runner stage below starts from a clean base and
 # gets the real values from the runtime environment.
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -55,10 +52,8 @@ RUN npm run build
 
 # Assemble the whole runtime tree inside .next/standalone, so the runner takes
 # it in a single COPY. The standalone output is all the server needs: Next
-# traces the node_modules files it requires at runtime, and webpack bundles
-# the Prisma client (src/generated/prisma, its query compiler and the pg
-# adapter) into the server chunks, so neither node_modules/@prisma nor
-# src/generated has to be copied separately.
+# traces the node_modules files it requires at runtime, so nothing has to be
+# copied separately.
 #
 # Ownership is set here rather than with `chown -R` in the runner, where it
 # would store every file a second time in a new layer. COPY --from keeps the
@@ -133,7 +128,7 @@ CMD ["node", "scripts/migrate.mjs"]
 #
 # It is installed here, alone, rather than with `npm install sharp` in the
 # runner: there, npm reified the whole package.json tree next to it (next's
-# SWC compiler, prisma's CLI and studio, typescript, …), most of a gigabyte.
+# SWC compiler, typescript, …), most of a gigabyte.
 # Its own directory also keeps its dependencies from overwriting the
 # standalone node_modules. The base image is the runner's, so npm fetches the
 # prebuilt binaries for the image's platform (linuxmusl, amd64 or arm64). The
