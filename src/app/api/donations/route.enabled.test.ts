@@ -444,6 +444,18 @@ describe('POST /api/donations guards that must survive the gate opening', () => 
     expect(mockDonationCreate).not.toHaveBeenCalled();
   });
 
+  // A Campaign that is donable in every other respect, so only the demo gate
+  // can refuse it.
+  it('refuses a demo campaign that would otherwise take the donation', async () => {
+    mockCampaignFindUnique.mockResolvedValue({ ...(await mockCampaignFindUnique()), isDemo: true });
+
+    const response = await POST(createRequest(QRIS_BODY));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Ini adalah campaign contoh dan tidak dapat menerima donasi.' });
+    expect(mockDonationCreate).not.toHaveBeenCalled();
+  });
+
   it('still refuses an inactive campaign', async () => {
     mockCampaignFindUnique.mockResolvedValue({
       id: 'campaign-1',

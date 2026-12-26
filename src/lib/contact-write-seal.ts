@@ -79,7 +79,7 @@ export function protectContactWrite(keys: ReturnType<typeof loadKeys>, model: Co
       delete out[column];
       continue;
     }
-    const value = scalarWrite(data[column]);
+    const value = data[column];
     if (!keys) {
       throw new Error(
         `Cannot store ${model}.${column}: field encryption is not configured, and the plaintext column is gone (ADR 0012). Set FIELD_ENCRYPTION_KEY, FIELD_ENCRYPTION_KEY_ID, FIELD_HMAC_KEY and FIELD_HMAC_KEY_ID.`,
@@ -90,10 +90,4 @@ export function protectContactWrite(keys: ReturnType<typeof loadKeys>, model: Co
   }
 
   return out;
-}
-
-/** The value a write sets, whether given bare or as Prisma's `{ set: value }`. */
-function scalarWrite(value: unknown): unknown {
-  if (value && typeof value === 'object' && 'set' in value) return (value as { set: unknown }).set;
-  return value;
 }

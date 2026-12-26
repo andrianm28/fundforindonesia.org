@@ -39,8 +39,11 @@ import { endPool } from './end-pool';
  * How the real-database tests seed and read rows: `rows.campaign.create({ data })`,
  * `findUniqueOrThrow({ where })` and the like, run by Drizzle. It bypasses the
  * app's `@/db` (own pool, no contact seal), so it can put a database in any
- * state. An argument or operator it does not know throws: a condition is never
- * silently dropped.
+ * state. An argument or operator it does not know, and any it would misread,
+ * throws: a condition is never silently dropped.
+ *
+ * `contains`, `startsWith` and `endsWith` escape nothing: `%` and `_` in the
+ * value are wildcards, as they were in Prisma.
  */
 
 type Data = Record<string, unknown>;
@@ -165,11 +168,15 @@ function conditions(db: NodePgDatabase, table: PgTable, where: Data = {}): SQL |
               ),
             ),
         );
-      const filter = value as Data;
-      if (relation.one) return linked(filter);
-      if ('some' in filter) return linked(filter.some as Data);
-      if ('none' in filter) return not(linked(filter.none as Data));
-      throw new Error(`rows: ${key} needs some or none`);
+      if (!isOperators(value)) throw new Error(`rows: ${key} needs a filter object`);
+      if (relation.one) {
+        if ('is' in value || 'isNot' in value) throw new Error(`rows: ${key} takes a plain filter, not is or isNot`);
+        return linked(value);
+      }
+      const [quantifier, ...rest] = Object.keys(value);
+      if (rest.length === 0 && quantifier === 'some') return linked(value.some as Data);
+      if (rest.length === 0 && quantifier === 'none') return not(linked(value.none as Data));
+      throw new Error(`rows: ${key} needs some or none, one of them alone`);
     }
     // A compound unique key: { a_b: { a, b } }.
     if (key.includes('_') && isOperators(value)) return conditions(db, table, value);
@@ -256,11 +263,24 @@ function delegate(db: NodePgDatabase, table: PgTable): Delegate<PgTable> {
     if (!row) throw new Error('rows: no such row');
     return row;
   };
+  /** For the calls that would otherwise ignore the other arguments. */
+  const only = (args: Args, ...used: string[]) => {
+    const ignored = Object.keys(checked(args)).find((key) => !used.includes(key));
+    if (ignored) throw new Error(`rows: ${ignored} is not applied here`);
+    return args;
+  };
   const list = async (args: Args = {}) => {
     checked(args);
+    // Rows are made distinct after the query, so a LIMIT or OFFSET in it would come first.
+    if (args.distinct && (args.take !== undefined || args.skip !== undefined)) {
+      throw new Error('rows: distinct cannot be combined with take or skip');
+    }
     let query = db.select(selection(table, args.select)).from(table).where(filter(args.where)).$dynamic();
     const order = [args.orderBy ?? []].flat().flatMap((entry) =>
-      Object.entries(entry).map(([key, direction]) => (direction === 'desc' ? desc : asc)(columnOf(table, key))),
+      Object.entries(entry).map(([key, direction]) => {
+        if (direction !== 'asc' && direction !== 'desc') throw new Error(`rows: orderBy ${key} takes asc or desc`);
+        return (direction === 'desc' ? desc : asc)(columnOf(table, key));
+      }),
     );
     if (order.length) query = query.orderBy(...order);
     if (args.take !== undefined) query = query.limit(args.take);
@@ -303,7 +323,7 @@ function delegate(db: NodePgDatabase, table: PgTable): Delegate<PgTable> {
       await single({ where: args.where });
       return read(table, found((await update(args))[0] ?? null));
     },
-    updateMany: async (args: Args) => ({ count: (await update(checked(args))).length }),
+    updateMany: async (args: Args) => ({ count: (await update(only(args, 'where', 'data'))).length }),
     delete: async (args: Args) => {
       const row = found(await single(args));
       await db.delete(table).where(unique(args.where));
@@ -312,7 +332,7 @@ function delegate(db: NodePgDatabase, table: PgTable): Delegate<PgTable> {
     deleteMany: async (args: Args = {}) => ({
       count: (await db.delete(table).where(filter(checked(args).where))).rowCount ?? 0,
     }),
-    count: async (args: Args = {}) => (await db.select({ n: count() }).from(table).where(filter(checked(args).where)))[0]!.n,
+    count: async (args: Args = {}) => (await db.select({ n: count() }).from(table).where(filter(only(args, 'where').where)))[0]!.n,
     aggregate: async (args: Args) => {
       const keys = Object.keys(checked(args)._sum ?? {});
       const fields = Object.fromEntries(keys.map((key) => [key, sum(columnOf(table, key))]));

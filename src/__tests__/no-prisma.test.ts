@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
  * as SQL read from disk, not as an import.
  */
 const PRISMA_IMPORT =
-  /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\b(?:mock|doMock|importActual|importOriginal)(?:<[^>]*>)?\(\s*)(['"`])(?:@prisma\/[^'"`]*|@auth\/prisma-adapter|(?:@\/|(?:\.\.?\/)+(?:src\/)?)(?:generated\/prisma(?:\/[^'"`]*)?|lib\/prisma)|\.\/prisma)\1/g;
+  /(?:\bfrom\s*|\bimport\s*\(?\s*(?:\/\*[^*]*\*\/\s*)?|\brequire(?:\.resolve)?\s*\(\s*|\b(?:mock|doMock|importActual|importOriginal)(?:<[^>]*>)?\(\s*)(['"`])(?:@prisma\/[^'"`]*|@auth\/prisma-adapter|(?:@\/|(?:\.\.?\/)+(?:src\/)?)(?:generated\/prisma(?:\/[^'"`]*)?|lib\/prisma(?:\.[cm]?[jt]s)?)|(?:\.\.?\/)+prisma(?:\.[cm]?[jt]s)?)\1/g;
 
 const prismaImports = (source: string) => [...source.matchAll(PRISMA_IMPORT)].map((match) => match[0]);
 
@@ -31,6 +31,24 @@ describe('Prisma stays gone', () => {
       }
     }
     expect(prismaImports("readdirSync('prisma/migrations'); import x from '@/db/enums';")).toEqual([]);
+  });
+
+  it('knows the relative, extended and resolved forms', () => {
+    for (const code of [
+      "import { prisma } from '../prisma'",
+      "vi.mock('../../prisma')",
+      "await import('../../../prisma.js')",
+      "import x from '@/lib/prisma.js'",
+      "import x from '../lib/prisma.ts'",
+      "require.resolve('@prisma/client')",
+      "await import(\n  '@prisma/client'\n)",
+      "await import(/* webpackIgnore: true */ '@prisma/client')",
+      'await import(`@prisma/${name}`)',
+    ]) {
+      expect(prismaImports(code), code).toHaveLength(1);
+    }
+    // The directory beside src/ keeps its seed and migrations.
+    expect(prismaImports("import seed from '../../prisma/seed'; join('..', 'prisma')")).toEqual([]);
   });
 
   it('is imported by nothing in src/, tests/, the seed or scripts/', () => {
