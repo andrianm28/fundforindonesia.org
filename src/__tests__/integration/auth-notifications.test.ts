@@ -37,7 +37,6 @@ import { GET as unreadCountGET } from '@/app/api/notifications/unread-count/rout
 import {
   notifyDonationConfirmed,
   notifyCampaignUpdate,
-  notifyPayout,
 } from '@/lib/notifications';
 
 const mockGetServerSession = getServerSession as unknown as Mock;
@@ -416,44 +415,6 @@ describe('Auth & Notifications Integration Tests', () => {
           },
         ],
       });
-    });
-
-    it('should create notifications for disbursements to all donors', async () => {
-      statements.select.mockResolvedValueOnce([
-        { donorId: 'donor-1' },
-        { donorId: 'donor-2' },
-        { donorId: 'donor-3' },
-      ]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Bantu Anak Yatim',
-        amount: 10000000,
-      });
-
-      expect(inserted('Notification')[0]!.values).toEqual([
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp10.000.000 dari campaign "Bantu Anak Yatim"',
-            userId: 'donor-1',
-            link: '/campaign/campaign-1',
-          },
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp10.000.000 dari campaign "Bantu Anak Yatim"',
-            userId: 'donor-2',
-            link: '/campaign/campaign-1',
-          },
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp10.000.000 dari campaign "Bantu Anak Yatim"',
-            userId: 'donor-3',
-            link: '/campaign/campaign-1',
-          },
-        ].map((row) => ({ ...row, createdAt: expect.any(Date) })));
     });
 
     it('should skip donor notification for anonymous donations (null donorId)', async () => {

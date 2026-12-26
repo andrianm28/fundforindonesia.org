@@ -9,7 +9,6 @@ import {
   category,
   donation,
   ledgerEntry,
-  notification,
   payment,
   payout,
   registration,
@@ -41,7 +40,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
   let payouts: typeof import('./payouts');
   let refunds: typeof import('./refunds');
   let reports: typeof import('@/lib/usage-reports');
-  let notifications: typeof import('@/lib/notifications');
   const mailer = new MockMailer();
 
   beforeAll(async () => {
@@ -55,7 +53,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
     payouts = await import('./payouts');
     refunds = await import('./refunds');
     reports = await import('@/lib/usage-reports');
-    notifications = await import('@/lib/notifications');
   }, 120_000);
 
   afterAll(async () => {
@@ -138,8 +135,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
     ).map((entry) => entry.transactionId.replace(payoutId, '*'));
   const balance = (sandbox = false) => campaignBalance(world.db, 'camp', sandbox);
 
-  /** Holds the Campaign (or Trip) row, starts every command, and lets go once all of them are waiting on it. */
-  async function atOnce(commands: Array<() => Promise<unknown>>, table: 'Campaign' | 'VolunteerTrip' = 'Campaign') {
+  /** Holds the Campaign (or Trip, or Payout) row, starts every command, and lets go once all of them are waiting on it. */
+  async function atOnce(commands: Array<() => Promise<unknown>>, table: 'Campaign' | 'VolunteerTrip' | 'Payout' = 'Campaign') {
     const holder = await world.pool.connect();
     await holder.query('BEGIN');
     await holder.query(`SELECT id FROM "${table}" FOR UPDATE`);
@@ -183,6 +180,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
         });
         await seedEntry({ account: 'TRIP_BALANCE', volunteerTripId: 'trip', paymentId: `pay-${status}`, amount: 500_000 });
       }
+      // Test money held by the open Batch: not part of what real money has to leave alone.
+      await seedEntry({ account: 'TRIP_BALANCE', volunteerTripId: 'trip', paymentId: 'pay-OPEN', amount: 300_000, sandbox: true });
       const trip = { subject: { type: 'trip', tripId: 'trip' } as const, amount: 400_000 };
       const [a, b] = await Promise.all([request(trip), request(trip)]);
       await expect(request({ ...trip, amount: 500_001 })).rejects.toMatchObject({ name: 'TripPayoutFundsNotCompletedError' });
@@ -237,9 +236,13 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
           beneficiaryCount: 1, photos: ['https://example.test/a.jpg'],
         });
 
-      const results = await Promise.allSettled([submit(), submit()]);
+      // Both have read "no report yet" once they wait to insert one.
+      const results = await atOnce([submit, submit], 'Payout');
 
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({
+        reason: { cause: { code: '23505', constraint: 'UsageReport_payoutId_key' } },
+      });
       expect(await world.db.select().from(usageReport)).toHaveLength(1);
     });
 
@@ -412,22 +415,5 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
       expect(await blocking()).toEqual({ id: 'disputed' });
       await expect(request()).rejects.toMatchObject({ blockingPayoutId: 'disputed' });
     });
-  });
-
-  it('tells each confirmed, registered Donor of this Campaign once about a Payout', async () => {
-    const gift = { campaignId: 'camp', amount: 1, paymentMethod: 'qris', paymentStatus: 'confirmed', donorId: 'other' };
-    await world.db.insert(donation).values([
-      gift,
-      gift,
-      { ...gift, donorId: null },
-      { ...gift, donorId: 'admin1', paymentStatus: 'pending' },
-      { ...gift, donorId: 'admin2', campaignId: 'camp2' },
-    ]);
-
-    await notifications.notifyPayout({ campaignId: 'camp', campaignTitle: 'Sumur', amount: 5 });
-
-    expect(await world.db.select({ userId: notification.userId, type: notification.type }).from(notification)).toEqual([
-      { userId: 'other', type: 'disbursement' },
-    ]);
   });
 });

@@ -145,4 +145,21 @@ describe.skipIf(!TEST_DATABASE_URL)('Zakat distribution recording -- against rea
     expect((await Promise.all(running)).map((answer) => answer.status).sort()).toEqual([201, 409]);
     expect(await all()).toHaveLength(1);
   });
+
+  it('refuses an amount one record cannot hold, though that much was received', async () => {
+    await world.pool.query('DELETE FROM "ZakatDistribution"');
+    for (const id of ['big1', 'big2']) {
+      await world.db.insert(donation).values({
+        id, amount: 2_000_000_000, paymentMethod: 'qris', campaignId: 'z', paymentStatus: 'confirmed',
+      });
+      await world.db.insert(payment).values({
+        id, donationId: id, provider: 'sumopod', method: 'qris', providerRef: id, amount: 2_000_000_000, status: 'PAID',
+        updatedAt: new Date(),
+      });
+    }
+    const over = await record({ amount: 2_147_483_648 });
+    expect([over.status, over.body.error]).toEqual([400, expect.stringMatching(/Nominal penyaluran/)]);
+    expect(await all()).toEqual([]);
+    expect((await record({ amount: 2_147_483_647 })).status).toBe(201);
+  });
 });

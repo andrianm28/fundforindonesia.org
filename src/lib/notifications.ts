@@ -1,6 +1,6 @@
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db, type Database } from '@/db';
-import { campaign, donation, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
+import { campaign, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -106,49 +106,6 @@ export async function notifyCampaignUpdate(params: {
   if (notifications.length > 0) {
     await prisma.notification.createMany({ data: notifications });
   }
-}
-
-/**
- * Create notification for a completed payout (formerly "disbursement").
- * Notifies all donors who donated to this campaign.
- *
- * The notification's `type` stays the string "disbursement" -- that value is
- * stored in the database and read back by the inbox UI, so it is external
- * behaviour, not an internal detail this rename touches.
- *
- * Validates: Requirements 17.2, 17.3
- */
-export async function notifyPayout(params: {
-  campaignId: string;
-  campaignTitle: string;
-  amount: number;
-}) {
-  const { campaignId, campaignTitle, amount } = params;
-
-  const donors = await db
-    .selectDistinct({ donorId: donation.donorId })
-    .from(donation)
-    .where(and(eq(donation.campaignId, campaignId), eq(donation.paymentStatus, 'confirmed'), isNotNull(donation.donorId)));
-
-  const createdAt = new Date();
-  const notifications = donors
-    .filter((d) => d.donorId)
-    .map((d) => ({
-      type: 'disbursement',
-      title: 'Pencairan Dana',
-      message: `Pencairan dana sebesar ${formatRupiah(amount)} dari campaign "${campaignTitle}"`,
-      userId: d.donorId!,
-      link: `/campaign/${campaignId}`,
-      createdAt,
-    }));
-
-  if (notifications.length === 0) return;
-  // In slices, as Prisma's createMany did by itself: one statement takes 65,535 parameters.
-  await db.transaction(async (tx) => {
-    for (let i = 0; i < notifications.length; i += 1_000) {
-      await tx.insert(notification).values(notifications.slice(i, i + 1_000));
-    }
-  });
 }
 
 /**

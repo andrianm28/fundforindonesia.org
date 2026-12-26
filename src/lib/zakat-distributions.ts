@@ -5,6 +5,7 @@ import { campaign, donation, payment, refund, user, zakatDistribution } from "@/
 import { transactionWithin } from "@/db/transaction-limits";
 import { resolveOperations } from "@/lib/operations";
 import { countedPaymentCondition } from "@/lib/money/counted-payment";
+import { MAX_RUPIAH_AMOUNT } from "@/lib/money/ledger";
 import { formatRupiah } from "@/lib/utils/currency";
 import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue } from "@/lib/zakat-asnaf";
 
@@ -107,6 +108,8 @@ export async function zakatPosition(
   return { received: r, distributed: d, remaining: r - d };
 }
 
+const INVALID_AMOUNT = "Nominal penyaluran harus bilangan bulat rupiah, minimal Rp1.";
+
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 /** "2026-11-08" -> the instant that WIB day starts; anything else, or a day after today in WIB, is refused. */
@@ -132,7 +135,7 @@ function cleanInput(input: unknown, now: Date) {
   const raw = input as Record<string, unknown>;
   const { amount, asnaf } = raw;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 1) {
-    throw new InvalidZakatDistributionError("Nominal penyaluran harus bilangan bulat rupiah, minimal Rp1.");
+    throw new InvalidZakatDistributionError(INVALID_AMOUNT);
   }
   if (typeof asnaf !== "string" || !(ZAKAT_ASNAF as readonly string[]).includes(asnaf)) {
     throw new InvalidZakatDistributionError("Golongan penerima (asnaf) tidak dikenal.");
@@ -173,6 +176,8 @@ export async function recordZakatDistribution(
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`zakat-distribution:${organisationId}`}::text))`);
     const position = await zakatPosition(tx, organisationId);
     if (data.amount > position.remaining) throw new ZakatDistributionExceedsReceivedError(Math.max(0, position.remaining));
+    // The sum received can pass what the int4 column of one record holds.
+    if (data.amount > MAX_RUPIAH_AMOUNT) throw new InvalidZakatDistributionError(INVALID_AMOUNT);
 
     const [recorded] = await tx
       .insert(zakatDistribution)

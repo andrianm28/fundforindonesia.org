@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import {
   notifyDonationConfirmed,
   notifyCampaignUpdate,
-  notifyPayout,
   notifyRegistrationConfirmed,
   notifyPaymentLapsed,
   notifyRefundCompleted,
@@ -13,12 +12,7 @@ import {
 // mocks, one row as `create` and a list as `createMany`, without the createdAt
 // stamp (the columns are proven on a real Postgres in the webhook tests).
 vi.mock('@/db', async () => {
-  const { payoutDb } = await import('../../tests/support/payout-db-mock');
-  const { prisma } = await import('@/lib/prisma');
-  const db: Record<string, unknown> = {
-    // notifyPayout reads its donors and writes their rows in one transaction.
-    ...(payoutDb(prisma) as object),
-    transaction: async (run: (tx: unknown) => unknown) => run(db),
+  const db = {
     insert: () => ({
       values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
         const { prisma } = await import('@/lib/prisma');
@@ -229,74 +223,6 @@ describe('notifications', () => {
     });
   });
 
-  describe('notifyPayout', () => {
-    it('should notify all unique donors of the campaign', async () => {
-      mockDonationFindMany.mockResolvedValue([
-        { donorId: 'donor-1' },
-        { donorId: 'donor-2' },
-      ]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 5000000,
-      });
-
-      expect(mockDonationFindMany).toHaveBeenCalledWith({
-        where: { campaignId: 'campaign-1', paymentStatus: 'confirmed', donorId: { not: null } },
-        select: { donorId: true },
-        distinct: ['donorId'],
-      });
-
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp5.000.000 dari campaign "Test Campaign"',
-            userId: 'donor-1',
-            link: '/campaign/campaign-1',
-          },
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp5.000.000 dari campaign "Test Campaign"',
-            userId: 'donor-2',
-            link: '/campaign/campaign-1',
-          },
-        ],
-      });
-    });
-
-    it('should not create notifications when there are no donors', async () => {
-      mockDonationFindMany.mockResolvedValue([]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 1000000,
-      });
-
-      expect(mockNotificationCreateMany).not.toHaveBeenCalled();
-    });
-
-    it('should filter out null donorIds', async () => {
-      mockDonationFindMany.mockResolvedValue([
-        { donorId: null },
-        { donorId: 'donor-1' },
-      ]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 500000,
-      });
-
-      const callData = mockNotificationCreateMany.mock.calls[0][0].data;
-      expect(callData).toHaveLength(1);
-      expect(callData[0].userId).toBe('donor-1');
-    });
-  });
   describe('notifyPaymentLapsed', () => {
     it('tells a registered donor their payment expired, linking back to the campaign', async () => {
       await notifyPaymentLapsed({
