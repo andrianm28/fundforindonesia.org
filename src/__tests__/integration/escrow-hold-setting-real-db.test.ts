@@ -186,9 +186,9 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const adminId = await makeUser();
     const campaign = await makeCampaign('kategori-a');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 3, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 3, actorId: adminId });
     const before = await donate(campaign);
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 20, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 20, actorId: adminId });
     const after = await donate(campaign);
 
     expect(before.escrowHoldDays).toBe(3);
@@ -201,7 +201,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const settledAfter = await settle(after.providerRef);
     expect(settledAfter.escrowReleaseAt!.getTime() - settledAfter.settledAt!.getTime()).toBe(20 * MS_PER_DAY);
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 7, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 7, actorId: adminId });
   });
 
   it('a Category override wins over the default for that Category only, and every change is a new row with its actor', async () => {
@@ -209,8 +209,8 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const disaster = await makeCampaign('bencana-uji');
     const other = await makeCampaign('lain-uji');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 10, actorId: adminId });
-    await config.setEscrowHoldSetting(prisma, { scope: 'CATEGORY', category: 'bencana-uji', days: 2, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 10, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'CATEGORY', category: 'bencana-uji', days: 2, actorId: adminId });
 
     expect((await donate(disaster)).escrowHoldDays).toBe(2);
     expect((await donate(other)).escrowHoldDays).toBe(10);
@@ -226,12 +226,12 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const adminId = await makeUser();
     const campaign = await makeCampaign('kategori-b');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 14, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 14, actorId: adminId });
     const longHold = await donate(campaign);
     const settled = await settle(longHold.providerRef);
 
     // The Admin shortens the hold while that Payment is still being held...
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 1, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 1, actorId: adminId });
     const shortHold = await donate(campaign);
     await settle(shortHold.providerRef);
 

@@ -2,8 +2,9 @@ import { vi } from 'vitest';
 
 /**
  * `db` for a test that mocks the Campaign repository (src/db/campaign-detail.ts)
- * and only needs the two reads left beside it: the operations row and the
- * sandbox Payments counted-payment.ts takes back out of the public progress.
+ * and only needs the reads left beside it: the operations row, the sandbox
+ * Payments counted-payment.ts takes back out of the public progress, and the
+ * Platform Fee and Escrow Hold settings, which find nothing unless a test says.
  * What those readers ask Postgres is proven where they live, on a real one.
  */
 export type PublicDbState = {
@@ -18,6 +19,9 @@ export function publicDbStub(state: PublicDbState) {
   return {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: payments }) }) }),
     query: {
+      platformFeeRule: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
+      platformFeeThreshold: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
+      escrowHoldSetting: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
       siteSetting: {
         findFirst: vi.fn(async () =>
           state.operations ? { key: 'operations', value: state.operations, updatedAt: new Date(1) } : undefined,

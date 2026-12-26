@@ -55,7 +55,7 @@ vi.mock('@/db', async () => {
   return {
     db: {
       ...writes,
-      query: { ...reads.query, category: writes.query.category },
+      query: { ...reads.query, category: writes.query.category, platformFeeRule: prisma.platformFeeRule, platformFeeThreshold: prisma.platformFeeThreshold, escrowHoldSetting: prisma.escrowHoldSetting },
       select: (fields?: Record<string, unknown>) => ({
         from: (table: never) => ({ ...reads.select().from(), ...writes.select(fields).from(table) }),
       }),

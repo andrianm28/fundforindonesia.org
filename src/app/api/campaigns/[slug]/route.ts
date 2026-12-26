@@ -5,7 +5,6 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign as campaignTable, user } from '@/db/schema';
 import { campaignDetail, latestSuspensionReason, pendingVerificationRequestId } from '@/db/campaign-detail';
-import { prisma } from '@/lib/prisma';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
@@ -135,12 +134,12 @@ export async function GET(
     // way as the public page and frozen the same way POST /api/donations
     // freezes it: Campaign, then Category, then Kind default.
     const { percentBps: platformFeePercentBps, thresholdAmount: platformFeeThresholdAmount } =
-      await resolvePlatformFeeBasisForCampaign(prisma, campaign);
+      await resolvePlatformFeeBasisForCampaign(db, campaign);
 
     // The Escrow Hold length every new Payment freezes at creation (CONTEXT.md,
     // Escrow Hold; prd-compliance 18), resolved the way chargeDonation does:
     // Category override, then the Admin default (ticket 90).
-    const escrowHoldDays = await resolveEscrowHoldDays(prisma, { category: campaign.category });
+    const escrowHoldDays = await resolveEscrowHoldDays(db, { category: campaign.category });
 
     // Progress as the public may see it (counted-payment.ts): sandbox (beta)
     // Payments are taken back out of the stored counter.

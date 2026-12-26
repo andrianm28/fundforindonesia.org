@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import * as route from './route';
@@ -38,7 +40,7 @@ vi.mock('@/db', async () => {
   return {
     db: {
       ...writes,
-      query: reads.query,
+      query: { ...reads.query, platformFeeRule: prisma.platformFeeRule, platformFeeThreshold: prisma.platformFeeThreshold, escrowHoldSetting: prisma.escrowHoldSetting },
       select: () => ({
         from: (table: never) => ({ ...reads.select().from(), ...writes.select().from(table) }),
       }),
@@ -192,8 +194,8 @@ describe('GET /api/campaigns/[slug]', () => {
       donationCount: 0,
     } as never);
     mockPlatformFeeRuleFindFirst.mockImplementation(
-      (async ({ where }: { where: { scope: string } }) =>
-        where.scope === 'KIND' ? { percentBps: 250 } : null) as never,
+      (async (query: { where: SQL }) =>
+        new PgDialect().sqlToQuery(query.where).params.includes('KIND') ? { percentBps: 250 } : null) as never,
     );
 
     const response = await GET(createRequest('bantu-korban-bencana'), {
