@@ -53,6 +53,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
   const databaseName = `webhook_settlement_${process.pid}`;
   let prisma: PrismaClient;
   let appPool: import('pg').Pool | undefined;
+  let appDb: import('@/db').Database | undefined;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let webhookForMerchant: typeof import('@/app/api/webhooks/[provider]/[merchant]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
@@ -93,6 +94,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
     const drizzled = appDrizzleOver(url);
     appPool = drizzled.pool;
+    appDb = drizzled.db;
     vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
@@ -387,7 +389,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
     await deliverSettlement(payment.providerRef, 99_000, eventId); // wrong amount: nothing is booked
 
     const { listReconciliationQueue } = await import('@/lib/money/payment-reconciliation');
-    const queue = await listReconciliationQueue(prisma);
+    const queue = await listReconciliationQueue(appDb!);
     expect(queue.webhookEvents.filter((e) => e.providerEventId === eventId).map((e) => e.outcome)).toEqual([
       'AMOUNT_MISMATCH',
     ]);

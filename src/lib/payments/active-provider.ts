@@ -1,4 +1,5 @@
 import { desc } from 'drizzle-orm';
+import type { Database } from '@/db';
 import { isDrizzle, type DrizzleReader } from '@/db/reader';
 import { paymentProviderSetting } from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -110,7 +111,7 @@ export class PaymentProviderUnavailableError extends Error {
  * may not take money in production, or when a method is one it does not support.
  */
 export async function setPaymentProviderSetting(
-  db: SettingDb,
+  db: Pick<Database, 'insert'>,
   params: { provider: unknown; methods: unknown; actorId: string },
 ) {
   if (typeof params.provider !== 'string') {
@@ -162,9 +163,11 @@ export async function setPaymentProviderSetting(
     throw new InvalidPaymentProviderSettingError(`${name} tidak mendukung metode ${unsupported.join(', ')}.`);
   }
 
-  return db.paymentProviderSetting.create({
-    data: { provider: name, methods, setById: params.actorId },
-  });
+  const [setting] = await db
+    .insert(paymentProviderSetting)
+    .values({ provider: name, methods, setById: params.actorId, setAt: new Date() })
+    .returning();
+  return setting!;
 }
 
 export function paymentProviderSettingErrorToHttp(error: unknown): { error: string; status: number } | null {
