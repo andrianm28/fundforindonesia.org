@@ -10,7 +10,7 @@ import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { getServerSession } from '@/lib/auth';
 import { listableCampaignWhere } from '@/lib/subject-guard';
 import { deadlineRequiredMessage, exceedsMaxDuration, KINDS, MAX_DURATION_MESSAGE, missingRequiredDeadline, parseKind } from '@/lib/campaign-kind';
-import { organisationOf, requireDonationOnlyForIndividual, resolveCollectingEntity } from '@/lib/collecting-entity-guard';
+import { organisationOfDrizzle, requireDonationOnlyForIndividual, resolveCollectingEntity } from '@/lib/collecting-entity-guard';
 import { refusalResponse } from '@/lib/refusal-response';
 import { categoryExists, UNKNOWN_CATEGORY_MESSAGE } from '@/lib/categories';
 import { campaignLocationSchema } from '@/lib/campaign-location';
@@ -247,7 +247,7 @@ export async function POST(request: NextRequest) {
 
     // Kind ZAKAT exists only while the module is switched on; before that it is
     // as unknown as any other word (ADR 0025, then 0028).
-    if (kind === 'ZAKAT' && !(await zakatSwitchedOn(prisma))) {
+    if (kind === 'ZAKAT' && !(await zakatSwitchedOn(db))) {
       return NextResponse.json(
         { error: 'Validasi gagal', fieldErrors: { kind: ['Kind harus dipilih'] } },
         { status: 400 }
@@ -268,14 +268,14 @@ export async function POST(request: NextRequest) {
 
     // An individual Fundraiser may only run Kind donation (CONTEXT.md, Kind
     // Authorisation; ADR 0013); zakat, wakaf and hibah need an institution.
-    requireDonationOnlyForIndividual(await organisationOf(prisma, session.user.id), kind);
+    requireDonationOnlyForIndividual(await organisationOfDrizzle(db, session.user.id), kind);
 
     // The Collecting Entity it collects under (ADR 0010): the creator's own
     // organisation when their account acts for one, else the one they named,
     // if it accepts individual Campaigns. A Draft may name none yet;
     // submitting it to a Verifier requires one.
     const collectingEntityId = await resolveCollectingEntity(
-      prisma,
+      db,
       session.user.id,
       result.data.collectingEntityId
     );
@@ -284,8 +284,10 @@ export async function POST(request: NextRequest) {
     const slug = generateSlug(title);
 
     // 4. Create campaign in database
-    const campaign = await prisma.campaign.create({
-      data: {
+    const now = new Date();
+    const [created] = await db
+      .insert(campaignTable)
+      .values({
         slug,
         title,
         description,
@@ -310,15 +312,12 @@ export async function POST(request: NextRequest) {
         // default, so publishing an unverified appeal for money can never
         // hinge on a default someone changes.
         lifecycleStatus: CampaignStatus.DRAFT,
-      },
-      include: {
-        creator: {
-          select: {
-            name: true,
-          },
-        },
-      },
-    });
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    const [creator] = await db.select({ name: user.name }).from(user).where(eq(user.id, session.user.id));
+    const campaign = { ...created!, creator };
 
     // 5. Return 201 with created campaign
     return NextResponse.json(campaign, { status: 201 });

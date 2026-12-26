@@ -1,3 +1,6 @@
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import type { Database } from "@/db";
+import { abuseThreshold, campaign as campaignTable, payout, usageReport } from "@/db/schema";
 import {
   AbuseThresholdKind,
   CampaignStatus,
@@ -38,6 +41,7 @@ import { effectiveStatus } from "./subject-guard";
  */
 
 type ThresholdDb = Pick<PrismaClient, "abuseThreshold">;
+type DrizzleDb = Pick<Database, "select">;
 
 /** The PRD's numbers, in rupiah, for an Admin who has set none of them. */
 export const ABUSE_THRESHOLD_DEFAULTS = {
@@ -84,7 +88,16 @@ export class InvalidAbuseThresholdError extends Error {
  * limit nobody can explain.
  */
 export async function resolveAbuseThresholds(db: ThresholdDb): Promise<AbuseThresholds> {
-  const rows = await db.abuseThreshold.findMany({ orderBy: { setAt: "desc" } });
+  return thresholdsInForce(await db.abuseThreshold.findMany({ orderBy: { setAt: "desc" } }));
+}
+
+/** The Drizzle twin of resolveAbuseThresholds. */
+export async function resolveAbuseThresholdsDrizzle(db: DrizzleDb): Promise<AbuseThresholds> {
+  return thresholdsInForce(await db.select().from(abuseThreshold).orderBy(desc(abuseThreshold.setAt)));
+}
+
+/** The limits a history of rows, newest first, puts in force. */
+function thresholdsInForce(rows: ReadonlyArray<{ kind: AbuseThresholdKind; value: number }>): AbuseThresholds {
   const inForce = new Map<AbuseThresholdKind, number>();
   for (const row of rows) {
     // Rows come newest first, so the first row of a kind is the current one
@@ -185,6 +198,38 @@ export async function activeCampaignCountsByFundraiser(
     },
     select: { id: true, creatorId: true, lifecycleStatus: true, deadline: true },
   });
+  return countEffectivelyActive(campaigns, now, excludeCampaignId);
+}
+
+/** The Drizzle twin of activeCampaignCountsByFundraiser. */
+export async function activeCampaignCountsByFundraiserDrizzle(
+  db: DrizzleDb,
+  params: { now?: Date; excludeCampaignId?: string; fundraiserId?: string }
+): Promise<Map<string, number>> {
+  const { now = new Date(), excludeCampaignId, fundraiserId } = params;
+  const campaigns = await db
+    .select({
+      id: campaignTable.id,
+      creatorId: campaignTable.creatorId,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+    })
+    .from(campaignTable)
+    .where(
+      and(
+        eq(campaignTable.lifecycleStatus, CampaignStatus.ACTIVE),
+        eq(campaignTable.isDemo, false),
+        fundraiserId === undefined ? undefined : eq(campaignTable.creatorId, fundraiserId)
+      )
+    );
+  return countEffectivelyActive(campaigns, now, excludeCampaignId);
+}
+
+function countEffectivelyActive(
+  campaigns: ReadonlyArray<{ id: string; creatorId: string; lifecycleStatus: CampaignStatus; deadline: Date | null }>,
+  now: Date,
+  excludeCampaignId: string | undefined
+): Map<string, number> {
   const counts = new Map<string, number>();
   for (const campaign of campaigns) {
     if (campaign.id === excludeCampaignId) continue;
@@ -226,4 +271,26 @@ export async function fundraisersExemptFromActiveLimit(
     if (creatorId) exempt.add(creatorId);
   }
   return exempt;
+}
+
+/** The Drizzle twin of fundraisersExemptFromActiveLimit. */
+export async function fundraisersExemptFromActiveLimitDrizzle(
+  db: DrizzleDb,
+  fundraiserIds: readonly string[]
+): Promise<Set<string>> {
+  if (fundraiserIds.length === 0) return new Set();
+  const reports = await db
+    .select({ creatorId: campaignTable.creatorId })
+    .from(usageReport)
+    .innerJoin(payout, eq(payout.id, usageReport.payoutId))
+    .innerJoin(campaignTable, eq(campaignTable.id, payout.campaignId))
+    .where(
+      and(
+        eq(usageReport.sandbox, false),
+        isNull(usageReport.disputedAt),
+        eq(campaignTable.isDemo, false),
+        inArray(campaignTable.creatorId, [...fundraiserIds])
+      )
+    );
+  return new Set(reports.map((report) => report.creatorId));
 }

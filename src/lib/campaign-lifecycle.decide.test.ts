@@ -46,7 +46,7 @@ describe('decideVerificationRequest', () => {
   it('approving makes the Submitted Campaign Active, and records the ticks, outcome, Verifier and time on the request', async () => {
     const db = seeded();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -88,7 +88,7 @@ describe('decideVerificationRequest', () => {
   it('rejecting with a reason makes the Campaign Rejected, keeps the reason on the request and in the status log', async () => {
     const db = seeded();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -123,7 +123,7 @@ describe('decideVerificationRequest', () => {
 
   describe('a final rejection (PKS pasal 3.4)', () => {
     const rejectFinally = (db: ReturnType<typeof seeded>, extra: Record<string, unknown> = {}) =>
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -189,7 +189,7 @@ describe('decideVerificationRequest', () => {
     it('refuses to loloskan with a required item unticked, naming it, and changes nothing (422)', async () => {
       const db = seeded();
 
-      const error = await decideVerificationRequest(db.prisma as never, {
+      const error = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -216,7 +216,7 @@ describe('decideVerificationRequest', () => {
     it('names every unticked required item, in checklist order', async () => {
       const db = seeded();
 
-      const error = await decideVerificationRequest(db.prisma as never, {
+      const error = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -233,7 +233,7 @@ describe('decideVerificationRequest', () => {
     it('approves with every required item ticked and the optional one not', async () => {
       const db = seeded();
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -248,7 +248,7 @@ describe('decideVerificationRequest', () => {
     it.each([[[]], [['item-3']], [['item-1', 'item-2', 'item-3']]])('rejects whatever is ticked (%j)', async (ticked) => {
       const db = seeded();
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -265,7 +265,7 @@ describe('decideVerificationRequest', () => {
   it.each([undefined, '', '   ', 42])('refuses a rejection whose reason is %j, changing nothing', async (reason) => {
     const db = seeded();
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -282,7 +282,7 @@ describe('decideVerificationRequest', () => {
 
   it('tells the Fundraiser of a rejection with the reason, and of an approval', async () => {
     const rejected = seeded();
-    await decideVerificationRequest(rejected.prisma as never, {
+    await decideVerificationRequest(rejected.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -291,7 +291,7 @@ describe('decideVerificationRequest', () => {
       now: NOW,
     });
     const approved = seeded();
-    await decideVerificationRequest(approved.prisma as never, {
+    await decideVerificationRequest(approved.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -322,7 +322,7 @@ describe('decideVerificationRequest', () => {
       });
       const db = makeCampaignDb({ campaigns: [campaignRow()], verificationRequests: [closed] });
 
-      const error = await decideVerificationRequest(db.prisma as never, {
+      const error = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-closed',
         actor: verifier,
@@ -362,7 +362,7 @@ describe('decideVerificationRequest', () => {
       ],
     });
 
-    await decideVerificationRequest(db.prisma as never, {
+    await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -388,7 +388,7 @@ describe('decideVerificationRequest', () => {
       verificationRequests: [verificationRequestRow({ id: 'verification-open', checklist: CHECKLIST }), ...extra],
     });
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId,
       actor: verifier,
@@ -409,7 +409,7 @@ describe('decideVerificationRequest', () => {
   ])('refuses ticks that are %s with 400 on the ticked field', async (_label, ticked) => {
     const db = seeded();
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -426,7 +426,7 @@ describe('decideVerificationRequest', () => {
   it('refuses the Verifier who owns the Campaign with OWN_CAMPAIGN_CONFLICT (403)', async () => {
     const db = seeded();
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: { userId: 'creator-1', assignments: ['VERIFIER'] },
@@ -444,7 +444,7 @@ describe('decideVerificationRequest', () => {
     it("the Fundraiser's first approval records it with the Verifier, time and note", async () => {
       const db = seeded();
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -469,7 +469,7 @@ describe('decideVerificationRequest', () => {
     it('the note is optional', async () => {
       const db = seeded();
 
-      await decideVerificationRequest(db.prisma as never, {
+      await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -495,7 +495,7 @@ describe('decideVerificationRequest', () => {
         identityVerifications: [existing],
       });
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -512,7 +512,7 @@ describe('decideVerificationRequest', () => {
     it('a rejection records none', async () => {
       const db = seeded();
 
-      await decideVerificationRequest(db.prisma as never, {
+      await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -527,7 +527,7 @@ describe('decideVerificationRequest', () => {
     it('refuses a note over 1000 characters with 400', async () => {
       const db = seeded();
 
-      const error = await decideVerificationRequest(db.prisma as never, {
+      const error = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -549,7 +549,7 @@ describe('decideVerificationRequest', () => {
       Object.assign(data.campaigns[0], { lifecycleStatus: 'ACTIVE' });
     });
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -564,7 +564,7 @@ describe('decideVerificationRequest', () => {
 
   describe('confirming the Collecting Entity (prd-compliance 10, ADR 0010)', () => {
     const approve = (db: ReturnType<typeof seeded>) =>
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -614,7 +614,7 @@ describe('decideVerificationRequest', () => {
     it('still lets a Verifier reject a Campaign whose Collecting Entity holds no valid permit', async () => {
       const db = seeded({ fundraisingPermits: [] });
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -646,7 +646,7 @@ describe('decideVerificationRequest', () => {
     }
 
     const approve = (db: ReturnType<typeof seeded>) =>
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -693,7 +693,7 @@ describe('decideVerificationRequest', () => {
     it('still lets a Verifier reject a Campaign whose Collecting Entity holds no valid Kind Authorisation', async () => {
       const db = wakafSeeded({ kindAuthorisations: [] });
 
-      const result = await decideVerificationRequest(db.prisma as never, {
+      const result = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -737,7 +737,7 @@ describe('the not-a-duplicate checklist item', () => {
     const db = seededWithItem();
 
     await expect(
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: verifier,
@@ -752,7 +752,7 @@ describe('the not-a-duplicate checklist item', () => {
   it('keeps the tick beside the outcome, so the "not a duplicate" verdict travels with the request', async () => {
     const db = seededWithItem();
 
-    await decideVerificationRequest(db.prisma as never, {
+    await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,

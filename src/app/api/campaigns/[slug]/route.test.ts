@@ -28,7 +28,23 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 // The reads behind GET; their SQL is proven in src/db/campaign-detail.test.ts.
-vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/public-db-stub')).publicDbStub({ operations: null }) }));
+vi.mock('@/db', async () => {
+  const { publicDbStub } = await import('../../../../../tests/support/public-db-stub');
+  const { drizzleOverPrismaMocks } = await import('../../../../../tests/support/drizzle-over-prisma-mocks');
+  const { prisma } = await import('@/lib/prisma');
+  const writes = drizzleOverPrismaMocks(() => prisma as never);
+  const reads = publicDbStub({ operations: null });
+  // The sandbox Payments are read with a join; every other select asks the mocks.
+  return {
+    db: {
+      ...writes,
+      query: reads.query,
+      select: () => ({
+        from: (table: never) => ({ ...reads.select().from(), ...writes.select().from(table) }),
+      }),
+    },
+  };
+});
 vi.mock('@/db/campaign-detail', async (original) => ({
   ...(await original<typeof import('@/db/campaign-detail')>()),
   campaignDetail: vi.fn(),
@@ -878,7 +894,8 @@ describe('PATCH /api/campaigns/[slug]', () => {
       params: Promise.resolve({ slug: 'bantu-korban-banjir' }),
     });
 
-    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: {} }));
+    // Nothing left to write, so no write at all.
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('ignores a client-supplied lifecycleStatus without a status', async () => {
@@ -900,7 +917,8 @@ describe('PATCH /api/campaigns/[slug]', () => {
       params: Promise.resolve({ slug: 'bantu-korban-banjir' }),
     });
 
-    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.not.objectContaining({ lifecycleStatus: expect.anything() }) }));
+    // The only field named is not editable, so nothing is written at all.
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('writes only the fields a Fundraiser may edit, dropping money, status, and ownership fields', async () => {

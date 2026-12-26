@@ -431,7 +431,7 @@ describe('decideTripSubmission: Identity Verification', () => {
       identityVerifications: tripDb.identityVerifications,
     });
 
-    const result = await decideVerificationRequest(campaignDb.prisma as never, {
+    const result = await decideVerificationRequest(campaignDb.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: { userId: 'verifier-2', assignments: ['VERIFIER' as const] },
@@ -452,7 +452,7 @@ describe('decideTripSubmission: Identity Verification', () => {
       users: [userRow({ id: 'fundraiser-1' })],
       verificationRequests: [verificationRequestRow({ id: 'verification-open', checklist: [] })],
     });
-    await decideVerificationRequest(campaignDb.prisma as never, {
+    await decideVerificationRequest(campaignDb.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,

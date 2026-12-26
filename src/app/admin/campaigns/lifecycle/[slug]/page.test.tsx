@@ -6,9 +6,12 @@ vi.mock('@/lib/prisma', () => ({
     campaign: { findUnique: vi.fn() },
     campaignFlag: { findMany: vi.fn() },
     cancellationRequest: { findFirst: vi.fn() },
-    campaignStatusChange: { findFirst: vi.fn(), findMany: vi.fn(async () => []) },
+    campaignStatusChange: { findFirst: vi.fn() },
   },
 }));
+
+// The status history is read through `db`.
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -23,6 +26,7 @@ vi.mock('next/navigation', () => ({
 
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
+import { rendered, statements } from '../../../../../../tests/support/db-double';
 import AdminCampaignLifecyclePage from './page';
 
 afterEach(() => {
@@ -81,18 +85,18 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
     vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
     vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
     vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.campaignStatusChange.findMany).mockResolvedValue([
-      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-10-01T01:00:00Z'), actor: { name: 'Siti' } },
-      { id: 'c2', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-10-02T01:00:00Z'), actor: { name: 'Budi' } },
-    ] as never);
+    statements.select.mockResolvedValueOnce([
+      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-10-01T01:00:00Z'), actorName: 'Siti' },
+      { id: 'c2', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-10-02T01:00:00Z'), actorName: 'Budi' },
+    ]);
 
     render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
 
     const history = screen.getByRole('region', { name: 'Riwayat Status' });
     expect(within(history).getAllByRole('listitem').map((li) => li.querySelector('p')?.textContent)).toEqual(['Diajukan', 'Disetujui']);
-    expect(prisma.campaignStatusChange.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { campaignId: 'campaign-1' } }),
-    );
+    const [statement] = statements.select.mock.lastCall!;
+    expect(statement.table).toBe('CampaignStatusChange');
+    expect(rendered(statement.where).params).toEqual(['campaign-1']);
   });
 
   it('badges a Campaign the Verifier rejected for good as Ditolak, and a revisable one as Perlu revisi', async () => {

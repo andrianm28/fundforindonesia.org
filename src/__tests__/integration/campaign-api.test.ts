@@ -45,7 +45,23 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 // The reads behind GET /api/campaigns/[slug]; their SQL is proven in src/db/campaign-detail.test.ts.
-vi.mock('@/db', async () => ({ db: (await import('../../../tests/support/public-db-stub')).publicDbStub({ operations: null }) }));
+vi.mock('@/db', async () => {
+  const { publicDbStub } = await import('../../../tests/support/public-db-stub');
+  const { drizzleOverPrismaMocks } = await import('../../../tests/support/drizzle-over-prisma-mocks');
+  const { prisma } = await import('@/lib/prisma');
+  const writes = drizzleOverPrismaMocks(() => prisma as never);
+  const reads = publicDbStub({ operations: null });
+  // The sandbox Payments are read with a join; every other select asks the mocks.
+  return {
+    db: {
+      ...writes,
+      query: reads.query,
+      select: () => ({
+        from: (table: never) => ({ ...reads.select().from(), ...writes.select().from(table) }),
+      }),
+    },
+  };
+});
 vi.mock('@/db/campaign-detail', async (original) => ({
   ...(await original<typeof import('@/db/campaign-detail')>()),
   campaignDetail: vi.fn(),

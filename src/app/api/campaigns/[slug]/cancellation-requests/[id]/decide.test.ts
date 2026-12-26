@@ -19,6 +19,12 @@ import {
 const state = vi.hoisted(() => ({ db: null as unknown as ReturnType<typeof makeCampaignDb> }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: new Proxy(
+    {},
+    { get: (_target, key) => (state.db.db as unknown as Record<string | symbol, unknown>)[key] },
+  ),
+}));
 vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy(
     {},

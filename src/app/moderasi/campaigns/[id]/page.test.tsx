@@ -12,10 +12,12 @@ vi.mock('@/lib/prisma', () => ({
     duplicateSimilarityThreshold: { findFirst: vi.fn() },
     document: { findMany: vi.fn(async () => []) },
     verificationChecklistItem: { findMany: vi.fn(async () => []) },
-    campaignStatusChange: { findMany: vi.fn(async () => []) },
     $queryRaw: vi.fn(),
   },
 }));
+
+// The status history is read through `db`.
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -25,6 +27,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 import ModerasiCampaignDetailPage from './page';
 
 function campaign(lifecycleStatus: CampaignStatus, overrides: Record<string, unknown> = {}) {
@@ -557,11 +560,11 @@ describe('the documents on the moderation page (ticket 64)', () => {
 
 describe('what PKS pasal 3.3 and 3.4 add to the moderation page', () => {
   it('shows the status history, oldest first, so the Verifier sees how the Campaign got here', async () => {
-    vi.mocked(prisma.campaignStatusChange.findMany).mockResolvedValue([
-      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-01T01:00:00Z'), actor: { name: 'Budi' } },
-      { id: 'c2', action: 'SUBMISSION_REJECTED', final: false, capacity: 'VERIFIER', reason: 'KTP buram.', createdAt: new Date('2026-09-02T01:00:00Z'), actor: { name: 'Sari' } },
-      { id: 'c3', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-03T01:00:00Z'), actor: { name: 'Budi' } },
-    ] as never);
+    statements.select.mockResolvedValue([
+      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-01T01:00:00Z'), actorName: 'Budi' },
+      { id: 'c2', action: 'SUBMISSION_REJECTED', final: false, capacity: 'VERIFIER', reason: 'KTP buram.', createdAt: new Date('2026-09-02T01:00:00Z'), actorName: 'Sari' },
+      { id: 'c3', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-03T01:00:00Z'), actorName: 'Budi' },
+    ]);
     await renderFor(campaign('SUBMITTED'), { request: PENDING_REQUEST });
 
     const history = screen.getByRole('region', { name: 'Riwayat Status' });
@@ -571,17 +574,17 @@ describe('what PKS pasal 3.3 and 3.4 add to the moderation page', () => {
       'Diajukan',
     ]);
     expect(history.textContent).toContain('KTP buram.');
-    vi.mocked(prisma.campaignStatusChange.findMany).mockResolvedValue([] as never);
+    statements.select.mockResolvedValue([]);
   });
 
   it('shows Disetujui in the history of an approved Campaign', async () => {
-    vi.mocked(prisma.campaignStatusChange.findMany).mockResolvedValue([
-      { id: 'c1', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-09-02T01:00:00Z'), actor: { name: 'Sari' } },
+    statements.select.mockResolvedValue([
+      { id: 'c1', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-09-02T01:00:00Z'), actorName: 'Sari' },
     ] as never);
     await renderFor(campaign('ACTIVE'));
 
     expect(screen.getByRole('region', { name: 'Riwayat Status' }).textContent).toContain('Disetujui');
-    vi.mocked(prisma.campaignStatusChange.findMany).mockResolvedValue([] as never);
+    statements.select.mockResolvedValue([]);
   });
 
   it('badges a final rejection Ditolak and a revisable one Perlu revisi', async () => {

@@ -1,3 +1,18 @@
+import { and, arrayContains, asc, count, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import type { Database } from "@/db";
+import {
+  campaign as campaignTable,
+  campaignFlag as campaignFlagTable,
+  campaignStatusChange as campaignStatusChangeTable,
+  campaignUpdate as campaignUpdateTable,
+  cancellationRequest as cancellationRequestTable,
+  document as documentTable,
+  notification as notificationTable,
+  payout as payoutTable,
+  user as userTable,
+  verificationChecklistItem as verificationChecklistItemTable,
+  verificationRequest as verificationRequestTable,
+} from "@/db/schema";
 import {
   Assignment,
   CampaignStatus,
@@ -10,7 +25,6 @@ import {
   VerificationRequestKind,
   type Kind,
   type Prisma,
-  type PrismaClient,
 } from "@/generated/prisma/client";
 import {
   collectingEntityBlock,
@@ -18,7 +32,7 @@ import {
   type KindAuthorisationWindow,
   type PermitWindow,
 } from "./collecting-entity";
-import { readUserEmail, SELECT_USER_EMAIL } from "./contact-fields";
+import { readUserEmail } from "./contact-fields";
 
 /** What the donation gate reads of a Campaign (select COLLECTING_ENTITY_SELECT for the entity). */
 type DonationGateCampaign = {
@@ -76,11 +90,20 @@ import {
   CollectingEntityAlreadySetError,
 } from "./campaign-lifecycle-errors";
 import { exceedsMaxDuration, missingRequiredDeadline } from "./campaign-kind";
-import { organisationOf, requireOpenable, resolveCollectingEntity } from "./collecting-entity-guard";
-import { activeCampaignCountsByFundraiser, fundraisersExemptFromActiveLimit, resolveAbuseThresholds } from "./abuse-thresholds";
+import {
+  organisationOf,
+  organisationOfDrizzle,
+  requireOpenable,
+  resolveCollectingEntity,
+} from "./collecting-entity-guard";
+import {
+  activeCampaignCountsByFundraiserDrizzle,
+  fundraisersExemptFromActiveLimitDrizzle,
+  resolveAbuseThresholdsDrizzle,
+} from "./abuse-thresholds";
 import { judgeCapacity, requireAssignmentFor, type RequestedCapacity } from "./capacity";
-import { effectiveStatus, lockAndLoad } from "./subject-guard";
-import { recordIdentityVerification } from "./identity-verification";
+import { effectiveStatus, lockAndLoad, lockAndLoadCampaignDrizzle } from "./subject-guard";
+import { recordIdentityVerificationDrizzle } from "./identity-verification";
 import { SUBMITTABLE_STATUSES } from "./verification-submission";
 import { sendReportingFailure, type Mailer, type MailMessage } from "./mail";
 import { verificationOutcomeEmail } from "./mail/verification-outcome";
@@ -115,14 +138,17 @@ export type CampaignState = {
 
 export type LifecycleResult = { campaign: CampaignState };
 
-type Tx = Prisma.TransactionClient;
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** The settlement webhook's transaction, still Prisma: only the amount review runs in it. */
+type PrismaTx = Prisma.TransactionClient;
 
 const CAMPAIGN_STATE = {
-  id: true,
-  slug: true,
-  lifecycleStatus: true,
-  isUrgent: true,
-} as const;
+  id: campaignTable.id,
+  slug: campaignTable.slug,
+  lifecycleStatus: campaignTable.lifecycleStatus,
+  isUrgent: campaignTable.isUrgent,
+};
 
 /**
  * The one status write. Writes both columns, predicated on the status the
@@ -148,23 +174,22 @@ async function transition(
   now: Date
 ): Promise<void> {
   const from = campaign.lifecycleStatus;
-  const written = await tx.campaign.updateMany({
-    where: { id: campaign.id, lifecycleStatus: from },
-    data: { lifecycleStatus: change.to, ...(change.final && { rejectionFinal: true }) },
-  });
-  if (written.count === 0) throw new ConcurrentTransitionError();
-  await tx.campaignStatusChange.create({
-    data: {
-      campaignId: campaign.id,
-      action: change.action,
-      fromStatus: from,
-      toStatus: change.to,
-      actorId: change.actorId,
-      capacity: change.capacity,
-      reason: change.reason ?? null,
-      ...(change.final && { final: true }),
-      createdAt: now,
-    },
+  const written = await tx
+    .update(campaignTable)
+    .set({ lifecycleStatus: change.to, ...(change.final && { rejectionFinal: true }) })
+    .where(and(eq(campaignTable.id, campaign.id), eq(campaignTable.lifecycleStatus, from)))
+    .returning({ id: campaignTable.id });
+  if (written.length === 0) throw new ConcurrentTransitionError();
+  await tx.insert(campaignStatusChangeTable).values({
+    campaignId: campaign.id,
+    action: change.action,
+    fromStatus: from,
+    toStatus: change.to,
+    actorId: change.actorId,
+    capacity: change.capacity,
+    reason: change.reason ?? null,
+    ...(change.final && { final: true }),
+    createdAt: now,
   });
   if (from === CampaignStatus.ACTIVE && change.to !== CampaignStatus.ACTIVE) {
     await leaveActive(tx, campaign.id, change.to, now);
@@ -184,29 +209,33 @@ async function leaveActive(
   to: CampaignStatus,
   now: Date
 ): Promise<void> {
-  const cleared = await tx.campaign.updateMany({
-    where: { id: campaignId, isUrgent: true },
-    data: { isUrgent: false },
-  });
-  if (cleared.count > 0) {
-    await tx.campaignStatusChange.create({
-      data: {
-        campaignId,
-        action: CampaignStatusChangeAction.URGENT_CLEARED,
-        fromStatus: null,
-        toStatus: null,
-        actorId: null,
-        capacity: StatusChangeCapacity.SYSTEM,
-        reason: `Urgent dilepas otomatis karena Campaign menjadi ${STATUS_LABEL[to]}.`,
-        createdAt: now,
-      },
+  const cleared = await tx
+    .update(campaignTable)
+    .set({ isUrgent: false })
+    .where(and(eq(campaignTable.id, campaignId), eq(campaignTable.isUrgent, true)))
+    .returning({ id: campaignTable.id });
+  if (cleared.length > 0) {
+    await tx.insert(campaignStatusChangeTable).values({
+      campaignId,
+      action: CampaignStatusChangeAction.URGENT_CLEARED,
+      fromStatus: null,
+      toStatus: null,
+      actorId: null,
+      capacity: StatusChangeCapacity.SYSTEM,
+      reason: `Urgent dilepas otomatis karena Campaign menjadi ${STATUS_LABEL[to]}.`,
+      createdAt: now,
     });
   }
   // Nobody decided it, so decidedById stays null; decidedAt says when it lapsed.
-  await tx.cancellationRequest.updateMany({
-    where: { campaignId, status: CancellationRequestStatus.PENDING },
-    data: { status: CancellationRequestStatus.SUPERSEDED, decidedAt: now },
-  });
+  await tx
+    .update(cancellationRequestTable)
+    .set({ status: CancellationRequestStatus.SUPERSEDED, decidedAt: now })
+    .where(
+      and(
+        eq(cancellationRequestTable.campaignId, campaignId),
+        eq(cancellationRequestTable.status, CancellationRequestStatus.PENDING)
+      )
+    );
 }
 
 /**
@@ -221,13 +250,12 @@ async function notifyFundraiser(
   notification: { title: string; message: string }
 ): Promise<void> {
   if (actorId === campaign.creatorId) return;
-  await tx.notification.create({
-    data: {
-      ...notification,
-      type: "campaign_status",
-      userId: campaign.creatorId,
-      link: `/campaign/${campaign.slug}`,
-    },
+  await tx.insert(notificationTable).values({
+    ...notification,
+    type: "campaign_status",
+    userId: campaign.creatorId,
+    link: `/campaign/${campaign.slug}`,
+    createdAt: new Date(),
   });
 }
 
@@ -246,12 +274,12 @@ async function notifyFundraiser(
  * returns false; the command then judges whatever that request left.
  */
 export async function expireIfPastDeadline(
-  prisma: PrismaClient,
+  db: Database,
   campaignId: string,
   now: Date = new Date()
 ): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
-    const campaign = await tx.campaign.findUnique({ where: { id: campaignId } });
+  return db.transaction(async (tx) => {
+    const [campaign] = await tx.select().from(campaignTable).where(eq(campaignTable.id, campaignId));
     if (
       !campaign ||
       campaign.lifecycleStatus !== CampaignStatus.ACTIVE ||
@@ -356,13 +384,21 @@ type ReasonFor<P extends ReasonPolicy> = P extends "required"
  * The lock is the subject guard's (./subject-guard.ts); the whole row, which
  * the steps need, is read after it, still under the lock.
  */
-async function lockAndRead(tx: Tx, campaignId: string, now: Date) {
+async function lockAndReadDrizzle(tx: Tx, campaignId: string, now: Date) {
+  const subject = await lockAndLoadCampaignDrizzle(tx, campaignId, now);
+  if (!subject) return null;
+  const [campaign] = await tx.select().from(campaignTable).where(eq(campaignTable.id, campaignId));
+  return campaign!;
+}
+
+/** The Prisma twin of lockAndReadDrizzle, for the amount review. */
+async function lockAndRead(tx: PrismaTx, campaignId: string, now: Date) {
   const subject = await lockAndLoad(tx, { type: "campaign", campaignId }, now);
   if (!subject) return null;
   return tx.campaign.findUniqueOrThrow({ where: { id: campaignId } });
 }
 
-type LockedCampaign = NonNullable<Awaited<ReturnType<typeof lockAndRead>>>;
+type LockedCampaign = NonNullable<Awaited<ReturnType<typeof lockAndReadDrizzle>>>;
 
 /** What a command's own step gets, once every shared check has passed. */
 type StepContext<R> = {
@@ -411,7 +447,7 @@ type CommandDeclaration<P extends ReasonPolicy, Extra> = {
  *      leave-Active side effects have just cleared.
  */
 async function runCommand<P extends ReasonPolicy, Extra extends object>(
-  prisma: PrismaClient,
+  db: Database,
   target: CommandTarget,
   command: CommandDeclaration<P, Extra>
 ): Promise<LifecycleResult & Extra> {
@@ -420,9 +456,9 @@ async function runCommand<P extends ReasonPolicy, Extra extends object>(
   requireAssignmentFor(actor, authority.capacity, authority.message);
   let reason: string | null =
     command.reasonPolicy === "required" ? requireReason(command.rawReason) : null;
-  await expireIfPastDeadline(prisma, campaignId, now);
-  return prisma.$transaction(async (tx) => {
-    const campaign = await lockAndRead(tx, campaignId, now);
+  await expireIfPastDeadline(db, campaignId, now);
+  return db.transaction(async (tx) => {
+    const campaign = await lockAndReadDrizzle(tx, campaignId, now);
     if (!campaign) throw new CampaignNotFoundError(campaignId);
     const capacity = judgeCapacity(
       { kind: "campaign", ownerId: campaign.creatorId },
@@ -452,11 +488,8 @@ async function runCommand<P extends ReasonPolicy, Extra extends object>(
         transition(tx, campaign, { to, action, actorId: actor.userId, capacity, reason, ...options }, now),
       notify: (notification) => notifyFundraiser(tx, campaign, actor.userId, notification),
     });
-    const state = await tx.campaign.findUniqueOrThrow({
-      where: { id: campaignId },
-      select: CAMPAIGN_STATE,
-    });
-    return { campaign: state, ...extra };
+    const [state] = await tx.select(CAMPAIGN_STATE).from(campaignTable).where(eq(campaignTable.id, campaignId));
+    return { campaign: state!, ...extra };
   });
 }
 
@@ -487,8 +520,33 @@ export type ChecklistEntry = {
  * change requests and by amount reviews, so each is judged against the list
  * that fits it: the papers about the Fundraiser are asked on a SUBMISSION only.
  */
-async function snapshotChecklist(
+async function snapshotChecklistDrizzle(
   tx: Tx,
+  campaign: { kind: Kind; creatorId: string },
+  requestKind: VerificationRequestKind
+): Promise<ChecklistEntry[]> {
+  // The Fundraiser behind the Campaign: an organisation's linked account or a
+  // person. An item scoped to the other one is not asked.
+  const applicant = (await organisationOfDrizzle(tx, campaign.creatorId)) ? "ORGANISATION" : "INDIVIDUAL";
+  const item = verificationChecklistItemTable;
+  const items = await tx
+    .select()
+    .from(item)
+    .where(
+      and(
+        eq(item.active, true),
+        or(isNull(item.kind), eq(item.kind, campaign.kind)),
+        or(isNull(item.applicant), eq(item.applicant, applicant)),
+        arrayContains(item.requestKinds, [requestKind])
+      )
+    )
+    .orderBy(asc(item.position));
+  return items.map(toChecklistEntry);
+}
+
+/** The Prisma twin of snapshotChecklistDrizzle, for the amount review. */
+async function snapshotChecklist(
+  tx: PrismaTx,
   campaign: { kind: Kind; creatorId: string },
   requestKind: VerificationRequestKind
 ): Promise<ChecklistEntry[]> {
@@ -506,14 +564,25 @@ async function snapshotChecklist(
     },
     orderBy: { position: "asc" },
   });
-  return items.map((item) => ({
+  return items.map(toChecklistEntry);
+}
+
+/** A checklist item as a new request snapshots it: not yet ticked. */
+function toChecklistEntry(item: {
+  id: string;
+  label: string;
+  required: boolean;
+  position: number;
+  requiresDocument: boolean;
+}): ChecklistEntry {
+  return {
     id: item.id,
     label: item.label,
     required: item.required,
     position: item.position,
     ticked: false,
     requiresDocument: item.requiresDocument,
-  }));
+  };
 }
 
 export type VerificationRequestState = {
@@ -576,7 +645,7 @@ export class RejectedForGoodError extends InvalidTransitionError {
  * rejected for good (`rejectionFinal`, PKS pasal 3.4) is refused too.
  */
 export async function submitCampaign(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -588,7 +657,7 @@ export async function submitCampaign(
   if (params.truthStatement !== true) {
     throw new LifecycleValidationError(TRUTH_STATEMENT_REQUIRED_MESSAGE, "truthStatement");
   }
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.FUNDRAISER,
       message: "Hanya Fundraiser pemilik Campaign yang dapat mengajukannya ke Verifier.",
@@ -606,14 +675,15 @@ export async function submitCampaign(
       // A Draft of an organisation's linked account that names no Collecting
       // Entity gets its organisation now, as it would have at creation.
       const collectingEntityId =
-        campaign.collectingEntityId ?? (await organisationOf(tx, campaign.creatorId))?.id ?? null;
+        campaign.collectingEntityId ?? (await organisationOfDrizzle(tx, campaign.creatorId))?.id ?? null;
       await requireOpenable(tx, { ...campaign, collectingEntityId }, now, "diajukan");
       if (collectingEntityId !== campaign.collectingEntityId) {
-        await tx.campaign.update({ where: { id: campaign.id }, data: { collectingEntityId } });
+        await tx.update(campaignTable).set({ collectingEntityId }).where(eq(campaignTable.id, campaign.id));
       }
-      const checklist = await snapshotChecklist(tx, campaign, VerificationRequestKind.SUBMISSION);
-      const verificationRequest = await tx.verificationRequest.create({
-        data: {
+      const checklist = await snapshotChecklistDrizzle(tx, campaign, VerificationRequestKind.SUBMISSION);
+      const [created] = await tx
+        .insert(verificationRequestTable)
+        .values({
           campaignId: campaign.id,
           submittedById: actor.userId,
           submittedAt: now,
@@ -622,8 +692,9 @@ export async function submitCampaign(
           truthStatementAcceptedAt: now,
           collectingEntityId,
           kind: VerificationRequestKind.SUBMISSION,
-        },
-      });
+        })
+        .returning();
+      const verificationRequest = toRequestState(created!);
       await transition(CampaignStatus.SUBMITTED, CampaignStatusChangeAction.SUBMITTED);
       return { verificationRequest };
     },
@@ -679,19 +750,29 @@ async function tickedWithoutDocument(
   if (ticked.length === 0) return [];
   const unknown = ticked.filter((entry) => entry.requiresDocument === undefined).map((entry) => entry.id);
   const live = unknown.length
-    ? await tx.verificationChecklistItem.findMany({
-        where: { id: { in: unknown } },
-        select: { id: true, requiresDocument: true },
-      })
+    ? await tx
+        .select({
+          id: verificationChecklistItemTable.id,
+          requiresDocument: verificationChecklistItemTable.requiresDocument,
+        })
+        .from(verificationChecklistItemTable)
+        .where(inArray(verificationChecklistItemTable.id, unknown))
     : [];
   const liveFlag = new Map(live.map((item) => [item.id, item.requiresDocument]));
   const needing = ticked.filter((entry) => entry.requiresDocument ?? liveFlag.get(entry.id) ?? false);
   if (needing.length === 0) return [];
-  const documented = await tx.document.findMany({
-    where: { campaignId, checklistItemId: { in: needing.map((entry) => entry.id) } },
-    select: { checklistItemId: true },
-    distinct: ["checklistItemId"],
-  });
+  const documented = await tx
+    .selectDistinct({ checklistItemId: documentTable.checklistItemId })
+    .from(documentTable)
+    .where(
+      and(
+        eq(documentTable.campaignId, campaignId),
+        inArray(
+          documentTable.checklistItemId,
+          needing.map((entry) => entry.id)
+        )
+      )
+    );
   const has = new Set(documented.map((doc) => doc.checklistItemId));
   return needing.filter((entry) => !has.has(entry.id));
 }
@@ -760,9 +841,9 @@ async function requireWithinActiveCampaignLimit(
 ): Promise<void> {
   const { campaignId, fundraiserId, now } = params;
   // The first Usage Report lifts the limit for good (C12).
-  if ((await fundraisersExemptFromActiveLimit(tx, [fundraiserId])).has(fundraiserId)) return;
-  const { activeCampaignsPerFundraiser: limit } = await resolveAbuseThresholds(tx);
-  const counts = await activeCampaignCountsByFundraiser(tx, {
+  if ((await fundraisersExemptFromActiveLimitDrizzle(tx, [fundraiserId])).has(fundraiserId)) return;
+  const { activeCampaignsPerFundraiser: limit } = await resolveAbuseThresholdsDrizzle(tx);
+  const counts = await activeCampaignCountsByFundraiserDrizzle(tx, {
     now,
     excludeCampaignId: campaignId,
     fundraiserId,
@@ -787,7 +868,8 @@ async function requireWithinActiveCampaignLimit(
  * unreviewed.
  */
 async function readPendingRequest(tx: Tx, campaignId: string, requestId: string, current: CampaignStatus) {
-  const request = await tx.verificationRequest.findUnique({ where: { id: requestId } });
+  const [row] = await tx.select().from(verificationRequestTable).where(eq(verificationRequestTable.id, requestId));
+  const request = row && toRequestState(row);
   if (!request || request.campaignId !== campaignId) {
     throw new VerificationRequestNotFoundError(requestId);
   }
@@ -798,6 +880,15 @@ async function readPendingRequest(tx: Tx, campaignId: string, requestId: string,
   const openedFrom = isChangeRequest(request) ? CampaignStatus.ACTIVE : CampaignStatus.SUBMITTED;
   if (current !== openedFrom) throw new InvalidTransitionError(current);
   return request;
+}
+
+/** The row as a command reports it: a JSON column reads back as `unknown`. */
+function toRequestState(row: typeof verificationRequestTable.$inferSelect): VerificationRequestState & {
+  proposedChanges: unknown;
+  collectingEntityId: string | null;
+  truthStatementAcceptedAt: Date | null;
+} {
+  return row as ReturnType<typeof toRequestState>;
 }
 
 /**
@@ -828,13 +919,13 @@ function proposedChangesOf(request: { proposedChanges: unknown }): ProposedChang
  * required deadline was already checked against at request time.
  */
 async function applyProposedChanges(tx: Tx, campaignId: string, proposed: ProposedChanges): Promise<void> {
-  const data: Prisma.CampaignUpdateManyMutationInput = {};
+  const data: Partial<typeof campaignTable.$inferInsert> = {};
   if (proposed.targetAmount !== undefined) data.targetAmount = proposed.targetAmount;
   if (proposed.deadline !== undefined) {
     data.deadline = proposed.deadline === null ? null : new Date(proposed.deadline);
   }
   if (Object.keys(data).length === 0) return;
-  await tx.campaign.updateMany({ where: { id: campaignId }, data });
+  await tx.update(campaignTable).set(data).where(eq(campaignTable.id, campaignId));
 }
 
 /**
@@ -844,13 +935,19 @@ async function applyProposedChanges(tx: Tx, campaignId: string, proposed: Propos
 async function closeRequest(
   tx: Tx,
   requestId: string,
-  closed: Prisma.VerificationRequestUpdateManyMutationInput
+  closed: Partial<typeof verificationRequestTable.$inferInsert>
 ): Promise<void> {
-  const written = await tx.verificationRequest.updateMany({
-    where: { id: requestId, outcome: VerificationOutcome.PENDING },
-    data: closed,
-  });
-  if (written.count === 0) throw new ConcurrentTransitionError();
+  const written = await tx
+    .update(verificationRequestTable)
+    .set(closed)
+    .where(
+      and(
+        eq(verificationRequestTable.id, requestId),
+        eq(verificationRequestTable.outcome, VerificationOutcome.PENDING)
+      )
+    )
+    .returning({ id: verificationRequestTable.id });
+  if (written.length === 0) throw new ConcurrentTransitionError();
 }
 
 const VERIFICATION_DECISIONS = {
@@ -974,7 +1071,7 @@ export type VerificationDecisionResult = LifecycleResult & {
  * tests; routes use the configured one.
  */
 export async function decideVerificationRequest(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     requestId: string;
@@ -1001,7 +1098,7 @@ export async function decideVerificationRequest(
   // Kept out of the command's result, which the route returns as JSON: the
   // Fundraiser's address has no business in the Verifier's response.
   const outcome: { email?: MailMessage; fundraiserId?: string } = {};
-  const result = await runCommand(prisma, params, {
+  const result = await runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.VERIFIER,
       message: "Hanya Verifier yang dapat menyetujui atau menolak Campaign.",
@@ -1086,7 +1183,7 @@ export async function decideVerificationRequest(
       if (decision.outcome === VerificationOutcome.APPROVED) {
         // Two Campaigns of one Fundraiser hold different row locks, so two
         // approvals may race here; the unique userId keeps the first.
-        identityVerificationRecorded = await recordIdentityVerification(tx, {
+        identityVerificationRecorded = await recordIdentityVerificationDrizzle(tx, {
           userId: campaign.creatorId,
           verifierId: actor.userId,
           verifiedAt: now,
@@ -1115,10 +1212,15 @@ export async function decideVerificationRequest(
       // notification above already tells them their Campaign was looked at
       // again, and why.
       if (!amountReview) {
-        const fundraiser = await tx.user.findUniqueOrThrow({
-          where: { id: campaign.creatorId },
-          select: { name: true, ...SELECT_USER_EMAIL },
-        });
+        const [fundraiser] = await tx
+          .select({
+            name: userTable.name,
+            emailCiphertext: userTable.emailCiphertext,
+            emailKeyId: userTable.emailKeyId,
+          })
+          .from(userTable)
+          .where(eq(userTable.id, campaign.creatorId));
+        if (!fundraiser) throw new Error(`No User found for the Fundraiser of ${campaign.slug}`);
         const fundraiserEmail = readUserEmail(fundraiser);
         if (!fundraiserEmail) {
           throw new Error(
@@ -1186,11 +1288,11 @@ export class AmountReviewNotWithdrawableError extends CampaignLifecycleError {
  * one of the two closes the request; the other finds it no longer pending.
  */
 export async function withdrawVerificationRequest(
-  prisma: PrismaClient,
+  db: Database,
   params: { campaignId: string; requestId: string; actor: LifecycleActor; now?: Date }
 ): Promise<WithdrawalResult> {
   const { requestId } = params;
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.FUNDRAISER,
       message: "Hanya Fundraiser pemilik Campaign yang dapat menarik pengajuannya.",
@@ -1215,17 +1317,16 @@ export async function withdrawVerificationRequest(
       if (to !== null) await transition(to, CampaignStatusChangeAction.SUBMISSION_WITHDRAWN);
       // The spec's withdraw confirmation: the one lifecycle notice a
       // Fundraiser gets for their own action, so it bypasses `notify`.
-      await tx.notification.create({
-        data: {
-          type: "campaign_status",
-          userId: campaign.creatorId,
-          link: `/campaign/${campaign.slug}`,
-          title: to === null ? "Pengajuan Perubahan Ditarik" : "Pengajuan Ditarik",
-          message:
-            to === null
-              ? `Pengajuan perubahan Campaign "${campaign.title}" telah ditarik. Campaign tetap aktif dengan target dan tenggat sebelumnya.`
-              : `Pengajuan Campaign "${campaign.title}" ke Verifier telah ditarik. Campaign kini ${STATUS_LABEL[to]} dan dapat diedit lalu diajukan kembali.`,
-        },
+      await tx.insert(notificationTable).values({
+        type: "campaign_status",
+        userId: campaign.creatorId,
+        link: `/campaign/${campaign.slug}`,
+        title: to === null ? "Pengajuan Perubahan Ditarik" : "Pengajuan Ditarik",
+        message:
+          to === null
+            ? `Pengajuan perubahan Campaign "${campaign.title}" telah ditarik. Campaign tetap aktif dengan target dan tenggat sebelumnya.`
+            : `Pengajuan Campaign "${campaign.title}" ke Verifier telah ditarik. Campaign kini ${STATUS_LABEL[to]} dan dapat diedit lalu diajukan kembali.`,
+        createdAt: new Date(),
       });
       return { verificationRequest: { ...request, ...withdrawn } };
     },
@@ -1291,7 +1392,7 @@ function sameInstant(a: Date | null, b: Date | null): boolean {
  * nobody is notified, since the Fundraiser is the one acting.
  */
 export async function requestCampaignChange(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1300,7 +1401,7 @@ export async function requestCampaignChange(
   }
 ): Promise<SubmissionResult> {
   const { changes } = params;
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.FUNDRAISER,
       message: "Hanya Fundraiser pemilik Campaign yang dapat mengajukan perubahan.",
@@ -1320,17 +1421,25 @@ export async function requestCampaignChange(
       if (deadline !== undefined && exceedsMaxDuration({ kind: campaign.kind, deadline: afterDeadline }, now)) {
         throw new MaxDurationExceededError();
       }
-      const pending = await tx.verificationRequest.count({
-        where: { campaignId: campaign.id, outcome: VerificationOutcome.PENDING, kind: VerificationRequestKind.CHANGE },
-      });
+      const [{ pending }] = await tx
+        .select({ pending: count() })
+        .from(verificationRequestTable)
+        .where(
+          and(
+            eq(verificationRequestTable.campaignId, campaign.id),
+            eq(verificationRequestTable.outcome, VerificationOutcome.PENDING),
+            eq(verificationRequestTable.kind, VerificationRequestKind.CHANGE)
+          )
+        );
       if (pending > 0) throw new ChangeRequestAlreadyPendingError();
-      const checklist = await snapshotChecklist(tx, campaign, VerificationRequestKind.CHANGE);
+      const checklist = await snapshotChecklistDrizzle(tx, campaign, VerificationRequestKind.CHANGE);
       const proposedChanges: ProposedChanges = {
         ...(targetAmount !== undefined && { targetAmount }),
         ...(deadline !== undefined && { deadline: deadline?.toISOString() ?? null }),
       };
-      const verificationRequest = await tx.verificationRequest.create({
-        data: {
+      const [created] = await tx
+        .insert(verificationRequestTable)
+        .values({
           campaignId: campaign.id,
           submittedById: actor.userId,
           submittedAt: now,
@@ -1339,8 +1448,9 @@ export async function requestCampaignChange(
           collectingEntityId: campaign.collectingEntityId,
           proposedChanges,
           kind: VerificationRequestKind.CHANGE,
-        },
-      });
+        })
+        .returning();
+      const verificationRequest = toRequestState(created!);
       return { verificationRequest };
     },
   });
@@ -1378,7 +1488,7 @@ export async function requestCampaignChange(
  * harm than a Donation left unrecorded.
  */
 export async function raiseAmountReviewVerificationRequest(
-  tx: Tx,
+  tx: PrismaTx,
   params: { campaignId: string; cumulativeGross: number; threshold: number; now?: Date }
 ): Promise<VerificationRequestState | null> {
   const { campaignId, cumulativeGross, threshold } = params;
@@ -1418,7 +1528,7 @@ export async function raiseAmountReviewVerificationRequest(
  * without its Donors having heard from the Fundraiser.
  */
 export async function completeCampaign(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1426,7 +1536,7 @@ export async function completeCampaign(
     now?: Date;
   }
 ): Promise<LifecycleResult> {
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: "FUNDRAISER_OR_ADMIN",
       message:
@@ -1436,7 +1546,10 @@ export async function completeCampaign(
     rawReason: params.reason,
     allowedFrom: [CampaignStatus.ACTIVE],
     step: async ({ tx, campaign, capacity, reason, transition, notify }) => {
-      const updates = await tx.campaignUpdate.count({ where: { campaignId: campaign.id } });
+      const [{ updates }] = await tx
+        .select({ updates: count() })
+        .from(campaignUpdateTable)
+        .where(eq(campaignUpdateTable.campaignId, campaign.id));
       if (updates === 0) throw new MissingCampaignUpdateError();
       await transition(CampaignStatus.COMPLETED, CampaignStatusChangeAction.COMPLETED);
       if (capacity === StatusChangeCapacity.ADMIN) {
@@ -1497,7 +1610,7 @@ export type CancellationResult = LifecycleResult & {
  * Refused while another request on the Campaign is still PENDING.
  */
 export async function requestCancellation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1505,7 +1618,7 @@ export async function requestCancellation(
     now?: Date;
   }
 ): Promise<CancellationResult> {
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.FUNDRAISER,
       message: "Hanya Fundraiser pemilik Campaign yang dapat mengajukan Cancellation.",
@@ -1514,14 +1627,22 @@ export async function requestCancellation(
     rawReason: params.reason,
     allowedFrom: [CampaignStatus.ACTIVE],
     step: async ({ tx, campaign, actor, reason, now }) => {
-      const pending = await tx.cancellationRequest.findFirst({
-        where: { campaignId: campaign.id, status: CancellationRequestStatus.PENDING },
-      });
+      const [pending] = await tx
+        .select({ id: cancellationRequestTable.id })
+        .from(cancellationRequestTable)
+        .where(
+          and(
+            eq(cancellationRequestTable.campaignId, campaign.id),
+            eq(cancellationRequestTable.status, CancellationRequestStatus.PENDING)
+          )
+        )
+        .limit(1);
       if (pending) throw new CancellationAlreadyPendingError();
-      const cancellationRequest = await tx.cancellationRequest.create({
-        data: { campaignId: campaign.id, requestedById: actor.userId, reason, createdAt: now },
-      });
-      return { cancellationRequest };
+      const [cancellationRequest] = await tx
+        .insert(cancellationRequestTable)
+        .values({ campaignId: campaign.id, requestedById: actor.userId, reason, createdAt: now })
+        .returning();
+      return { cancellationRequest: cancellationRequest! };
     },
   });
 }
@@ -1553,7 +1674,7 @@ export type CancellationDecision = keyof typeof CANCELLATION_DECISIONS;
  * the request, so the decision is then refused as no longer pending.
  */
 export async function decideCancellation(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     requestId: string;
@@ -1565,7 +1686,7 @@ export async function decideCancellation(
 ): Promise<CancellationResult> {
   const { requestId } = params;
   const decision = CANCELLATION_DECISIONS[params.decision];
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.ADMIN,
       message: "Hanya Admin yang dapat memutuskan pengajuan Cancellation.",
@@ -1576,7 +1697,10 @@ export async function decideCancellation(
     // answers as such whatever the Campaign's status, and only approval
     // needs an Active Campaign.
     step: async ({ tx, campaign, current, actor, reason, now, transition, notify }) => {
-      const request = await tx.cancellationRequest.findUnique({ where: { id: requestId } });
+      const [request] = await tx
+        .select()
+        .from(cancellationRequestTable)
+        .where(eq(cancellationRequestTable.id, requestId));
       if (!request || request.campaignId !== campaign.id) {
         throw new CancellationRequestNotFoundError(requestId);
       }
@@ -1585,27 +1709,29 @@ export async function decideCancellation(
       }
       if (decision.status === CancellationRequestStatus.APPROVED) {
         if (current !== CampaignStatus.ACTIVE) throw new InvalidTransitionError(current);
-        const completedPayouts = await tx.payout.count({
-          where: { campaignId: campaign.id, status: PayoutStatus.COMPLETED },
-        });
+        const [{ completedPayouts }] = await tx
+          .select({ completedPayouts: count() })
+          .from(payoutTable)
+          .where(and(eq(payoutTable.campaignId, campaign.id), eq(payoutTable.status, PayoutStatus.COMPLETED)));
         if (completedPayouts > 0) throw new PayoutAlreadyCompletedError();
       }
       // Decided before the status write, so the leave-Active hook's sweep of
       // PENDING requests does not mark this very request SUPERSEDED.
-      const cancellationRequest = await tx.cancellationRequest.update({
-        where: { id: requestId },
-        data: {
+      const [cancellationRequest] = await tx
+        .update(cancellationRequestTable)
+        .set({
           status: decision.status,
           decidedById: actor.userId,
           decisionReason: reason,
           decidedAt: now,
-        },
-      });
+        })
+        .where(eq(cancellationRequestTable.id, requestId))
+        .returning();
       if (decision.status === CancellationRequestStatus.APPROVED) {
         await transition(CampaignStatus.CANCELLED, CampaignStatusChangeAction.CANCELLED);
       }
       await notify({ title: decision.title, message: decision.message(campaign.title, reason) });
-      return { cancellationRequest };
+      return { cancellationRequest: cancellationRequest! };
     },
   });
 }
@@ -1643,7 +1769,7 @@ export const SUSPENDABLE: readonly CampaignStatus[] = [
  * told why.
  */
 export async function suspendCampaign(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1655,7 +1781,7 @@ export async function suspendCampaign(
   // Filled under the lock from what was decided; emailed only after commit,
   // and a failed send never undoes the Suspension (ticket 68).
   const decided: { reason?: string } = {};
-  const result = await runCommand(prisma, params, {
+  const result = await runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.ADMIN,
       message: "Hanya Admin yang dapat menjatuhkan Suspension.",
@@ -1668,15 +1794,15 @@ export async function suspendCampaign(
       // The Suspension is the decision every open Flag was waiting for. A
       // Flag takes the same row lock, so one committed before this command
       // got the lock is seen and resolved here, and none can land after.
-      await tx.campaignFlag.updateMany({
-        where: { campaignId: campaign.id, resolution: null },
-        data: {
+      await tx
+        .update(campaignFlagTable)
+        .set({
           resolution: FlagResolution.SUSPENDED,
           resolvedById: actor.userId,
           resolutionReason: reason,
           resolvedAt: now,
-        },
-      });
+        })
+        .where(and(eq(campaignFlagTable.campaignId, campaign.id), isNull(campaignFlagTable.resolution)));
       await notify({
         title: "Campaign Ditangguhkan",
         message: `Campaign "${campaign.title}" ditangguhkan (Suspended) oleh Admin. Alasan: ${reason}`,
@@ -1687,7 +1813,7 @@ export async function suspendCampaign(
   });
   if (decided.reason !== undefined) {
     await emailSuspension(
-      prisma,
+      db,
       { campaignId: params.campaignId, event: "suspended", reason: decided.reason },
       params.mailer
     );
@@ -1704,7 +1830,7 @@ export async function suspendCampaign(
  * never restored. The Fundraiser is told why.
  */
 export async function liftSuspension(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1715,7 +1841,7 @@ export async function liftSuspension(
 ): Promise<LifecycleResult> {
   // As suspendCampaign: emailed after commit, never undoing the lift.
   const decided: { lift?: { reason: string; statusLabel: string } } = {};
-  const result = await runCommand(prisma, params, {
+  const result = await runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.ADMIN,
       message: "Hanya Admin yang dapat mencabut Suspension.",
@@ -1728,10 +1854,17 @@ export async function liftSuspension(
       // (ADR 0015). A Suspension imposed before the log existed has no row;
       // its prior status is unknown (the old Verifier suspend also reached
       // Submitted Campaigns), so it is refused rather than guessed.
-      const suspension = await tx.campaignStatusChange.findFirst({
-        where: { campaignId: campaign.id, action: CampaignStatusChangeAction.SUSPENDED },
-        orderBy: { createdAt: "desc" },
-      });
+      const [suspension] = await tx
+        .select()
+        .from(campaignStatusChangeTable)
+        .where(
+          and(
+            eq(campaignStatusChangeTable.campaignId, campaign.id),
+            eq(campaignStatusChangeTable.action, CampaignStatusChangeAction.SUSPENDED)
+          )
+        )
+        .orderBy(desc(campaignStatusChangeTable.createdAt))
+        .limit(1);
       if (!suspension?.fromStatus) throw new UnrecordedSuspensionError();
       if (suspension.actorId === actor.userId) throw new SameAdminLiftError();
       // A Campaign that was Active comes back only if its deadline still lies
@@ -1751,7 +1884,7 @@ export async function liftSuspension(
   });
   if (decided.lift) {
     await emailSuspension(
-      prisma,
+      db,
       { campaignId: params.campaignId, event: "lifted", ...decided.lift },
       params.mailer
     );
@@ -1781,7 +1914,7 @@ export const URGENT_SETTABLE_FROM: readonly CampaignStatus[] = [CampaignStatus.A
  * so a double click never produces two log rows.
  */
 export async function setUrgent(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1791,7 +1924,7 @@ export async function setUrgent(
   }
 ): Promise<LifecycleResult> {
   const { urgent } = params;
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.ADMIN,
       message: "Hanya Admin yang dapat memasang atau melepas Urgent.",
@@ -1803,20 +1936,18 @@ export async function setUrgent(
       if (campaign.isUrgent === urgent) return {};
       // The runner holds the Campaign row lock from before its read, so
       // the status and flag judged above are still current: no predicate.
-      await tx.campaign.update({ where: { id: campaign.id }, data: { isUrgent: urgent } });
-      await tx.campaignStatusChange.create({
-        data: {
-          campaignId: campaign.id,
-          action: urgent
-            ? CampaignStatusChangeAction.URGENT_SET
-            : CampaignStatusChangeAction.URGENT_CLEARED,
-          fromStatus: null,
-          toStatus: null,
-          actorId: actor.userId,
-          capacity,
-          reason,
-          createdAt: now,
-        },
+      await tx.update(campaignTable).set({ isUrgent: urgent }).where(eq(campaignTable.id, campaign.id));
+      await tx.insert(campaignStatusChangeTable).values({
+        campaignId: campaign.id,
+        action: urgent
+          ? CampaignStatusChangeAction.URGENT_SET
+          : CampaignStatusChangeAction.URGENT_CLEARED,
+        fromStatus: null,
+        toStatus: null,
+        actorId: actor.userId,
+        capacity,
+        reason,
+        createdAt: now,
       });
       return {};
     },
@@ -1840,7 +1971,7 @@ export async function setUrgent(
  * it is never swapped here.
  */
 export async function assignCollectingEntity(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1853,7 +1984,7 @@ export async function assignCollectingEntity(
   if (typeof requested !== "string" || requested.trim() === "") {
     throw new LifecycleValidationError("Collecting Entity wajib dipilih.", "collectingEntityId");
   }
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: "VERIFIER_OR_ADMIN",
       message: "Hanya Admin atau Verifier yang dapat menetapkan Collecting Entity.",
@@ -1864,18 +1995,16 @@ export async function assignCollectingEntity(
     step: async ({ tx, campaign, actor, capacity, reason, now, notify }) => {
       if (campaign.collectingEntityId) throw new CollectingEntityAlreadySetError();
       const collectingEntityId = await resolveCollectingEntity(tx, campaign.creatorId, requested);
-      await tx.campaign.update({ where: { id: campaign.id }, data: { collectingEntityId } });
-      await tx.campaignStatusChange.create({
-        data: {
-          campaignId: campaign.id,
-          action: CampaignStatusChangeAction.COLLECTING_ENTITY_ASSIGNED,
-          fromStatus: null,
-          toStatus: null,
-          actorId: actor.userId,
-          capacity,
-          reason,
-          createdAt: now,
-        },
+      await tx.update(campaignTable).set({ collectingEntityId }).where(eq(campaignTable.id, campaign.id));
+      await tx.insert(campaignStatusChangeTable).values({
+        campaignId: campaign.id,
+        action: CampaignStatusChangeAction.COLLECTING_ENTITY_ASSIGNED,
+        fromStatus: null,
+        toStatus: null,
+        actorId: actor.userId,
+        capacity,
+        reason,
+        createdAt: now,
       });
       await notify({
         title: "Collecting Entity Ditetapkan",
@@ -1941,7 +2070,7 @@ export const FLAGGABLE: readonly CampaignStatus[] = SUSPENDABLE;
  * never flags a Campaign they own.
  */
 export async function flagCampaign(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     actor: LifecycleActor;
@@ -1949,7 +2078,7 @@ export async function flagCampaign(
     now?: Date;
   }
 ): Promise<FlagResult> {
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.VERIFIER,
       message: "Hanya Verifier yang dapat memasang Flag pada Campaign.",
@@ -1961,10 +2090,11 @@ export async function flagCampaign(
     // and the Suspension resolves it.
     allowedFrom: FLAGGABLE,
     step: async ({ tx, campaign, actor, reason, now }) => {
-      const flag = await tx.campaignFlag.create({
-        data: { campaignId: campaign.id, verifierId: actor.userId, reason, createdAt: now },
-      });
-      return { flag };
+      const [flag] = await tx
+        .insert(campaignFlagTable)
+        .values({ campaignId: campaign.id, verifierId: actor.userId, reason, createdAt: now })
+        .returning();
+      return { flag: flag! };
     },
   });
 }
@@ -1976,7 +2106,7 @@ export async function flagCampaign(
  * is not told, just as they were not told of the Flag.
  */
 export async function dismissFlag(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     campaignId: string;
     flagId: string;
@@ -1986,7 +2116,7 @@ export async function dismissFlag(
   }
 ): Promise<FlagResult> {
   const { flagId } = params;
-  return runCommand(prisma, params, {
+  return runCommand(db, params, {
     authority: {
       capacity: StatusChangeCapacity.ADMIN,
       message: "Hanya Admin yang dapat menolak Flag.",
@@ -1994,21 +2124,22 @@ export async function dismissFlag(
     reasonPolicy: "required",
     rawReason: params.reason,
     step: async ({ tx, campaign, actor, reason, now }) => {
-      const existing = await tx.campaignFlag.findUnique({ where: { id: flagId } });
+      const [existing] = await tx.select().from(campaignFlagTable).where(eq(campaignFlagTable.id, flagId));
       if (!existing || existing.campaignId !== campaign.id) throw new FlagNotFoundError(flagId);
       if (existing.resolution !== null) {
         throw new FlagAlreadyResolvedError(existing.resolution);
       }
-      const flag = await tx.campaignFlag.update({
-        where: { id: flagId },
-        data: {
+      const [flag] = await tx
+        .update(campaignFlagTable)
+        .set({
           resolution: FlagResolution.DISMISSED,
           resolvedById: actor.userId,
           resolutionReason: reason,
           resolvedAt: now,
-        },
-      });
-      return { flag };
+        })
+        .where(eq(campaignFlagTable.id, flagId))
+        .returning();
+      return { flag: flag! };
     },
   });
 }

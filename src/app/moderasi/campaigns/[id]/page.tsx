@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { readUserEmail, SELECT_USER_EMAIL } from "@/lib/contact-fields";
+import { db } from "@/db";
 import { prisma } from "@/lib/prisma";
 import { effectiveStatus, FLAGGABLE, type ChecklistEntry } from "@/lib/campaign-lifecycle";
 import { CampaignStatusBadge } from "@/components/campaign/CampaignStatusBadge";
@@ -118,7 +119,7 @@ export default async function ModerasiCampaignDetailPage({ params }: PageProps) 
     prisma.identityVerification.findUnique({ where: { userId: campaign.creatorId } }),
     findDuplicateCampaignHints(prisma, { campaignId: campaign.id }),
     resolveDuplicateSimilarityThreshold(prisma),
-    loadCampaignStatusHistory(prisma, campaign.id),
+    loadCampaignStatusHistory(db, campaign.id),
   ]);
   // The papers behind the checklist (ticket 64): the Campaign's own, by the
   // item they evidence, and the Collecting Entity's legal documents.

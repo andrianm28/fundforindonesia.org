@@ -1,4 +1,5 @@
 import { notFound } from 'next/navigation';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { effectiveStatus, SUSPENDABLE, URGENT_SETTABLE_FROM } from '@/lib/campaign-lifecycle';
 import { Assignment, CampaignStatusChangeAction, CancellationRequestStatus } from '@/generated/prisma/client';
@@ -94,7 +95,7 @@ export default async function AdminCampaignLifecyclePage({ params }: RouteContex
           select: { actorId: true },
         })
       : Promise.resolve(null),
-    loadCampaignStatusHistory(prisma, campaign.id),
+    loadCampaignStatusHistory(db, campaign.id),
   ]);
 
   return (

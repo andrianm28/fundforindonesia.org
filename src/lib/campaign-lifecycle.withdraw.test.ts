@@ -26,7 +26,7 @@ describe('withdrawVerificationRequest', () => {
   it("withdrawing the Campaign's first request makes it a Draft again, marking the request withdrawn by the Fundraiser", async () => {
     const db = seeded({ isFirst: true });
 
-    const result = await withdrawVerificationRequest(db.prisma as never, {
+    const result = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: fundraiser,
@@ -61,7 +61,7 @@ describe('withdrawVerificationRequest', () => {
   it('withdrawing a resubmission makes the Campaign Rejected again', async () => {
     const db = seeded({ isFirst: false });
 
-    const result = await withdrawVerificationRequest(db.prisma as never, {
+    const result = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: fundraiser,
@@ -78,7 +78,7 @@ describe('withdrawVerificationRequest', () => {
   it('the owner acts as Fundraiser even while holding ADMIN and VERIFIER', async () => {
     const db = seeded();
 
-    await withdrawVerificationRequest(db.prisma as never, {
+    await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: { userId: 'creator-1', assignments: ['ADMIN', 'VERIFIER'] },
@@ -94,7 +94,7 @@ describe('withdrawVerificationRequest', () => {
   ])('confirms the withdrawal to the Fundraiser in-app (first request: %s, back to %s)', async (isFirst, status) => {
     const db = seeded({ isFirst });
 
-    await withdrawVerificationRequest(db.prisma as never, {
+    await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: fundraiser,
@@ -121,7 +121,7 @@ describe('withdrawVerificationRequest', () => {
         verificationRequests: [verificationRequestRow({ id: 'verification-closed', ...closed })],
       });
 
-      const error = await withdrawVerificationRequest(db.prisma as never, {
+      const error = await withdrawVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-closed',
         actor: fundraiser,
@@ -145,7 +145,7 @@ describe('withdrawVerificationRequest', () => {
   ])("refuses %s, who is not the Campaign's Fundraiser, with 403", async (_who, actor) => {
     const db = seeded();
 
-    const error = await withdrawVerificationRequest(db.prisma as never, {
+    const error = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor,
@@ -163,7 +163,7 @@ describe('withdrawVerificationRequest', () => {
       verificationRequests: [verificationRequestRow({ id: 'verification-other', campaignId: 'campaign-2' })],
     });
 
-    const error = await withdrawVerificationRequest(db.prisma as never, {
+    const error = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-other',
       actor: fundraiser,
@@ -183,7 +183,7 @@ describe('withdrawVerificationRequest', () => {
         Object.assign(data.campaigns[0], { lifecycleStatus: 'ACTIVE' });
       });
 
-      const error = await withdrawVerificationRequest(db.prisma as never, {
+      const error = await withdrawVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: fundraiser,
@@ -203,7 +203,7 @@ describe('withdrawVerificationRequest', () => {
         Object.assign(data.campaigns[0], { lifecycleStatus: 'DRAFT' });
       });
 
-      const error = await decideVerificationRequest(db.prisma as never, {
+      const error = await decideVerificationRequest(db.db as never, {
         campaignId: 'campaign-1',
         requestId: 'verification-open',
         actor: { userId: 'verifier-1', assignments: ['VERIFIER'] },

@@ -1,4 +1,5 @@
-import { and, eq, gte, inArray, isNull, ne, or, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import type { Database } from "@/db";
 import type { DrizzleReader } from "@/db/reader";
 import { campaign as campaignTable } from "@/db/schema";
 import {
@@ -335,6 +336,42 @@ export async function lockAndLoad(
     ownerId: trip.fundraiserId,
     isDemo: false,
     effectiveStatus: trip.status,
+  };
+}
+
+/**
+ * The Drizzle twin of `lockAndLoad` for a Campaign, for the lifecycle
+ * commands and the content edit: the same row lock first, then the same read.
+ */
+export async function lockAndLoadCampaignDrizzle(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  id: string,
+  now: Date
+): Promise<Extract<SubjectState, { kind: "campaign" }> | null> {
+  await tx.execute(sql`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`);
+  const [campaign] = await tx
+    .select({
+      creatorId: campaignTable.creatorId,
+      isDemo: campaignTable.isDemo,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+      kind: campaignTable.kind,
+      collectingEntityId: campaignTable.collectingEntityId,
+      rejectionFinal: campaignTable.rejectionFinal,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.id, id));
+  if (!campaign) return null;
+  return {
+    kind: "campaign",
+    id,
+    ownerId: campaign.creatorId,
+    isDemo: campaign.isDemo,
+    effectiveStatus: effectiveStatus(campaign, now),
+    campaignKind: campaign.kind,
+    deadline: campaign.deadline,
+    collectingEntityId: campaign.collectingEntityId,
+    rejectionFinal: campaign.rejectionFinal,
   };
 }
 

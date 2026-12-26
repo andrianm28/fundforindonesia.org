@@ -141,7 +141,7 @@ function reviewedDb(lifecycleStatus: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED' | 'COMPL
 const verifier = { userId: 'verifier-1', assignments: ['VERIFIER' as const] };
 
 function decide(db: ReturnType<typeof reviewedDb>, decision: 'approve' | 'reject', reason?: string) {
-  return decideVerificationRequest(db.prisma as never, {
+  return decideVerificationRequest(db.db as never, {
     campaignId: 'campaign-1',
     requestId: 'amount-review',
     actor: verifier,
@@ -196,7 +196,7 @@ describe('deciding a Verifikasi Tambahan', () => {
   it('cannot be withdrawn by the Fundraiser it is about', async () => {
     const db = reviewedDb();
 
-    const error = await withdrawVerificationRequest(db.prisma as never, {
+    const error = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'amount-review',
       actor: { userId: 'creator-1', assignments: [] },

@@ -24,7 +24,7 @@ describe('completeCampaign', () => {
   it('the owner marks their Active Campaign Completed in both columns, logged in the Fundraiser capacity', async () => {
     const db = activeWithUpdate();
 
-    const result = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
+    const result = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
 
     expect(result.campaign).toEqual({
       id: 'campaign-1',
@@ -49,7 +49,7 @@ describe('completeCampaign', () => {
   it('an owner who also holds ADMIN acts as Fundraiser: no reason needed, no Notification', async () => {
     const db = activeWithUpdate();
 
-    await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: ownerWhoIsAdmin, now: NOW });
+    await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: ownerWhoIsAdmin, now: NOW });
 
     expect(db.statusChanges).toEqual([
       expect.objectContaining({ action: 'COMPLETED', actorId: 'creator-1', capacity: 'FUNDRAISER' }),
@@ -60,7 +60,7 @@ describe('completeCampaign', () => {
   it('the owner may still leave a reason, which is recorded trimmed', async () => {
     const db = activeWithUpdate();
 
-    await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: `  ${REASON}  `, now: NOW });
+    await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: `  ${REASON}  `, now: NOW });
 
     expect(db.statusChanges[0].reason).toBe(REASON);
   });
@@ -68,7 +68,7 @@ describe('completeCampaign', () => {
   it('treats a blank owner reason as no reason', async () => {
     const db = activeWithUpdate();
 
-    await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: '   ', now: NOW });
+    await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: '   ', now: NOW });
 
     expect(db.campaign().lifecycleStatus).toBe('COMPLETED');
     expect(db.statusChanges[0].reason).toBeNull();
@@ -77,7 +77,7 @@ describe('completeCampaign', () => {
   it('the owner is not notified of their own completion', async () => {
     const db = activeWithUpdate();
 
-    await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
+    await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
 
     expect(db.notifications).toEqual([]);
   });
@@ -85,7 +85,7 @@ describe('completeCampaign', () => {
   it('completes a Campaign without a deadline (a wakaf Campaign has no other ending)', async () => {
     const db = activeWithUpdate({ deadline: null });
 
-    const result = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
+    const result = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
 
     expect(result.campaign.lifecycleStatus).toBe('COMPLETED');
   });
@@ -93,7 +93,7 @@ describe('completeCampaign', () => {
   it('completes an Active Campaign whose deadline is still ahead', async () => {
     const db = activeWithUpdate({ deadline: new Date('2026-10-01T00:00:00Z') });
 
-    const result = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
+    const result = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, now: NOW });
 
     expect(result.campaign.lifecycleStatus).toBe('COMPLETED');
   });
@@ -102,7 +102,7 @@ describe('completeCampaign', () => {
     it('completes it with a reason, logged in the Admin capacity', async () => {
       const db = activeWithUpdate();
 
-      const result = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: admin, reason: `  ${REASON} `, now: NOW });
+      const result = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: admin, reason: `  ${REASON} `, now: NOW });
 
       expect(result.campaign.lifecycleStatus).toBe('COMPLETED');
       expect(db.campaign()).toMatchObject({ lifecycleStatus: 'COMPLETED' });
@@ -121,7 +121,7 @@ describe('completeCampaign', () => {
     it('notifies the Fundraiser in-app, carrying the reason', async () => {
       const db = activeWithUpdate();
 
-      await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: admin, reason: REASON, now: NOW });
+      await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: admin, reason: REASON, now: NOW });
 
       expect(db.notifications).toEqual([
         expect.objectContaining({ userId: 'creator-1', type: 'campaign_status', link: '/campaign/bantu-korban-banjir' }),
@@ -133,7 +133,7 @@ describe('completeCampaign', () => {
     it('accepts a reason of exactly 1000 characters', async () => {
       const db = activeWithUpdate();
 
-      await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: admin, reason: 'a'.repeat(1000), now: NOW });
+      await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: admin, reason: 'a'.repeat(1000), now: NOW });
 
       expect(db.campaign().lifecycleStatus).toBe('COMPLETED');
     });
@@ -142,7 +142,7 @@ describe('completeCampaign', () => {
   it('refuses an owner reason longer than 1000 characters', async () => {
     const db = activeWithUpdate();
 
-    const error = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: 'a'.repeat(1001), now: NOW }).catch((e: unknown) => e);
+    const error = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: 'a'.repeat(1001), now: NOW }).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(LifecycleValidationError);
     expect(db.campaign().lifecycleStatus).toBe('ACTIVE');
@@ -157,7 +157,7 @@ describe('completeCampaign', () => {
       campaignUpdates: [{ id: 'update-9', campaignId: 'another-campaign' }],
     });
 
-    const error = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor, reason, now: NOW }).catch((e: unknown) => e);
+    const error = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor, reason, now: NOW }).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(MissingCampaignUpdateError);
     expect(db.campaign().lifecycleStatus).toBe('ACTIVE');
@@ -179,7 +179,7 @@ describe('completeCampaign', () => {
     ] as const)('refuses a %s Campaign, leaving it as it was', async (lifecycleStatus) => {
       const db = activeWithUpdate({ lifecycleStatus });
 
-      const error = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor, reason, now: NOW }).catch((e: unknown) => e);
+      const error = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor, reason, now: NOW }).catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(InvalidTransitionError);
       expect((error as InvalidTransitionError).currentStatus).toBe(lifecycleStatus);
@@ -192,7 +192,7 @@ describe('completeCampaign', () => {
   it('clears Urgent on the way out of Active and logs it with capacity SYSTEM', async () => {
     const db = activeWithUpdate({ isUrgent: true });
 
-    const result = await completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor: admin, reason: REASON, now: NOW });
+    const result = await completeCampaign(db.db as never, { campaignId: 'campaign-1', actor: admin, reason: REASON, now: NOW });
 
     expect(result.campaign.isUrgent).toBe(false);
     expect(db.campaign().isUrgent).toBe(false);

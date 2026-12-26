@@ -420,7 +420,7 @@ describe.skipIf(!TEST_DATABASE_URL)('the verification checklist editor -- agains
       );
       const requests = () => prisma.verificationRequest.findMany({ orderBy: { id: 'asc' } });
       const fundraiser = { userId: 'creator-1', assignments: [] };
-      await submitCampaign(prisma, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
+      await submitCampaign(world.db, { campaignId: 'campaign-1', truthStatement: true, actor: fundraiser, now: NOW });
       const snapshotAtSubmission = [
         { id: 'identitas-fundraiser', label: 'KTP Fundraiser', required: true, position: 1, ticked: false, requiresDocument: false },
         { id: 'rencana-anggaran', label: 'Rencana anggaran', required: true, position: 2, ticked: false, requiresDocument: false },
@@ -446,7 +446,7 @@ describe.skipIf(!TEST_DATABASE_URL)('the verification checklist editor -- agains
       expect((await requests())[0].checklist).toEqual(snapshotAtSubmission);
       expect(await requests()).toEqual(before);
 
-      await submitCampaign(prisma, { campaignId: 'campaign-2', truthStatement: true, actor: fundraiser, now: NOW });
+      await submitCampaign(world.db, { campaignId: 'campaign-2', truthStatement: true, actor: fundraiser, now: NOW });
       expect((await requests()).find((r) => r.campaignId === 'campaign-2' && r.outcome === 'PENDING')!.checklist).toEqual([
         { id: 'bukti-masalah', label: 'Bukti masalah', required: true, position: 2, ticked: false, requiresDocument: false },
         { id: 'rencana-anggaran', label: 'RAB rinci', required: false, position: 3, ticked: false, requiresDocument: false },
