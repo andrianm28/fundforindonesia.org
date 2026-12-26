@@ -118,6 +118,13 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
       expect(')');
       return (scope) => list.some((item) => compare('=', left(scope), item(scope)));
     }
+    if (op === '=' && peek() === 'any') {
+      take();
+      expect('(');
+      const list = operand();
+      expect(')');
+      return (scope) => (list(scope) as unknown[]).some((item) => compare('=', left(scope), item));
+    }
     const right = operand();
     return (scope) => compare(op, left(scope), right(scope));
   };
