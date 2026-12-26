@@ -1,5 +1,7 @@
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { and, asc, eq, exists, isNull } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, campaignFlag, cancellationRequest } from '@/db/schema';
 import { Assignment, CampaignStatus, CancellationRequestStatus } from '@/generated/prisma/client';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
@@ -83,23 +85,37 @@ function ReviewLink({ slug }: { slug: string }) {
 
 export default async function AdminCampaignLifecycleQueuePage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const [flagged, suspended, cancellationRequests] = await Promise.all([
-    prisma.campaign.findMany({
-      where: { flags: { some: { resolution: null } } },
-      select: { id: true, slug: true, title: true },
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<FlaggedRow[]>,
-    prisma.campaign.findMany({
-      where: { lifecycleStatus: CampaignStatus.SUSPENDED },
-      select: { id: true, slug: true, title: true },
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<SuspendedRow[]>,
-    prisma.cancellationRequest.findMany({
-      where: { status: CancellationRequestStatus.PENDING },
-      select: { id: true, reason: true, campaign: { select: { slug: true, title: true } } },
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<CancellationRow[]>,
-  ]);
+  const queueColumns = { id: campaign.id, slug: campaign.slug, title: campaign.title };
+  const [flagged, suspended, cancellationRequests]: [FlaggedRow[], SuspendedRow[], CancellationRow[]] =
+    await Promise.all([
+      db
+        .select(queueColumns)
+        .from(campaign)
+        .where(
+          exists(
+            db
+              .select({ id: campaignFlag.id })
+              .from(campaignFlag)
+              .where(and(eq(campaignFlag.campaignId, campaign.id), isNull(campaignFlag.resolution))),
+          ),
+        )
+        .orderBy(asc(campaign.createdAt)),
+      db
+        .select(queueColumns)
+        .from(campaign)
+        .where(eq(campaign.lifecycleStatus, CampaignStatus.SUSPENDED))
+        .orderBy(asc(campaign.createdAt)),
+      db
+        .select({
+          id: cancellationRequest.id,
+          reason: cancellationRequest.reason,
+          campaign: { slug: campaign.slug, title: campaign.title },
+        })
+        .from(cancellationRequest)
+        .innerJoin(campaign, eq(campaign.id, cancellationRequest.campaignId))
+        .where(eq(cancellationRequest.status, CancellationRequestStatus.PENDING))
+        .orderBy(asc(cancellationRequest.createdAt)),
+    ]);
 
   return (
     <div>

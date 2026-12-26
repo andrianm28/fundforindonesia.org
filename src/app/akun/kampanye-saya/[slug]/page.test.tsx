@@ -4,13 +4,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    campaign: { findUnique: vi.fn() },
     category: { findUnique: vi.fn() },
-    verificationRequest: { count: vi.fn() },
-    campaignUpdate: { count: vi.fn() },
-    cancellationRequest: { count: vi.fn() },
   },
 }));
+// The Category is still Prisma's (drizzle-migration 05D); the rest is read
+// through `db`, answered below by table.
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
     throw new Error('NEXT_NOT_FOUND');
@@ -23,7 +22,20 @@ vi.mock('next/navigation', () => ({
 
 import { getServerSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 import ManageCampaignPage from './page';
+
+const reads = {
+  campaign: { findUnique: vi.fn() },
+  verificationRequest: { count: vi.fn() },
+  campaignUpdate: { count: vi.fn() },
+  cancellationRequest: { count: vi.fn() },
+};
+const COUNTED = {
+  VerificationRequest: reads.verificationRequest,
+  CampaignUpdate: reads.campaignUpdate,
+  CancellationRequest: reads.cancellationRequest,
+};
 
 /** Tickets 72 and 65: the Fundraiser's screen for one of their Campaigns. */
 const CAMPAIGN = {
@@ -50,12 +62,19 @@ beforeEach(() => {
     'fetch',
     vi.fn(async () => Response.json({ own: null, sponsors: [] })),
   );
+  statements.select.mockImplementation(async ({ table }) => {
+    if (table === 'Campaign') {
+      const campaign = await reads.campaign.findUnique();
+      return campaign ? [campaign] : [];
+    }
+    return [{ rows: await COUNTED[table as keyof typeof COUNTED].count() }];
+  });
   vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1' } } as never);
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(CAMPAIGN as never);
+  vi.mocked(reads.campaign.findUnique).mockResolvedValue(CAMPAIGN as never);
   vi.mocked(prisma.category.findUnique).mockResolvedValue({ name: 'Bencana Alam' } as never);
-  vi.mocked(prisma.verificationRequest.count).mockResolvedValue(0 as never);
-  vi.mocked(prisma.campaignUpdate.count).mockResolvedValue(1 as never);
-  vi.mocked(prisma.cancellationRequest.count).mockResolvedValue(0 as never);
+  vi.mocked(reads.verificationRequest.count).mockResolvedValue(0 as never);
+  vi.mocked(reads.campaignUpdate.count).mockResolvedValue(1 as never);
+  vi.mocked(reads.cancellationRequest.count).mockResolvedValue(0 as never);
 });
 
 afterEach(() => {
@@ -70,10 +89,10 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('answers 404 for another Fundraiser, the same as for a Campaign that does not exist', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, creatorId: 'someone-else' } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, creatorId: 'someone-else' } as never);
     await expect(page()).rejects.toThrow('NEXT_NOT_FOUND');
 
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(null as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(null as never);
     await expect(page()).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
@@ -83,7 +102,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it.each(['DRAFT', 'REJECTED'])('offers the edit form for a %s Campaign', async (lifecycleStatus) => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
 
     render(await page());
 
@@ -94,7 +113,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('shows the stored gallery in the edit form, and badges a revisable rejection Perlu revisi (PKS pasal 3.3, 3.4)', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'REJECTED' } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'REJECTED' } as never);
 
     render(await page());
 
@@ -103,7 +122,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('closes the edit form on a Campaign rejected for good: badge Ditolak, nothing to edit or resubmit (PKS pasal 3.4)', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...CAMPAIGN,
       lifecycleStatus: 'REJECTED',
       rejectionFinal: true,
@@ -118,7 +137,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('offers the change request form for an Active Campaign, not the edit form', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
 
     render(await page());
 
@@ -127,8 +146,8 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('says a change request is waiting', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
-    vi.mocked(prisma.verificationRequest.count).mockResolvedValue(1 as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+    vi.mocked(reads.verificationRequest.count).mockResolvedValue(1 as never);
 
     render(await page());
 
@@ -136,7 +155,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('treats an Active Campaign past its deadline as Expired: nothing to edit or ask', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...CAMPAIGN,
       lifecycleStatus: 'ACTIVE',
       deadline: new Date('2020-01-01T00:00:00Z'),
@@ -149,7 +168,7 @@ describe('the Fundraiser manage page', () => {
   });
 
   it('tells a Fundraiser with a Submitted Campaign to withdraw it first', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'SUBMITTED' } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'SUBMITTED' } as never);
 
     render(await page());
 
@@ -160,7 +179,7 @@ describe('the Fundraiser manage page', () => {
   it.each(['COMPLETED', 'SUSPENDED', 'CANCELLED', 'EXPIRED'])(
     'says plainly that a %s Campaign cannot be edited, without asking for a withdrawal',
     async (lifecycleStatus) => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
 
       render(await page());
 
@@ -171,7 +190,7 @@ describe('the Fundraiser manage page', () => {
   );
 
   it('links an Active Campaign to its donations and to writing an update', async () => {
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
 
     render(await page());
 
@@ -181,7 +200,7 @@ describe('the Fundraiser manage page', () => {
 
   describe('ending the Campaign (ticket 65)', () => {
     it('offers Tandai Selesai and Ajukan Pembatalan on an Active Campaign', async () => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
 
       render(await page());
 
@@ -191,8 +210,8 @@ describe('the Fundraiser manage page', () => {
     });
 
     it('warns up front when the Campaign has no Campaign Update yet', async () => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
-      vi.mocked(prisma.campaignUpdate.count).mockResolvedValue(0 as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+      vi.mocked(reads.campaignUpdate.count).mockResolvedValue(0 as never);
 
       render(await page());
 
@@ -200,8 +219,8 @@ describe('the Fundraiser manage page', () => {
     });
 
     it('shows a waiting Cancellation request instead of the form', async () => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
-      vi.mocked(prisma.cancellationRequest.count).mockResolvedValue(1 as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus: 'ACTIVE' } as never);
+      vi.mocked(reads.cancellationRequest.count).mockResolvedValue(1 as never);
 
       render(await page());
 
@@ -212,7 +231,7 @@ describe('the Fundraiser manage page', () => {
     it.each(['DRAFT', 'SUBMITTED', 'REJECTED', 'COMPLETED', 'CANCELLED', 'SUSPENDED'])(
       'offers neither on a %s Campaign',
       async (lifecycleStatus) => {
-        vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
+        vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...CAMPAIGN, lifecycleStatus } as never);
 
         render(await page());
 
@@ -222,7 +241,7 @@ describe('the Fundraiser manage page', () => {
     );
 
     it('offers neither on an Active Campaign past its deadline, which is Expired', async () => {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({
         ...CAMPAIGN,
         lifecycleStatus: 'ACTIVE',
         deadline: new Date('2020-01-01T00:00:00Z'),

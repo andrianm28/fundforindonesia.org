@@ -1,5 +1,8 @@
+import { and, count, desc, eq, exists, inArray, sum } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign, donation, payment } from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
-import { countedPaymentWhere } from '@/lib/money/counted-payment';
+import { countedPaymentCondition, countedPaymentWhere } from '@/lib/money/counted-payment';
 
 /**
  * Totals shown to the people who gave and to the people who raise (PKS 3.8
@@ -73,32 +76,39 @@ export type FundraiserIncome = {
  * all. A Donation whose Payment was stamped sandbox is test money and is left
  * out, as everywhere else real figures are published (counted-payment.ts).
  */
-export async function incomeSummaryForFundraiser(db: Db, creatorId: string): Promise<FundraiserIncome> {
-  const campaigns = await db.campaign.findMany({
-    where: { creatorId },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, slug: true, title: true },
-  });
+export async function incomeSummaryForFundraiser(db: DrizzleReader, creatorId: string): Promise<FundraiserIncome> {
+  const campaigns = await db
+    .select({ id: campaign.id, slug: campaign.slug, title: campaign.title })
+    .from(campaign)
+    .where(eq(campaign.creatorId, creatorId))
+    .orderBy(desc(campaign.createdAt));
   if (campaigns.length === 0) return { total: 0, perCampaign: [] };
 
-  const groups = await db.donation.groupBy({
-    by: ['campaignId'],
-    where: {
-      campaignId: { in: campaigns.map((c) => c.id) },
-      paymentStatus: SETTLED,
-      payments: COUNTED_PAID_PAYMENT,
-    },
-    _sum: { amount: true },
-    _count: { _all: true },
-  });
+  const groups = await db
+    .select({ campaignId: donation.campaignId, totalAmount: sum(donation.amount), donationCount: count() })
+    .from(donation)
+    .where(
+      and(
+        inArray(donation.campaignId, campaigns.map((c) => c.id)),
+        eq(donation.paymentStatus, SETTLED),
+        exists(
+          db
+            .select({ id: payment.id })
+            .from(payment)
+            .where(and(eq(payment.donationId, donation.id), countedPaymentCondition())),
+        ),
+      ),
+    )
+    .groupBy(donation.campaignId);
   const byCampaign = new Map(groups.map((g) => [g.campaignId, g]));
 
   const perCampaign = campaigns.map((c) => ({
     campaignId: c.id,
     slug: c.slug,
     title: c.title,
-    totalAmount: byCampaign.get(c.id)?._sum.amount ?? 0,
-    donationCount: byCampaign.get(c.id)?._count._all ?? 0,
+    // Postgres sums into a bigint, which arrives as text.
+    totalAmount: Number(byCampaign.get(c.id)?.totalAmount ?? 0),
+    donationCount: byCampaign.get(c.id)?.donationCount ?? 0,
   }));
-  return { total: perCampaign.reduce((sum, c) => sum + c.totalAmount, 0), perCampaign };
+  return { total: perCampaign.reduce((total, c) => total + c.totalAmount, 0), perCampaign };
 }

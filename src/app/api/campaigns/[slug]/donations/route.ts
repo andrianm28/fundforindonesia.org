@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { donation, user } from '@/db/schema';
 import { campaignNotFound, findViewableCampaign } from '@/lib/campaign-visibility-route';
+import { hasNoSandboxPayment } from '@/lib/money/counted-payment';
 
 // Rendered per request: an unapproved Campaign's answer depends on who asks
 // (findViewableCampaign reads the session), which a statically cached route
@@ -15,8 +18,11 @@ export async function GET(
     const { slug } = await params;
     const { searchParams } = new URL(request.url);
 
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '10', 10)));
+    // Text that is no number falls back to the default: Drizzle drops a NaN
+    // LIMIT without an error, which would answer with every row.
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
+    const requested = parseInt(searchParams.get('limit') || '10', 10);
+    const limit = Math.min(50, Math.max(1, Number.isNaN(requested) ? 10 : requested));
     const skip = (page - 1) * limit;
 
     // An unapproved Campaign is private to its Fundraiser, Verifiers and
@@ -24,41 +30,38 @@ export async function GET(
     const campaign = await findViewableCampaign(slug);
     if (!campaign) return campaignNotFound();
 
-    const where = {
-      campaignId: campaign.id,
-      paymentStatus: 'confirmed',
+    const where = and(
+      eq(donation.campaignId, campaign.id),
+      eq(donation.paymentStatus, 'confirmed'),
       // Real Donations only, the same rule as the headline count in
       // ../route.ts: one paid with a beta (sandbox) Payment is a test and
       // stays off the public list and out of `total` after go-live (PAY-06).
-      payments: { none: { sandbox: true } },
-    };
+      hasNoSandboxPayment(db),
+    );
 
-    const [donations, total] = await Promise.all([
-      prisma.donation.findMany({
-        where,
-        select: {
-          id: true,
-          amount: true,
-          isAnonymous: true,
-          message: true,
-          createdAt: true,
-          donor: {
-            select: {
-              name: true,
-            },
-          },
+    const [donations, [{ total }]] = await Promise.all([
+      db
+        .select({
+          id: donation.id,
+          amount: donation.amount,
+          isAnonymous: donation.isAnonymous,
+          message: donation.message,
+          createdAt: donation.createdAt,
+          donor: { name: user.name },
           // A Guest Donor (CONTEXT.md, Guest Donor) has no `donor` relation
           // at all, so without this every guest showed as "Anonim" here
           // whether or not they actually chose anonymity (prd-compliance
           // 18). guestEmail/guestPhone are never selected: this list is
           // public, and a name is the only guest detail meant to be shown.
-          guestName: true,
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      prisma.donation.count({ where }),
+          guestName: donation.guestName,
+        })
+        .from(donation)
+        .leftJoin(user, eq(user.id, donation.donorId))
+        .where(where)
+        .orderBy(desc(donation.createdAt))
+        .limit(limit)
+        .offset(skip),
+      db.select({ total: count() }).from(donation).where(where),
     ]);
 
     // Map donations to include donor name or "Anonim". A registered Donor's

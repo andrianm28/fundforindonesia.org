@@ -1,6 +1,9 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { getServerSession } from '@/lib/auth';
+import { and, count, eq, type SQL } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, campaignUpdate, cancellationRequest, verificationRequest } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import { effectiveStatus } from '@/lib/subject-guard';
 import { todayWibDate } from '@/lib/utils/date';
@@ -15,6 +18,14 @@ export const dynamic = 'force-dynamic';
 
 interface PageProps {
   params: Promise<{ slug: string }>;
+}
+
+async function countRows(
+  table: typeof verificationRequest | typeof campaignUpdate | typeof cancellationRequest,
+  where: SQL | undefined,
+) {
+  const [{ rows }] = await db.select({ rows: count() }).from(table).where(where);
+  return rows;
 }
 
 /**
@@ -36,31 +47,31 @@ export default async function ManageCampaignPage({ params }: PageProps) {
   }
   const { slug } = await params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: {
-      id: true,
-      slug: true,
-      title: true,
-      story: true,
-      coverImage: true,
-      galleryImages: true,
-      rejectionFinal: true,
-      kind: true,
-      targetAmount: true,
-      category: true,
-      deadline: true,
-      collectingEntityId: true,
-      creatorId: true,
-      lifecycleStatus: true,
-      province: true,
-      regency: true,
-      beneficiaryName: true,
-      beneficiaryDescription: true,
-      beneficiaryCount: true,
-      beneficiaryRelationship: true,
-    },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      slug: campaignTable.slug,
+      title: campaignTable.title,
+      story: campaignTable.story,
+      coverImage: campaignTable.coverImage,
+      galleryImages: campaignTable.galleryImages,
+      rejectionFinal: campaignTable.rejectionFinal,
+      kind: campaignTable.kind,
+      targetAmount: campaignTable.targetAmount,
+      category: campaignTable.category,
+      deadline: campaignTable.deadline,
+      collectingEntityId: campaignTable.collectingEntityId,
+      creatorId: campaignTable.creatorId,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      province: campaignTable.province,
+      regency: campaignTable.regency,
+      beneficiaryName: campaignTable.beneficiaryName,
+      beneficiaryDescription: campaignTable.beneficiaryDescription,
+      beneficiaryCount: campaignTable.beneficiaryCount,
+      beneficiaryRelationship: campaignTable.beneficiaryRelationship,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign || campaign.creatorId !== session.user.id) {
     notFound();
   }
@@ -74,10 +85,22 @@ export default async function ManageCampaignPage({ params }: PageProps) {
   const [category, waitingChange, updateCount, waitingCancellation] = await Promise.all([
     editable ? prisma.category.findUnique({ where: { slug: campaign.category }, select: { name: true } }) : null,
     canRequestChange
-      ? prisma.verificationRequest.count({ where: { campaignId: campaign.id, outcome: 'PENDING', kind: 'CHANGE' } })
+      ? countRows(
+          verificationRequest,
+          and(
+            eq(verificationRequest.campaignId, campaign.id),
+            eq(verificationRequest.outcome, 'PENDING'),
+            eq(verificationRequest.kind, 'CHANGE'),
+          ),
+        )
       : 0,
-    canRequestChange ? prisma.campaignUpdate.count({ where: { campaignId: campaign.id } }) : 0,
-    canRequestChange ? prisma.cancellationRequest.count({ where: { campaignId: campaign.id, status: 'PENDING' } }) : 0,
+    canRequestChange ? countRows(campaignUpdate, eq(campaignUpdate.campaignId, campaign.id)) : 0,
+    canRequestChange
+      ? countRows(
+          cancellationRequest,
+          and(eq(cancellationRequest.campaignId, campaign.id), eq(cancellationRequest.status, 'PENDING')),
+        )
+      : 0,
   ]);
   const deadline = campaign.deadline ? todayWibDate(campaign.deadline) : '';
 
@@ -104,7 +127,8 @@ export default async function ManageCampaignPage({ params }: PageProps) {
               story: campaign.story,
               deadline,
               coverImage: campaign.coverImage,
-              galleryImages: campaign.galleryImages,
+              // A list column may be NULL in Postgres; it reads as empty.
+              galleryImages: campaign.galleryImages ?? [],
               collectingEntityId: campaign.collectingEntityId ?? '',
               province: campaign.province ?? '',
               regency: campaign.regency ?? '',

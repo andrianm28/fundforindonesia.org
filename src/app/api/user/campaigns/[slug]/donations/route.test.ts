@@ -1,21 +1,16 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    donation: { findMany: vi.fn(), count: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../../tests/support/db-double')).dbDouble }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { GET } from './route';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../../../tests/support/db-double';
 import { getServerSession } from '@/lib/auth';
 
-const campaignFind = prisma.campaign.findUnique as unknown as Mock;
-const donationFind = prisma.donation.findMany as unknown as Mock;
-const donationCount = prisma.donation.count as unknown as Mock;
+const campaignFind = vi.fn();
+const donationFind = vi.fn();
+const donationCount = vi.fn();
 const session = getServerSession as unknown as Mock;
 
 const ctx = { params: Promise.resolve({ slug: 'banjir' }) };
@@ -27,6 +22,13 @@ beforeEach(() => {
   campaignFind.mockResolvedValue({ id: 'c1', creatorId: 'owner-1' });
   donationCount.mockResolvedValue(0);
   donationFind.mockResolvedValue([]);
+  statements.select.mockImplementation(async ({ table, fields }) => {
+    if (table === 'Campaign') {
+      const campaign = await campaignFind();
+      return campaign ? [campaign] : [];
+    }
+    return 'total' in fields! ? [{ total: await donationCount() }] : donationFind();
+  });
 });
 
 describe('GET /api/user/campaigns/[slug]/donations', () => {
@@ -61,16 +63,14 @@ describe('GET /api/user/campaigns/[slug]/donations', () => {
     expect(data).toMatchObject({ total: 2, page: 1, limit: 10, totalPages: 1 });
   });
 
-  it('hanya donasi confirmed, non-sandbox, dan tidak memilih kolom kontak', async () => {
+  // Saringan confirmed dan non-sandbox dibuktikan di Postgres asli:
+  // src/app/api/campaigns/campaign-reads.real-db.test.ts.
+  it('memakai halaman yang diminta dan tidak memilih kolom kontak', async () => {
     await GET(req('?page=3&limit=5'), ctx);
-    const args = donationFind.mock.calls[0][0];
-    expect(args.where).toEqual({
-      campaignId: 'c1',
-      paymentStatus: 'confirmed',
-      payments: { none: { sandbox: true } },
-    });
-    expect(args.skip).toBe(10);
-    expect(args.take).toBe(5);
-    expect(Object.keys(args.select).sort()).toEqual(['amount', 'createdAt', 'donor', 'guestName', 'id', 'isAnonymous']);
+    const list = statements.select.mock.calls.map(([statement]) => statement).find((s) => s.offset !== undefined)!;
+    expect(list.offset).toBe(10);
+    expect(list.limit).toBe(5);
+    expect(Object.keys(list.fields!).sort()).toEqual(['amount', 'createdAt', 'donor', 'guestName', 'id', 'isAnonymous']);
+    expect(Object.keys(list.fields!.donor as object)).toEqual(['name']);
   });
 });

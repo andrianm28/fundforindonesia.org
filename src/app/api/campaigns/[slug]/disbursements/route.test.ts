@@ -7,15 +7,13 @@ vi.mock('@/lib/campaign-visibility-route', () => ({
   campaignNotFound: vi.fn(() => new Response(JSON.stringify({ error: 'not found' }), { status: 404 })),
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: { payout: { findMany: vi.fn() } },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
 
 import { findViewableCampaign } from '@/lib/campaign-visibility-route';
-import { prisma } from '@/lib/prisma';
+import { rendered, statements } from '../../../../../../tests/support/db-double';
 
 const mockFindViewableCampaign = findViewableCampaign as unknown as Mock;
-const mockPayoutFindMany = prisma.payout.findMany as unknown as Mock;
+const mockPayoutFindMany = statements.select;
 
 function request(): NextRequest {
   return new NextRequest('http://localhost:3000/api/campaigns/test-campaign/disbursements');
@@ -44,25 +42,22 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
   it('lists only COMPLETED payouts, as before, and selects the Usage Report public fields -- never submittedById or disputedById', async () => {
     mockPayoutFindMany.mockResolvedValue([]);
     await GET(request(), routeContext());
-    expect(mockPayoutFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { campaignId: 'campaign-1', status: 'COMPLETED', sandbox: false },
-        select: expect.objectContaining({
-          usageReport: {
-            select: {
-              id: true,
-              narrative: true,
-              lineItems: true,
-              beneficiaryCount: true,
-              photos: true,
-              createdAt: true,
-              disputedAt: true,
-              disputedReason: true,
-            },
-          },
-        }),
-      }),
-    );
+    const [statement] = mockPayoutFindMany.mock.lastCall!;
+    expect(rendered(statement.where)).toEqual({
+      sql: '("Payout"."campaignId" = $1 and "Payout"."status" = $2 and "Payout"."sandbox" = $3)',
+      params: ['campaign-1', 'COMPLETED', false],
+    });
+    expect(Object.keys(statement.fields!)).toEqual(['id', 'amount', 'description', 'createdAt', 'sandbox', 'usageReport']);
+    expect(Object.keys(statement.fields!.usageReport as object)).toEqual([
+      'id',
+      'narrative',
+      'lineItems',
+      'beneficiaryCount',
+      'photos',
+      'createdAt',
+      'disputedAt',
+      'disputedReason',
+    ]);
   });
 
   it('never sends the bank reference and the Admin note on the transfer', async () => {
@@ -75,8 +70,8 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
       sandbox: false,
       usageReport: null,
     };
-    mockPayoutFindMany.mockImplementation(async ({ select }: { select: Record<string, unknown> }) => [
-      Object.fromEntries(Object.keys(select).map((key) => [key, stored[key]])),
+    mockPayoutFindMany.mockImplementation(async ({ fields }) => [
+      Object.fromEntries(Object.keys(fields!).map((key) => [key, stored[key]])),
     ]);
 
     const body = await (await GET(request(), routeContext())).text();
@@ -95,9 +90,7 @@ describe('GET /api/campaigns/[slug]/disbursements', () => {
     const response = await GET(request(), routeContext());
     const data = await response.json();
 
-    expect(mockPayoutFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { campaignId: 'campaign-1', status: 'COMPLETED' } }),
-    );
+    expect(rendered(mockPayoutFindMany.mock.lastCall![0].where).params).toEqual(['campaign-1', 'COMPLETED']);
     expect(data.disbursements[0].sandbox).toBe(true);
     vi.unstubAllEnvs();
   });

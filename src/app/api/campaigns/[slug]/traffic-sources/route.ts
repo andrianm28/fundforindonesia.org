@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { effectiveStatus } from '@/lib/campaign-lifecycle';
 import { mayViewCampaign } from '@/lib/campaign-visibility';
 import { campaignNotFound } from '@/lib/campaign-visibility-route';
+import { hasNoSandboxPayment } from '@/lib/money/counted-payment';
 
 // Rendered per request: the answer depends on who asks (getServerSession),
 // same as every other owner-only sub-resource of /api/campaigns/[slug].
@@ -27,10 +30,15 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ sl
   try {
     const { slug } = await context.params;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, creatorId: true, lifecycleStatus: true, deadline: true },
-    });
+    const [campaign] = await db
+      .select({
+        id: campaignTable.id,
+        creatorId: campaignTable.creatorId,
+        lifecycleStatus: campaignTable.lifecycleStatus,
+        deadline: campaignTable.deadline,
+      })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
     if (!campaign) return campaignNotFound();
 
     const session = await getServerSession();
@@ -45,18 +53,19 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ sl
     );
     if (refusal) return refusal;
 
-    const grouped = await prisma.donation.groupBy({
-      by: ['trafficSource'],
+    const sources = await db
+      .select({ source: donation.trafficSource, count: count() })
+      .from(donation)
       // Real Donations only, the same rule as the headline count in
       // campaigns/[slug]/route.ts: a beta (sandbox) Payment is a test (PAY-06).
-      where: { campaignId: campaign.id, paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-      _count: { _all: true },
-    });
-
-    const sources = grouped.map((row) => ({
-      source: row.trafficSource,
-      count: row._count._all,
-    }));
+      .where(
+        and(
+          eq(donation.campaignId, campaign.id),
+          eq(donation.paymentStatus, 'confirmed'),
+          hasNoSandboxPayment(db),
+        ),
+      )
+      .groupBy(donation.trafficSource);
 
     return NextResponse.json({ sources });
   } catch (error) {

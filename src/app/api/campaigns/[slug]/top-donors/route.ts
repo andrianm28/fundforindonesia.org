@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { campaignNotFound, findViewableCampaign } from '@/lib/campaign-visibility-route';
 import { topDonorsForCampaign } from '@/lib/top-donors';
 
@@ -17,7 +17,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     const campaign = await findViewableCampaign(slug);
     if (!campaign) return campaignNotFound();
 
-    return campaign.respond({ donors: await topDonorsForCampaign(prisma, campaign.id) });
+    return campaign.respond({ donors: await topDonorsForCampaign(db, campaign.id) });
   } catch (error) {
     console.error('Error fetching top donors:', error);
     return NextResponse.json(
