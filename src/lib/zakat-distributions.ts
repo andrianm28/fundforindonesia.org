@@ -1,9 +1,10 @@
-import { and, desc, eq, exists, inArray, sum } from "drizzle-orm";
-import { isDrizzle, type DrizzleReader } from "@/db/reader";
+import { and, desc, eq, exists, inArray, sql, sum } from "drizzle-orm";
+import type { Database } from "@/db";
+import type { DrizzleReader } from "@/db/reader";
 import { campaign, donation, payment, refund, user, zakatDistribution } from "@/db/schema";
-import type { PrismaClient } from "@/generated/prisma/client";
+import { transactionWithin } from "@/db/transaction-limits";
 import { resolveOperations } from "@/lib/operations";
-import { countedPaymentCondition, countedPaymentWhere } from "@/lib/money/counted-payment";
+import { countedPaymentCondition } from "@/lib/money/counted-payment";
 import { formatRupiah } from "@/lib/utils/currency";
 import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue } from "@/lib/zakat-asnaf";
 
@@ -53,8 +54,6 @@ export class ZakatDistributionExceedsReceivedError extends Error {
   }
 }
 
-type Db = Pick<PrismaClient, "donation" | "refund" | "zakatDistribution">;
-
 /** The Refunds that take money back from the muzaki's zakat. */
 const REFUNDED_STATUSES: Array<"APPROVED" | "PROCESSING" | "COMPLETED"> = ["APPROVED", "PROCESSING", "COMPLETED"];
 
@@ -64,25 +63,7 @@ const REFUNDED_STATUSES: Array<"APPROVED" | "PROCESSING" | "COMPLETED"> = ["APPR
  * through any Refund (the Payment turns REFUNDED only on a full one), so Refund
  * rows that are approved or paid are subtracted.
  */
-async function zakatSums(db: Db | DrizzleReader, organisationId: string): Promise<[number, number, number]> {
-  if (!isDrizzle(db)) {
-    const zakatOf = { kind: "ZAKAT", collectingEntityId: organisationId } as const;
-    const [received, refunded, distributed] = await Promise.all([
-      db.donation.aggregate({
-        where: { paymentStatus: "confirmed", payments: { some: countedPaymentWhere() }, campaign: zakatOf },
-        _sum: { amount: true },
-      }),
-      db.refund.aggregate({
-        where: {
-          status: { in: REFUNDED_STATUSES },
-          payment: { ...countedPaymentWhere(), donation: { campaign: zakatOf } },
-        },
-        _sum: { amount: true },
-      }),
-      db.zakatDistribution.aggregate({ where: { organisationId }, _sum: { amount: true } }),
-    ]);
-    return [received._sum.amount ?? 0, refunded._sum.amount ?? 0, distributed._sum.amount ?? 0];
-  }
+async function zakatSums(db: DrizzleReader, organisationId: string): Promise<[number, number, number]> {
   const zakatOf = and(eq(campaign.kind, "ZAKAT"), eq(campaign.collectingEntityId, organisationId));
   const sums = await Promise.all([
     db
@@ -118,7 +99,7 @@ async function zakatSums(db: Db | DrizzleReader, organisationId: string): Promis
 
 /** What the institution received as zakat, what has been recorded as distributed, and the difference. */
 export async function zakatPosition(
-  db: Db | DrizzleReader,
+  db: DrizzleReader,
   organisationId: string,
 ): Promise<{ received: number; distributed: number; remaining: number }> {
   const [received, refunded, d] = await zakatSums(db, organisationId);
@@ -176,24 +157,28 @@ function cleanInput(input: unknown, now: Date) {
  * ZakatDistribution row and nothing else.
  */
 export async function recordZakatDistribution(
-  db: Db & Pick<PrismaClient, "$transaction" | "siteSetting">,
+  db: Database,
   params: { actorId: string; input: unknown; now?: Date },
 ) {
   const now = params.now ?? new Date();
   const data = cleanInput(params.input, now);
 
-  return db.$transaction(async (tx) => {
+  return transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
     const { zakat } = await resolveOperations(tx);
     if (zakat.recipientOrganisationId === null) throw new ZakatRecipientNotConfiguredError();
     const organisationId = zakat.recipientOrganisationId;
 
     // One recording at a time per institution: the check below and the write
     // must not interleave with another Admin's, or both could spend the same remainder.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`zakat-distribution:${organisationId}`}::text))`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`zakat-distribution:${organisationId}`}::text))`);
     const position = await zakatPosition(tx, organisationId);
     if (data.amount > position.remaining) throw new ZakatDistributionExceedsReceivedError(Math.max(0, position.remaining));
 
-    return tx.zakatDistribution.create({ data: { organisationId, ...data, recordedById: params.actorId } });
+    const [recorded] = await tx
+      .insert(zakatDistribution)
+      .values({ organisationId, ...data, recordedById: params.actorId, recordedAt: new Date() })
+      .returning();
+    return recorded!;
   });
 }
 

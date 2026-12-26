@@ -70,8 +70,6 @@ describe.skipIf(!TEST_DATABASE_URL)('money reports -- against real Postgres', ()
     const { PrismaClient } = await import('@/generated/prisma/client');
     const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     try {
-      expect(await zakatPosition(prisma, 'org-z')).toEqual(await zakatPosition(world.db, 'org-z'));
-      expect(await zakatPosition(prisma, 'org-other')).toEqual(await zakatPosition(world.db, 'org-other'));
 
       const standing = await prisma.refund.findMany({ where: STANDING_REFUND_WHERE, select: { id: true } });
       const same = await world.db.select({ id: refund.id }).from(refund).where(standingRefundCondition());
