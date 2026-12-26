@@ -418,6 +418,31 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip routes and pages -- against 
     await expect(ModerasiVolunteerTripPage(params({ id: 'nope' }))).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
+  it('lists the Active and the Suspended Trips of the Admin page oldest first', async () => {
+    for (const [id, day, status] of [
+      ['a-mid', 5, 'ACTIVE'],
+      ['s-mid', 6, 'SUSPENDED'],
+      ['a-new', 8, 'ACTIVE'],
+      ['s-new', 9, 'SUSPENDED'],
+      ['a-old', 2, 'ACTIVE'],
+      ['s-old', 3, 'SUSPENDED'],
+    ] as const) {
+      await trip(id, { status, createdAt: at(day) });
+    }
+    as('admin', 'ADMIN');
+
+    render(await AdminVolunteerTripsPage());
+
+    const titles = (table: HTMLElement) =>
+      within(table)
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[0]!.textContent);
+    const [active, suspended] = screen.getAllByRole('table');
+    expect(titles(active!)).toEqual(['Judul a-old', 'Judul a-mid', 'Judul a-new']);
+    expect(titles(suspended!)).toEqual(['Judul s-old', 'Judul s-mid', 'Judul s-new']);
+  });
+
   it("splits Active from Suspended Trips for an Admin and reads each Suspension's latest imposer", async () => {
     await trip('live', { title: 'Aktif A' });
     await trip('mine', { title: 'Tangguh Saya', status: 'SUSPENDED' });
