@@ -19,6 +19,16 @@ describe('Footer support menu', () => {
   });
 });
 
+describe('Footer on a phone', () => {
+  // The support menu (Volunteer, FAQ, Kontak, legal pages) lives only here: a
+  // footer hidden below lg left a phone visitor no way to reach any of it.
+  it('is not hidden below the desktop breakpoint', () => {
+    render(<Footer />);
+
+    expect(screen.getByRole('contentinfo')).not.toHaveClass('hidden');
+  });
+});
+
 describe('Footer zakat link (ADR 0028)', () => {
   it('has no zakat link by default: the module is off', () => {
     render(<Footer />);

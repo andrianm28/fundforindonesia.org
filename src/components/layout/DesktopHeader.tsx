@@ -14,6 +14,15 @@ export interface DesktopHeaderProps {
   onSearch: (query: string) => void;
 }
 
+/** The five main-menu entries, in the PRD's order (section 3). */
+const MAIN_MENU = [
+  { href: '/explore/all', label: 'Donasi' },
+  { href: '/campaign/create', label: 'Galang Dana' },
+  { href: '/kolaborasi-csr', label: 'Kolaborasi CSR' },
+  { href: '/wakaf', label: 'Wakaf' },
+  { href: '/hibah', label: 'Hibah' },
+];
+
 export default function DesktopHeader({
   user,
   notificationCount = 0,
@@ -96,25 +105,16 @@ export default function DesktopHeader({
         {/* Nav Links + User Section */}
         <div className="flex items-center gap-6">
           {/* Navigation Links */}
-          <nav className="flex items-center gap-6">
-            <Link
-              href="/explore/all"
-              className="text-sm font-medium text-text hover:text-primary transition-colors"
-            >
-              Donasi
-            </Link>
-            <Link
-              href="/campaign/create"
-              className="text-sm font-medium text-text hover:text-primary transition-colors"
-            >
-              Galang Dana
-            </Link>
-            <Link
-              href="/program"
-              className="text-sm font-medium text-text hover:text-primary transition-colors"
-            >
-              CSR
-            </Link>
+          <nav aria-label="Menu utama" className="flex items-center gap-4 xl:gap-6">
+            {MAIN_MENU.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="text-sm font-medium text-text whitespace-nowrap hover:text-primary transition-colors"
+              >
+                {item.label}
+              </Link>
+            ))}
             {user &&
               staffLinks.map((link) => (
                 <Link
