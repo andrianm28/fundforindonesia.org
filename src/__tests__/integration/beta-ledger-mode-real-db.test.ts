@@ -429,7 +429,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const counterBefore = (await prisma.campaign.findUniqueOrThrow({ where: { id: world.campaignId } })).collectedAmount;
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { campaignId: world.campaignId },
         amount: 50_000,
@@ -437,7 +437,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
         recordedById: recorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: approver });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: approver });
 
     let after = await balances(world.campaignId);
     expect(after.test).toBe(before.test + 50_000);
@@ -446,7 +446,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     expect((await prisma.campaign.findUniqueOrThrow({ where: { id: world.campaignId } })).collectedAmount).toBe(counterBefore);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    await manual.reverseManualContribution(prisma, {
+    await manual.reverseManualContribution(reads.db, {
       manualContributionId: contribution.id,
       reversedById: reverser,
       reason: 'uji',

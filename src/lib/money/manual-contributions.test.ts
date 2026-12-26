@@ -17,6 +17,7 @@ import {
   OwnSubjectConflictError,
 } from './manual-contributions';
 import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
+import { moneyDb, moneyTx } from '../../../tests/support/money-db-mock';
 
 /**
  * Manual Contribution (prd-compliance 34; PRD FFI-07c; CONTEXT.md, Manual
@@ -149,11 +150,12 @@ function makeTx(
   };
 }
 
-function makePrisma(tx: unknown, finalRow: Record<string, unknown>) {
-  return {
+function makeDb(tx: unknown, finalRow: Record<string, unknown>) {
+  const fake = {
     $transaction: vi.fn((cb: (client: unknown) => unknown) => cb(tx)),
     manualContribution: { findUniqueOrThrow: vi.fn().mockResolvedValue(finalRow) },
   };
+  return moneyDb(() => fake);
 }
 
 /** The rows of the one transaction the module posted, by account. */
@@ -165,7 +167,7 @@ describe('recordManualContribution', () => {
   it('records a PENDING contribution and posts nothing -- recording is not yet a movement of money', async () => {
     const { tx, rows, contributionCreate } = makeTx();
 
-    const recorded = await recordManualContribution(tx as never, {
+    const recorded = await recordManualContribution(moneyTx(tx), {
       target: CAMPAIGN,
       amount: 250_000,
       proofReference: 'bukti-transfer.pdf',
@@ -194,7 +196,7 @@ describe('recordManualContribution', () => {
   it('names a Program instead of a Campaign when the contribution is CSR money', async () => {
     const { tx, contributionCreate } = makeTx();
 
-    await recordManualContribution(tx as never, {
+    await recordManualContribution(moneyTx(tx), {
       target: PROGRAM,
       amount: 500_000_000,
       proofReference: 'invoice-yiem-2026.pdf',
@@ -213,7 +215,7 @@ describe('recordManualContribution', () => {
 
     // Neither: the money would belong to nobody.
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: {},
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -223,7 +225,7 @@ describe('recordManualContribution', () => {
     // Both: a single amount cannot sit in two balances at once, and picking
     // one for the caller would be a coin toss on where the money lands.
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: { campaignId: 'campaign-1', programId: 'program-1' },
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -232,7 +234,7 @@ describe('recordManualContribution', () => {
     ).rejects.toThrow(ManualContributionTargetError);
     // Blank is not a target either: '' is what an un-filled form field sends.
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: { campaignId: '   ', programId: '' },
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -247,7 +249,7 @@ describe('recordManualContribution', () => {
     for (const proofReference of ['', '   ', undefined as unknown as string]) {
       const { tx, rows } = makeTx();
       await expect(
-        recordManualContribution(tx as never, {
+        recordManualContribution(moneyTx(tx), {
           target: CAMPAIGN,
           amount: 1_000,
           proofReference,
@@ -262,7 +264,7 @@ describe('recordManualContribution', () => {
     const { tx } = makeTx();
     for (const amount of [0, -5_000, 1_000.5, Number.NaN]) {
       await expect(
-        recordManualContribution(tx as never, {
+        recordManualContribution(moneyTx(tx), {
           target: CAMPAIGN,
           amount,
           proofReference: 'bukti.pdf',
@@ -279,7 +281,7 @@ describe('recordManualContribution', () => {
     const { tx, contributionCreate } = makeTx();
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: CAMPAIGN,
         amount: 2_147_483_648,
         proofReference: 'bukti.pdf',
@@ -290,7 +292,7 @@ describe('recordManualContribution', () => {
 
     // The ceiling itself is allowed: the bound is the column's, not a rule of
     // our own, so the largest amount the column holds still records.
-    await recordManualContribution(tx as never, {
+    await recordManualContribution(moneyTx(tx), {
       target: CAMPAIGN,
       amount: 2_147_483_647,
       proofReference: 'bukti.pdf',
@@ -305,7 +307,7 @@ describe('recordManualContribution', () => {
     const { tx } = makeTx();
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: { volunteerTripId: 'trip-1' } as never,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -322,7 +324,7 @@ describe('recordManualContribution', () => {
     const { tx, contributionCreate } = makeTx({ campaignIsDemo: true });
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: CAMPAIGN,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -336,7 +338,7 @@ describe('recordManualContribution', () => {
     const { tx } = makeTx({ programExists: false });
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: PROGRAM,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -351,7 +353,7 @@ describe('recordManualContribution', () => {
     const { tx, rows } = makeTx({ campaignCreatorId: 'admin-1' });
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: CAMPAIGN,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -365,7 +367,7 @@ describe('recordManualContribution', () => {
     const { tx } = makeTx({ campaignCreatorId: 'admin-1' });
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: PROGRAM,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -379,7 +381,7 @@ describe('approveManualContribution', () => {
   it('credits the Campaign Balance with the whole amount -- no Escrow Hold, and neither fee', async () => {
     const { tx, rows } = makeTx();
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -400,7 +402,7 @@ describe('approveManualContribution', () => {
   it('credits PROGRAM_BALANCE, never CAMPAIGN_BALANCE, when it names a Program', async () => {
     const { tx, rows } = makeTx({ row: contribution({ campaignId: null, programId: 'program-1' }) });
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -414,7 +416,7 @@ describe('approveManualContribution', () => {
   it('attributes every entry to the contribution, so a reader can tell it apart from a Payment', async () => {
     const { tx, rows } = makeTx();
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -426,7 +428,7 @@ describe('approveManualContribution', () => {
   it('adds the amount to the collected figure of a Campaign, in the same transaction as the ledger', async () => {
     const { tx, campaignUpdate } = makeTx();
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -440,7 +442,7 @@ describe('approveManualContribution', () => {
   it('leaves a Program out of any Campaign collected figure, because a Program has none', async () => {
     const { tx, campaignUpdate } = makeTx({ row: contribution({ campaignId: null, programId: 'program-1' }) });
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -452,7 +454,7 @@ describe('approveManualContribution', () => {
     const { tx, rows, state } = makeTx();
 
     await expect(
-      approveManualContribution(makePrisma(tx, contribution()) as never, {
+      approveManualContribution(makeDb(tx, contribution()) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-1',
       }),
@@ -466,7 +468,7 @@ describe('approveManualContribution', () => {
     const { tx, rows } = makeTx({ row: contribution({ status: 'APPROVED', decidedById: 'admin-2' }) });
 
     await expect(
-      approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+      approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-3',
       }),
@@ -478,7 +480,7 @@ describe('approveManualContribution', () => {
     const { tx, rows } = makeTx({ row: null });
 
     await expect(
-      approveManualContribution(makePrisma(tx, {}) as never, {
+      approveManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-missing',
         decidedById: 'admin-2',
       }),
@@ -494,7 +496,7 @@ describe('approveManualContribution', () => {
     const { tx, rows } = makeTx({ campaignCreatorId: 'admin-2' });
 
     await expect(
-      approveManualContribution(makePrisma(tx, contribution()) as never, {
+      approveManualContribution(makeDb(tx, contribution()) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-2',
       }),
@@ -510,7 +512,7 @@ describe('approveManualContribution', () => {
     const { tx, rows, state, campaignUpdate } = makeTx({ campaignIsDemo: true });
 
     await expect(
-      approveManualContribution(makePrisma(tx, {}) as never, {
+      approveManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-2',
       }),
@@ -523,7 +525,7 @@ describe('approveManualContribution', () => {
   it('locks the Campaign row before reading the balance, so a Payout cannot drain it mid-approval', async () => {
     const { tx, queryRawCalls } = makeTx();
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -534,7 +536,7 @@ describe('approveManualContribution', () => {
   it('locks the Program row too, so two concurrent reversals cannot over-draw one Program', async () => {
     const { tx, queryRawCalls } = makeTx({ row: contribution({ campaignId: null, programId: 'program-1' }) });
 
-    await approveManualContribution(makePrisma(tx, contribution({ status: 'APPROVED' })) as never, {
+    await approveManualContribution(makeDb(tx, contribution({ status: 'APPROVED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
     });
@@ -549,7 +551,7 @@ describe('approveManualContribution', () => {
     state!.status = 'APPROVED';
 
     await expect(
-      approveManualContribution(makePrisma(tx, contribution()) as never, {
+      approveManualContribution(makeDb(tx, contribution()) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-2',
       }),
@@ -562,7 +564,7 @@ describe('rejectManualContribution', () => {
   it('closes the record with a reason and posts nothing, because no money ever moved', async () => {
     const { tx, rows, state } = makeTx();
 
-    await rejectManualContribution(makePrisma(tx, contribution({ status: 'REJECTED' })) as never, {
+    await rejectManualContribution(makeDb(tx, contribution({ status: 'REJECTED' })), {
       manualContributionId: 'mc-1',
       decidedById: 'admin-2',
       reason: 'Bukti transfer bukan untuk Campaign ini',
@@ -579,7 +581,7 @@ describe('rejectManualContribution', () => {
   it('refuses the Admin who recorded it, and refuses a record that was already decided', async () => {
     const selfDecided = makeTx();
     await expect(
-      rejectManualContribution(makePrisma(selfDecided.tx, {}) as never, {
+      rejectManualContribution(makeDb(selfDecided.tx, {}) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-1',
         reason: 'tidak jelas',
@@ -589,7 +591,7 @@ describe('rejectManualContribution', () => {
 
     const alreadyDecided = makeTx({ row: contribution({ status: 'REJECTED', decidedById: 'admin-2' }) });
     await expect(
-      rejectManualContribution(makePrisma(alreadyDecided.tx, {}) as never, {
+      rejectManualContribution(makeDb(alreadyDecided.tx, {}) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-3',
         reason: 'tidak jelas',
@@ -601,7 +603,7 @@ describe('rejectManualContribution', () => {
     const { tx, state } = makeTx();
 
     await expect(
-      rejectManualContribution(makePrisma(tx, {}) as never, {
+      rejectManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-1',
         decidedById: 'admin-2',
         reason: '   ',
@@ -616,7 +618,7 @@ describe('rejectManualContribution', () => {
     const { tx } = makeTx();
 
     await expect(
-      recordManualContribution(tx as never, {
+      recordManualContribution(moneyTx(tx), {
         target: CAMPAIGN,
         amount: 1_000,
         proofReference: 'bukti.pdf',
@@ -651,7 +653,7 @@ describe('reverseManualContribution', () => {
   it('takes the money back out with the mirror-image journal, and leaves the original rows alone', async () => {
     const { tx, rows, state } = approved();
 
-    await reverseManualContribution(makePrisma(tx, contribution({ status: 'REVERSED' })) as never, {
+    await reverseManualContribution(makeDb(tx, contribution({ status: 'REVERSED' })), {
       manualContributionId: 'mc-1',
       reversedById: 'admin-3',
       reason: 'Salah rekening tujuan',
@@ -670,7 +672,7 @@ describe('reverseManualContribution', () => {
   it('removes the amount from the Campaign collected figure in the same transaction', async () => {
     const { tx, campaignUpdate } = approved();
 
-    await reverseManualContribution(makePrisma(tx, contribution({ status: 'REVERSED' })) as never, {
+    await reverseManualContribution(makeDb(tx, contribution({ status: 'REVERSED' })), {
       manualContributionId: 'mc-1',
       reversedById: 'admin-3',
       reason: 'Salah rekening tujuan',
@@ -699,7 +701,7 @@ describe('reverseManualContribution', () => {
       ],
     });
 
-    await reverseManualContribution(makePrisma(tx, contribution({ status: 'REVERSED' })) as never, {
+    await reverseManualContribution(makeDb(tx, contribution({ status: 'REVERSED' })), {
       manualContributionId: 'mc-1',
       reversedById: 'admin-3',
       reason: 'Salah rekening tujuan',
@@ -741,7 +743,7 @@ describe('reverseManualContribution', () => {
     });
 
     await expect(
-      reverseManualContribution(makePrisma(tx, {}) as never, {
+      reverseManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-3',
         reason: 'Salah rekening tujuan',
@@ -771,7 +773,7 @@ describe('reverseManualContribution', () => {
         ledgerRows,
       });
     const reverse = (tx: unknown) =>
-      reverseManualContribution(makePrisma(tx, contribution({ status: 'REVERSED' })) as never, {
+      reverseManualContribution(makeDb(tx, contribution({ status: 'REVERSED' })) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-3',
         reason: 'Salah rekening tujuan',
@@ -874,7 +876,7 @@ describe('reverseManualContribution', () => {
       ],
     });
 
-    await reverseManualContribution(makePrisma(tx, contribution({ status: 'REVERSED' })) as never, {
+    await reverseManualContribution(makeDb(tx, contribution({ status: 'REVERSED' })), {
       manualContributionId: 'mc-1',
       reversedById: 'admin-3',
       reason: 'Salah rekening tujuan',
@@ -891,7 +893,7 @@ describe('reverseManualContribution', () => {
     // back -- rejecting it is the way to close it.
     const pending = makeTx();
     await expect(
-      reverseManualContribution(makePrisma(pending.tx, {}) as never, {
+      reverseManualContribution(makeDb(pending.tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-3',
         reason: 'Salah rekening tujuan',
@@ -903,7 +905,7 @@ describe('reverseManualContribution', () => {
       row: contribution({ status: 'REVERSED', decidedById: 'admin-2', reversedById: 'admin-3' }),
     });
     await expect(
-      reverseManualContribution(makePrisma(alreadyReversed.tx, {}) as never, {
+      reverseManualContribution(makeDb(alreadyReversed.tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-4',
         reason: 'Salah rekening tujuan',
@@ -919,7 +921,7 @@ describe('reverseManualContribution', () => {
     // changed.
     const pending = makeTx();
     await expect(
-      reverseManualContribution(makePrisma(pending.tx, {}) as never, {
+      reverseManualContribution(makeDb(pending.tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-1',
         reason: 'Salah rekening tujuan',
@@ -939,7 +941,7 @@ describe('reverseManualContribution', () => {
       const { tx, rows, state } = approved();
 
       await expect(
-        reverseManualContribution(makePrisma(tx, {}) as never, {
+        reverseManualContribution(makeDb(tx, {}) as never, {
           manualContributionId: 'mc-1',
           reversedById,
           reason: 'Salah rekening tujuan',
@@ -972,7 +974,7 @@ describe('reverseManualContribution', () => {
     });
 
     await expect(
-      reverseManualContribution(makePrisma(tx, {}) as never, {
+      reverseManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'admin-3',
         reason: 'Salah rekening tujuan',
@@ -986,7 +988,7 @@ describe('reverseManualContribution', () => {
     const { tx, rows } = approved();
 
     await expect(
-      reverseManualContribution(makePrisma(tx, {}) as never, {
+      reverseManualContribution(makeDb(tx, {}) as never, {
         manualContributionId: 'mc-1',
         reversedById: 'fundraiser-1',
         reason: 'Salah rekening tujuan',
@@ -1005,10 +1007,15 @@ describe('reverseManualContribution', () => {
     const { readFileSync, readdirSync } = await import('node:fs');
     const { join } = await import('node:path');
     const source = readFileSync(join(process.cwd(), 'src', 'lib', 'money', 'manual-contributions.ts'), 'utf8');
-    expect(source).not.toMatch(/manualContribution\.(delete|deleteMany)\b/);
+    const removes = /manualContribution\.(delete|deleteMany)\b|\.delete\(\s*(schema\.)?manualContribution\s*\)/;
+    expect(removes.test('await tx.delete(manualContribution).where(x)')).toBe(true);
+    expect(removes.test('await tx.delete(schema.manualContribution)')).toBe(true);
+    expect(source).not.toMatch(removes);
     // And the ledger rows this module's commands post are only ever added to:
     // postTransaction creates, nothing rewrites one.
-    expect(source).not.toMatch(/ledgerEntry\.(delete|deleteMany|update|updateMany)\b/);
+    const rewrites = /ledgerEntry\.(delete|deleteMany|update|updateMany)\b|\.(delete|update)\(\s*(schema\.)?ledgerEntry\s*\)/;
+    expect(rewrites.test('await tx.update(ledgerEntry).set(x)')).toBe(true);
+    expect(source).not.toMatch(rewrites);
 
     const offenders: string[] = [];
     const scan = (dir: string) => {
@@ -1020,7 +1027,7 @@ describe('reverseManualContribution', () => {
           continue;
         }
         if (!entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts')) continue;
-        if (/manualContribution\.(delete|deleteMany)\b/.test(readFileSync(path, 'utf8'))) {
+        if (removes.test(readFileSync(path, 'utf8'))) {
           offenders.push(path);
         }
       }
