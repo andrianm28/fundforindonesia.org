@@ -2,10 +2,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * /admin/scrutiny (ticket rilis-1-benda/67) against a REAL Postgres.
@@ -42,6 +46,8 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
 
   const databaseName = `admin_scrutiny_${process.pid}`;
   let prisma: PrismaClient;
+  /** The pool behind the page's `db`; the rows are seeded through `prisma`. */
+  let pool: Pool;
   let page: string;
   /** The Penanda Audit list and the Penanda Donasi list, cut apart at the second section. */
   let audit: string;
@@ -141,7 +147,9 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    pool = new Pool({ connectionString: url });
+    const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
+    vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/auth', () => ({
       getServerSession: async () => ({ user: { id: 'admin-1', assignments: ['ADMIN'] } }),
     }));
@@ -200,6 +208,10 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
       { status: 'PAID', sandbox: true },
     ]);
 
+    // Real money that never settled: not a Penanda Donasi to show.
+    await makeDonation('donation-unsettled', real, 59_000_000, [{ status: 'EXPIRED', sandbox: false }]);
+    await mark('donation-unsettled', real, 59_000_000, '2026-10-07T03:00:00.000Z');
+
     await mark('donation-live', real, 60_000_000, '2026-10-01T03:00:00.000Z');
     await mark('donation-refunded', real, 55_000_000, '2026-10-02T03:00:00.000Z');
     await mark('donation-registered', real, 51_000_000, '2026-10-03T03:00:00.000Z');
@@ -215,6 +227,7 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -254,6 +267,10 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
     expect(donations).not.toContain('donation-expired-then-sandbox');
     expect(donations).not.toContain('Rp70.000.000');
     expect(donations).not.toContain('Rp58.000.000');
+  });
+
+  it('leaves out a Penanda Donasi whose Donation has no Payment that settled', () => {
+    expect(donations).not.toContain('donation-unsettled');
   });
 
   it('lists the Penanda Donasi newest first', () => {

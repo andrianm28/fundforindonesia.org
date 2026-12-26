@@ -17,7 +17,7 @@ const PUBLIC_READERS: Record<string, RegExp> = {
   // behind the latter (PKS pemenuhan 15). Each reader is pinned below.
   'src/lib/home-curation.ts': /\bpublicPrayerCondition\(/,
   // Aamiin on a Prayer a visitor can no longer see is refused as not found.
-  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerWhere\(/,
+  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerCondition\(/,
   // The Admin's curation screen offers only Prayers a visitor can see today as
   // candidates for "Sorotan doa" (PKS pemenuhan 15).
   'src/app/admin/kurasi/page.tsx': /\bpublicPrayerWhere\(/,

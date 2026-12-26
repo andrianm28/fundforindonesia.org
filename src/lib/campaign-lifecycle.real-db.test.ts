@@ -45,9 +45,7 @@ import {
   type LifecycleActor,
 } from './campaign-lifecycle';
 import {
-  activeCampaignCountsByFundraiser,
   activeCampaignCountsByFundraiserDrizzle,
-  fundraisersExemptFromActiveLimit,
   fundraisersExemptFromActiveLimitDrizzle,
   resolveAbuseThresholds,
   resolveAbuseThresholdsDrizzle,
@@ -260,14 +258,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
     });
 
     const ids = ['creator-1', 'creator-2'];
-    expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, ids)).toEqual(await fundraisersExemptFromActiveLimit(prisma, ids));
     expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, ids)).toEqual(new Set(['creator-1']));
     expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual(await resolveAbuseThresholds(prisma));
-    for (const params of [{ now: NOW }, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }]) {
-      expect(await activeCampaignCountsByFundraiserDrizzle(world.db, params)).toEqual(
-        await activeCampaignCountsByFundraiser(prisma, params),
-      );
-    }
+    expect(await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW })).toEqual(new Map([['creator-1', 1]]));
+    expect(
+      await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }),
+    ).toEqual(new Map());
     expect((await approve(request.id)).campaign.lifecycleStatus).toBe('ACTIVE');
   });
 

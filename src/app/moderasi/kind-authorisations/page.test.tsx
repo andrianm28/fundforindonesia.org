@@ -6,17 +6,15 @@ vi.mock("next/navigation", () => ({
     throw new Error("NEXT_NOT_FOUND");
   }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { partnerOrganisation: { findMany: vi.fn() } },
-}));
+vi.mock("@/db", async () => ({ db: (await import("../../../../tests/support/db-double")).dbDouble }));
 
 import { render, screen, cleanup } from "@testing-library/react";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { statements } from "../../../../tests/support/db-double";
 import KindAuthorisationsPage, { dynamic } from "./page";
 
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockOrganisationFindMany = prisma.partnerOrganisation.findMany as unknown as Mock;
+const mockOrganisationFindMany = statements.findMany;
 
 const NOW = new Date("2026-09-29T00:00:00.000Z");
 const day = (offset: number) => new Date(NOW.getTime() + offset * 24 * 60 * 60 * 1000);

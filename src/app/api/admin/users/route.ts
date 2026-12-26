@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
-import { lookupUserEmail, readUserEmail, SELECT_USER_EMAIL } from "@/lib/contact-fields";
-import { prisma } from "@/lib/prisma";
+import { count, desc, ilike, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { whereLookup } from "@/db/contact-writes";
+import { user, userAssignment } from "@/db/schema";
+import { lookupUserEmail, readUserEmail } from "@/lib/contact-fields";
 
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextRequest) => {
   const { searchParams } = new URL(req.url);
@@ -22,27 +25,38 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
   // prevent, and it is the Admin list here, not a rare report.
   const isAddress = search !== undefined && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(search.trim());
   const where = isAddress
-    ? lookupUserEmail(search.trim())
+    ? whereLookup("user", lookupUserEmail(search.trim()))
     : search
-      ? { name: { contains: search, mode: "insensitive" as const } }
+      ? ilike(user.name, `%${search.replace(/[\\%_]/g, "\\$&")}%`)
       : undefined;
 
-  const [rows, total] = await Promise.all([
-    prisma.user.findMany({
-      where,
-      skip,
-      take: limit,
-      select: {
-        id: true,
-        name: true,
-        createdAt: true,
-        ...SELECT_USER_EMAIL,
-        assignments: { select: { assignment: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    }),
-    prisma.user.count({ where }),
+  // A page or limit that is not a number fails the request, as it did with
+  // Prisma: `.limit(NaN)` would drop the LIMIT and answer every account.
+  if (Number.isNaN(skip) || Number.isNaN(limit)) throw new Error("page and limit must be numbers");
+
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select({
+        id: user.id,
+        name: user.name,
+        createdAt: user.createdAt,
+        emailCiphertext: user.emailCiphertext,
+        emailKeyId: user.emailKeyId,
+      })
+      .from(user)
+      .where(where)
+      .orderBy(desc(user.createdAt))
+      .offset(skip)
+      .limit(limit),
+    db.select({ total: count() }).from(user).where(where),
   ]);
+  const total = counted!.total;
+  const held = rows.length
+    ? await db
+        .select({ userId: userAssignment.userId, assignment: userAssignment.assignment })
+        .from(userAssignment)
+        .where(inArray(userAssignment.userId, rows.map((row) => row.id)))
+    : [];
 
   // Assignments are the only thing that grants power (ADR 0005), so they are
   // what the Admin sees and edits for each user. Each field is named rather
@@ -54,7 +68,7 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
     name: row.name,
     createdAt: row.createdAt,
     email: readUserEmail(row),
-    assignments: row.assignments.map((a) => a.assignment),
+    assignments: held.filter((a) => a.userId === row.id).map((a) => a.assignment),
   }));
 
   const totalPages = Math.ceil(total / limit);
