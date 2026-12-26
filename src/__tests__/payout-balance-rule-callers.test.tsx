@@ -65,6 +65,7 @@ vi.mock('@/lib/payout-balance-rule', async (importOriginal) => {
 import { CampaignPayoutPanel } from '@/components/campaign/CampaignPayoutPanel';
 import { requestPayout, approvePayout, InsufficientBalanceError } from '@/lib/money/payouts';
 import { ledgerGroupBy } from '../../tests/support/ledger-group-by';
+import { payoutDb, payoutTx } from '../../tests/support/payout-db-mock';
 
 const BALANCE = 800_000;
 const FUNDRAISER = 'fundraiser-1';
@@ -177,11 +178,11 @@ function makeMoney(balance: number, payoutAmount: number) {
   };
 
   return {
-    tx: tx as never,
-    prisma: {
+    tx: payoutTx(tx),
+    db: payoutDb({
       $transaction: vi.fn((cb: (client: unknown) => unknown) => cb(tx)),
       payout: { findUniqueOrThrow: vi.fn(async () => payoutRow) },
-    } as never,
+    }),
   };
 }
 
@@ -242,7 +243,7 @@ describe('the Payout cap, asked of one rule', () => {
     // and the least entitled to hold a second opinion about it.
     const approval = makeMoney(BALANCE, TRIVIAL);
     await expect(
-      approvePayout(approval.prisma, { payoutId: 'payout-1', approvedById: ADMIN, ...PROVIDER_READING }),
+      approvePayout(approval.db, { payoutId: 'payout-1', approvedById: ADMIN, ...PROVIDER_READING }),
     ).rejects.toThrow(InsufficientBalanceError);
 
     expect(await panelSaysOverBalance(TRIVIAL, BALANCE)).toBe(true);
@@ -277,7 +278,7 @@ describe('the Payout cap, asked of one rule', () => {
       expect(requestOutcome, `requestPayout, ${amount}`).toBe(over ? 'refused' : allowed);
 
       const approval = makeMoney(BALANCE, amount);
-      const approvalOutcome = await approvePayout(approval.prisma, {
+      const approvalOutcome = await approvePayout(approval.db, {
         payoutId: 'payout-1',
         approvedById: ADMIN,
         ...PROVIDER_READING,

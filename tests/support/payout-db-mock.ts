@@ -128,6 +128,16 @@ function client(models: Models, inTransaction: boolean) {
 
   return {
     select,
+    selectDistinct: (fields: Args) => ({
+      from: (table: Table) => ({
+        where: async (condition: SQL) =>
+          model(modelOf(table)).findMany!({
+            where: whereOf(condition),
+            select: selectOf(fields),
+            distinct: Object.keys(fields),
+          }),
+      }),
+    }),
     insert: (table: Table) => ({
       values: (values: Args | Args[]) => {
         const name = modelOf(table);
