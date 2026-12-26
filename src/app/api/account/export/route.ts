@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
 import { guardRoute } from '@/lib/rate-limit-guard';
-import { readUserEmail, readUserPhone, SELECT_USER_EMAIL, SELECT_USER_PHONE } from '@/lib/contact-fields';
+import { readUserEmail, readUserPhone } from '@/lib/contact-fields';
 
 /**
  * Salinan data pribadi milik akun yang sedang masuk (hak akses data subjek,
@@ -38,26 +39,33 @@ export async function GET() {
   if (refused) return refused;
 
   const [user, donations, campaigns] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: userId },
-      select: {
+    db.query.user.findFirst({
+      where: (table) => eq(table.id, userId),
+      columns: {
         id: true,
         name: true,
         avatar: true,
         emailVerifiedAt: true,
         profileType: true,
-        consents: { orderBy: { acceptedAt: 'asc' }, select: { document: true, version: true, acceptedAt: true } },
         donationBalance: true,
         createdAt: true,
-        assignments: { select: { assignment: true, assignedAt: true } },
-        ...SELECT_USER_EMAIL,
-        ...SELECT_USER_PHONE,
+        emailCiphertext: true,
+        emailKeyId: true,
+        phoneCiphertext: true,
+        phoneKeyId: true,
+      },
+      with: {
+        userConsents: {
+          columns: { document: true, version: true, acceptedAt: true },
+          orderBy: (consent, { asc }) => asc(consent.acceptedAt),
+        },
+        userAssignments: { columns: { assignment: true, assignedAt: true } },
       },
     }),
-    prisma.donation.findMany({
-      where: { donorId: userId },
-      orderBy: { createdAt: 'desc' },
-      select: {
+    db.query.donation.findMany({
+      where: (table) => eq(table.donorId, userId),
+      orderBy: (table, { desc }) => desc(table.createdAt),
+      columns: {
         id: true,
         amount: true,
         isAnonymous: true,
@@ -65,13 +73,13 @@ export async function GET() {
         paymentStatus: true,
         message: true,
         createdAt: true,
-        campaign: { select: { title: true, slug: true } },
       },
+      with: { campaign: { columns: { title: true, slug: true } } },
     }),
-    prisma.campaign.findMany({
-      where: { creatorId: userId },
-      orderBy: { createdAt: 'desc' },
-      select: {
+    db.query.campaign.findMany({
+      where: (table) => eq(table.creatorId, userId),
+      orderBy: (table, { desc }) => desc(table.createdAt),
+      columns: {
         id: true,
         slug: true,
         title: true,
@@ -115,8 +123,8 @@ export async function GET() {
     },
     donasi: donations,
     kampanye: campaigns,
-    penugasan: user.assignments,
-    persetujuan: user.consents,
+    penugasan: user.userAssignments,
+    persetujuan: user.userConsents,
   };
 
   return new NextResponse(JSON.stringify(body, null, 2), {

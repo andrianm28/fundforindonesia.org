@@ -3,36 +3,24 @@ import path from "node:path";
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import type { DefaultSession, Session } from "next-auth";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: {
-      findUnique: vi.fn(),
-    },
-  },
-}));
-
-// The adapter runs over Drizzle (drizzle-migration 02). Its reads end in
-// `.limit()`, and its writes go through the contact-writes repository; both are
-// doubled here, and src/lib/auth-adapter.test.ts drives the real ones against
-// a real Postgres.
-const selectRows = vi.hoisted(() => vi.fn());
-vi.mock("@/db", () => {
-  const chain = { from: () => chain, where: () => chain, innerJoin: () => chain, limit: selectRows };
-  return { db: { select: () => chain } };
-});
+// The database is doubled here; src/lib/auth-adapter.test.ts drives the real
+// adapter against a real Postgres, and login-code.test.ts the sign-in itself.
+vi.mock("@/db", async () => ({ db: (await import("../../tests/support/db-double")).dbDouble }));
 vi.mock("@/db/contact-writes", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/db/contact-writes")>()),
   updateWithContact: vi.fn(),
   insertWithContact: vi.fn(),
 }));
 
-import { prisma } from "@/lib/prisma";
+import { user as userTable } from "@/db/schema";
+import { rendered, statements } from "../../tests/support/db-double";
 import { updateWithContact } from "@/db/contact-writes";
 import { authOptions } from "@/lib/auth";
 import { sessionPasswordClaim } from "@/lib/password-reset";
 import { sealUserEmail } from "@/lib/contact-fields";
 
-const mockFindUnique = prisma.user.findUnique as unknown as Mock;
+const mockFindUnique = statements.findFirst as unknown as Mock;
+const selectRows = statements.select as unknown as Mock;
 const mockUpdate = updateWithContact as unknown as Mock;
 
 // The adapter the app installs. This is the wiring only -- src/lib/auth-adapter.test.ts
@@ -71,7 +59,7 @@ describe("authOptions.callbacks.jwt", () => {
 
   it("carries the user's current assignments onto a token signed in by code", async () => {
     mockFindUnique.mockResolvedValue({
-      assignments: [{ assignment: "VERIFIER" }, { assignment: "ADMIN" }],
+      userAssignments: [{ assignment: "VERIFIER" }, { assignment: "ADMIN" }],
     });
 
     const token = await authOptions.callbacks!.jwt!({
@@ -87,7 +75,7 @@ describe("authOptions.callbacks.jwt", () => {
 
   it("gives a user with no assignment rows an empty array, not undefined", async () => {
     mockFindUnique.mockResolvedValue({
-      assignments: [],
+      userAssignments: [],
     });
 
     const token = await authOptions.callbacks!.jwt!({
@@ -105,7 +93,7 @@ describe("authOptions.callbacks.jwt", () => {
   // (retire-role-hierarchy): the token carries assignments, and only them.
   it("reads only the assignments, once, and puts no Role or self-claimed verification on the token", async () => {
     mockFindUnique.mockResolvedValue({
-      assignments: [{ assignment: "VERIFIER" }],
+      userAssignments: [{ assignment: "VERIFIER" }],
     });
 
     const token = await authOptions.callbacks!.jwt!({
@@ -117,10 +105,11 @@ describe("authOptions.callbacks.jwt", () => {
     } as any);
 
     expect(mockFindUnique).toHaveBeenCalledOnce();
-    expect(mockFindUnique).toHaveBeenCalledWith({
-      where: { id: "user-3" },
-      select: { password: true, assignments: { select: { assignment: true } } },
-    });
+    const [table, config] = mockFindUnique.mock.calls[0]!;
+    expect(table).toBe("user");
+    expect(config.columns).toEqual({ password: true });
+    expect(config.with).toEqual({ userAssignments: { columns: { assignment: true } } });
+    expect(rendered(config.where, userTable)).toEqual({ sql: '"User"."id" = $1', params: ["user-3"] });
     // `pwf` is the password claim (rilis-1 93), tested below; it is the only
     // thing besides assignments and the id that the callback adds.
     expect(Object.keys(token).sort()).toEqual(["assignments", "id", "pwf"]);
@@ -151,7 +140,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("puts the claim for the stored password on the token at sign-in", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, assignments: [] });
+    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
 
     const token = await callJwt({}, { id: "user-1", email: "a@example.test" });
 
@@ -160,7 +149,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("keeps a session whose claim still matches the stored password", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, assignments: [{ assignment: "ADMIN" }] });
+    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [{ assignment: "ADMIN" }] });
 
     const token = await callJwt({ id: "user-1", pwf: sessionPasswordClaim(HASH), amr: "email-otp" });
 
@@ -169,23 +158,23 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("ends a session issued under a password that has since changed: no id, no authority", async () => {
-    mockFindUnique.mockResolvedValue({ password: NEW_HASH, assignments: [{ assignment: "ADMIN" }] });
+    mockFindUnique.mockResolvedValue({ password: NEW_HASH, userAssignments: [{ assignment: "ADMIN" }] });
 
-    const token = await callJwt({ id: "user-1", pwf: sessionPasswordClaim(HASH), assignments: ["ADMIN"] });
+    const token = await callJwt({ id: "user-1", pwf: sessionPasswordClaim(HASH), userAssignments: ["ADMIN"] });
 
     expect(token.id).toBeUndefined();
     expect(token.assignments).toEqual([]);
   });
 
   it("stays ended on the next call, and does not read the database for a token with no id", async () => {
-    const token = await callJwt({ assignments: [] });
+    const token = await callJwt({ userAssignments: [] });
 
     expect(token.id).toBeUndefined();
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
 
   it("UPGRADES a token issued before the claim existed, so the deploy signs nobody out", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, assignments: [] });
+    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
 
     const token = await callJwt({ id: "user-1" });
 
@@ -194,7 +183,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("keeps a Google account (no password) signed in, before and after the claim", async () => {
-    mockFindUnique.mockResolvedValue({ password: null, assignments: [] });
+    mockFindUnique.mockResolvedValue({ password: null, userAssignments: [] });
 
     const signedIn = await callJwt({}, { id: "g-1" });
     expect(signedIn.pwf).toBe(sessionPasswordClaim(null));
@@ -206,7 +195,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("puts nothing about the password on the token but the short claim", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, assignments: [] });
+    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
 
     const token = await callJwt({}, { id: "user-1" });
 
@@ -306,7 +295,7 @@ describe("authOptions.callbacks.jwt on an OAuth sign-in", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFindUnique.mockResolvedValue({ assignments: [] });
+    mockFindUnique.mockResolvedValue({ userAssignments: [] });
     // The write goes through the adapter, which hands the row back with its
     // address decrypted, so the double returns a sealed row the way Prisma does.
     mockUpdate.mockResolvedValue([{ id: "user-1", name: "Andi", avatar: null, ...sealUserEmail("andi@email.com") }]);
@@ -457,7 +446,7 @@ describe("session.user.image", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFindUnique.mockResolvedValue({ assignments: [] });
+    mockFindUnique.mockResolvedValue({ userAssignments: [] });
   });
 
   it("is filled from the token's picture", async () => {

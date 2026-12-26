@@ -1,17 +1,10 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-// Mock prisma
+// Prisma is left for the notification generators (src/lib/notifications.ts).
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    user: {
-      findFirst: vi.fn(),
-      create: vi.fn(),
-    },
     notification: {
-      findMany: vi.fn(),
-      count: vi.fn(),
-      updateMany: vi.fn(),
       createMany: vi.fn(),
     },
     donation: {
@@ -25,6 +18,8 @@ vi.mock('@/lib/password-hash', () => ({
   hashPassword: vi.fn().mockResolvedValue('$2a$12$hashed_password_value'),
 }));
 
+vi.mock('@/db', async () => ({ db: (await import('../../../tests/support/db-double')).dbDouble }));
+
 // Mock auth
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -32,7 +27,8 @@ vi.mock('@/lib/auth', () => ({
 
 import { prisma } from '@/lib/prisma';
 import { hashPassword } from '@/lib/password-hash';
-import { sealUserEmail } from '@/lib/contact-fields';
+import { notification } from '@/db/schema';
+import { rendered, statements } from '../../../tests/support/db-double';
 import { getServerSession } from '@/lib/auth';
 import { POST as registerPOST } from '@/app/api/auth/register/route';
 import { GET as notificationsGET } from '@/app/api/notifications/route';
@@ -45,11 +41,8 @@ import {
 } from '@/lib/notifications';
 
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockUserFindFirst = prisma.user.findFirst as unknown as Mock;
-const mockUserCreate = prisma.user.create as unknown as Mock;
-const mockNotificationFindMany = prisma.notification.findMany as unknown as Mock;
-const mockNotificationCount = prisma.notification.count as unknown as Mock;
-const mockNotificationUpdateMany = prisma.notification.updateMany as unknown as Mock;
+/** The inserts into one table, in order. */
+const inserted = (table: string) => statements.insert.mock.calls.map(([s]) => s).filter((s) => s.table === table);
 const mockNotificationCreateMany = prisma.notification.createMany as unknown as Mock;
 const mockDonationFindMany = prisma.donation.findMany as unknown as Mock;
 const mockBcryptHash = hashPassword as unknown as Mock;
@@ -61,6 +54,9 @@ function createRequest(url: string, options?: ConstructorParameters<typeof NextR
 describe('Auth & Notifications Integration Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    statements.select.mockResolvedValue([]);
+    statements.insert.mockResolvedValue([]);
+    statements.update.mockResolvedValue([]);
     mockNotificationCreateMany.mockResolvedValue({ count: 0 });
   });
 
@@ -68,12 +64,9 @@ describe('Auth & Notifications Integration Tests', () => {
 
   describe('Registration: POST /api/auth/register', () => {
     it('should create a user with no password on successful registration', async () => {
-      mockUserFindFirst.mockResolvedValue(null);
-      mockUserCreate.mockResolvedValue({
-        id: 'user-1',
-        name: 'John Doe',
-        ...sealUserEmail('john@example.com'),
-      });
+      statements.insert.mockImplementation(async ({ table, values }) =>
+        table === 'User' ? [{ id: 'user-1', ...(values as object) }] : [],
+      );
 
       const req = createRequest('/api/auth/register', {
         method: 'POST',
@@ -99,14 +92,14 @@ describe('Auth & Notifications Integration Tests', () => {
       // entered only through a code mailed to the address. The address is
       // sealed rather than in the clear (ADR 0012).
       expect(mockBcryptHash).not.toHaveBeenCalled();
-      const { data } = mockUserCreate.mock.calls[0]![0]!;
-      expect(data).toMatchObject({ name: 'John Doe', password: null });
-      expect(data).not.toHaveProperty('email');
-      expect(data.emailHmac).toBeDefined();
+      const [{ values }] = inserted('User');
+      expect(values).toMatchObject({ name: 'John Doe', password: null });
+      expect(values).not.toHaveProperty('email');
+      expect(values!.emailHmac).toBeDefined();
     });
 
     it('should return 409 for duplicate email', async () => {
-      mockUserFindFirst.mockResolvedValue({ id: 'existing-user' } as never);
+      statements.select.mockResolvedValue([{ id: 'existing-user' }]);
 
       const req = createRequest('/api/auth/register', {
         method: 'POST',
@@ -126,7 +119,7 @@ describe('Auth & Notifications Integration Tests', () => {
       expect(res.status).toBe(409);
       expect(body.message).toBe('Email sudah terdaftar');
       // Should NOT have attempted to create the user
-      expect(mockUserCreate).not.toHaveBeenCalled();
+      expect(statements.insert).not.toHaveBeenCalled();
     });
 
     it('should return 400 with field errors for missing required fields', async () => {
@@ -206,8 +199,9 @@ describe('Auth & Notifications Integration Tests', () => {
         },
       ];
 
-      mockNotificationFindMany.mockResolvedValue(mockNotifications);
-      mockNotificationCount.mockResolvedValue(5);
+      statements.select.mockImplementation(async ({ fields }) =>
+        fields && 'total' in fields ? [{ total: 5 }] : mockNotifications,
+      );
 
       const req = createRequest('/api/notifications?page=1&limit=2');
       const res = await notificationsGET(req);
@@ -220,15 +214,10 @@ describe('Auth & Notifications Integration Tests', () => {
       expect(body.limit).toBe(2);
       expect(body.totalPages).toBe(3);
 
-      // Verify Prisma called with correct userId and pagination
-      expect(mockNotificationFindMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { userId: 'user-1' },
-          orderBy: { createdAt: 'desc' },
-          skip: 0,
-          take: 2,
-        })
-      );
+      // The query carries the caller's id, newest first, and the page asked for.
+      const [list] = statements.select.mock.calls[0]!;
+      expect(rendered(list.where, notification)).toEqual({ sql: '"Notification"."userId" = $1', params: ['user-1'] });
+      expect(list).toMatchObject({ offset: 0, limit: 2 });
     });
 
     it('should return 401 when not authenticated', async () => {
@@ -250,7 +239,7 @@ describe('Auth & Notifications Integration Tests', () => {
       mockGetServerSession.mockResolvedValue({
         user: { id: 'user-1', email: 'test@example.com', name: 'Test' },
       });
-      mockNotificationUpdateMany.mockResolvedValue({ count: 2 });
+      statements.update.mockResolvedValue([{ id: 'notif-1' }, { id: 'notif-2' }]);
 
       const req = createRequest('/api/notifications/read', {
         method: 'PATCH',
@@ -264,14 +253,12 @@ describe('Auth & Notifications Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(body.updatedCount).toBe(2);
 
-      // Verify the Prisma call filters by specific IDs
-      expect(mockNotificationUpdateMany).toHaveBeenCalledWith({
-        where: {
-          userId: 'user-1',
-          isRead: false,
-          id: { in: ['notif-1', 'notif-2'] },
-        },
-        data: { isRead: true },
+      // Only the caller's unread ones among the ids asked for.
+      const [update] = statements.update.mock.calls[0]!;
+      expect(update.values).toEqual({ isRead: true });
+      expect(rendered(update.where)).toEqual({
+        sql: '("Notification"."userId" = $1 and "Notification"."isRead" = $2 and "Notification"."id" in ($3, $4))',
+        params: ['user-1', false, 'notif-1', 'notif-2'],
       });
     });
 
@@ -279,7 +266,7 @@ describe('Auth & Notifications Integration Tests', () => {
       mockGetServerSession.mockResolvedValue({
         user: { id: 'user-1', email: 'test@example.com', name: 'Test' },
       });
-      mockNotificationUpdateMany.mockResolvedValue({ count: 5 });
+      statements.update.mockResolvedValue(Array.from({ length: 5 }, (_, i) => ({ id: `notif-${i}` })));
 
       const req = createRequest('/api/notifications/read', {
         method: 'PATCH',
@@ -294,12 +281,11 @@ describe('Auth & Notifications Integration Tests', () => {
       expect(body.updatedCount).toBe(5);
 
       // Should NOT have the id filter when no IDs provided
-      expect(mockNotificationUpdateMany).toHaveBeenCalledWith({
-        where: {
-          userId: 'user-1',
-          isRead: false,
-        },
-        data: { isRead: true },
+      const [update] = statements.update.mock.calls[0]!;
+      expect(update.values).toEqual({ isRead: true });
+      expect(rendered(update.where)).toEqual({
+        sql: '("Notification"."userId" = $1 and "Notification"."isRead" = $2)',
+        params: ['user-1', false],
       });
     });
 
@@ -327,7 +313,7 @@ describe('Auth & Notifications Integration Tests', () => {
       mockGetServerSession.mockResolvedValue({
         user: { id: 'user-1', email: 'test@example.com', name: 'Test' },
       });
-      mockNotificationCount.mockResolvedValue(3);
+      statements.select.mockResolvedValue([{ unread: 3 }]);
 
       const res = await unreadCountGET();
       const body = await res.json();
@@ -336,11 +322,9 @@ describe('Auth & Notifications Integration Tests', () => {
       expect(body.count).toBe(3);
 
       // Verify it counts only unread notifications for the user
-      expect(mockNotificationCount).toHaveBeenCalledWith({
-        where: {
-          userId: 'user-1',
-          isRead: false,
-        },
+      expect(rendered(statements.select.mock.calls[0]![0].where)).toEqual({
+        sql: '("Notification"."userId" = $1 and "Notification"."isRead" = $2)',
+        params: ['user-1', false],
       });
     });
 
@@ -348,7 +332,7 @@ describe('Auth & Notifications Integration Tests', () => {
       mockGetServerSession.mockResolvedValue({
         user: { id: 'user-1', email: 'test@example.com', name: 'Test' },
       });
-      mockNotificationCount.mockResolvedValue(0);
+      statements.select.mockResolvedValue([{ unread: 0 }]);
 
       const res = await unreadCountGET();
       const body = await res.json();

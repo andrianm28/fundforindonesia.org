@@ -11,7 +11,7 @@ import { NextRequest } from 'next/server';
 
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn() }));
 vi.mock('@/lib/login-code', () => ({ issueLoginCode: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 
 import { POST } from './route';
 import { consumeRateLimit } from '@/lib/rate-limit';

@@ -21,14 +21,18 @@ const holder = vi.hoisted(() => ({
 }));
 
 vi.mock('next-auth/jwt', () => ({ getToken: vi.fn(async () => holder.token) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    category: { findUnique: async () => ({ id: 'x' }) },
-    siteSetting: {
-      findUnique: async () => {
+vi.mock('@/db', () => ({
+  db: {
+    // What tells src/lib/operations.ts this is a Drizzle client.
+    select: () => {},
+    query: {
+      category: { findFirst: async () => ({ id: 'x' }) },
+      siteSetting: {
+        findFirst: async () => {
         if (holder.hang) return new Promise(() => {});
         if (holder.fail) throw new Error('db down');
         return holder.row;
+        },
       },
     },
   },

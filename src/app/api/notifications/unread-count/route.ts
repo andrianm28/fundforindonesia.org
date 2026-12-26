@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { and, count, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { notification } from "@/db/schema";
 
 export async function GET() {
   const session = await getServerSession();
@@ -12,12 +14,10 @@ export async function GET() {
     );
   }
 
-  const count = await prisma.notification.count({
-    where: {
-      userId: session.user.id,
-      isRead: false,
-    },
-  });
+  const [{ unread }] = await db
+    .select({ unread: count() })
+    .from(notification)
+    .where(and(eq(notification.userId, session.user.id), eq(notification.isRead, false)));
 
-  return NextResponse.json({ count });
+  return NextResponse.json({ count: unread });
 }

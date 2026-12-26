@@ -3,7 +3,7 @@ import { getServerSession } from "@/lib/auth";
 import { hasAssignment } from "@/lib/withAssignmentCheck";
 import { Assignment } from "@/generated/prisma/client";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { resolveOperationsOrDefaults } from "@/lib/operations";
 
 export default async function AdminLayout({
@@ -21,7 +21,7 @@ export default async function AdminLayout({
   }
 
   // The zakat page is in the menu only while the module is on (ADR 0028).
-  const { zakat } = await resolveOperationsOrDefaults(prisma);
+  const { zakat } = await resolveOperationsOrDefaults(db);
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 md:flex-row">

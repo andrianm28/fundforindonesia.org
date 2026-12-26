@@ -11,9 +11,10 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/prisma', () => ({
-  prisma: { siteSetting: { findUnique: vi.fn().mockResolvedValue(null) }, campaign: { findUnique: vi.fn() }, user: { findFirst: vi.fn(), create: vi.fn(), findUnique: vi.fn(), update: vi.fn() }, userConsent: { createMany: vi.fn() } },
+  prisma: { siteSetting: { findUnique: vi.fn().mockResolvedValue(null) }, campaign: { findUnique: vi.fn() } },
 }));
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn() }));
+vi.mock('@/db', async () => ({ db: (await import('../../tests/support/db-double')).dbDouble }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/donations', async () => {
   const actual = await vi.importActual<typeof import('@/lib/donations')>('@/lib/donations');
@@ -27,6 +28,8 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 
 import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { statements } from '../../tests/support/db-double';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { getServerSession } from '@/lib/auth';
 import { writeFile } from 'fs/promises';
@@ -40,7 +43,7 @@ import { GET as getConsent, POST as postConsent } from '@/app/api/user/consent/r
 const consume = consumeRateLimit as unknown as Mock;
 const session = getServerSession as unknown as Mock;
 const campaignFind = prisma.campaign.findUnique as unknown as Mock;
-const userFind = prisma.user.findFirst as unknown as Mock;
+const userFind = statements.select as unknown as Mock;
 const mockedWrite = writeFile as unknown as Mock;
 
 const ALLOWED = { allowed: true, count: 1, retryAfterSeconds: 60 };
@@ -65,9 +68,9 @@ describe('POST /api/auth/register', () => {
   const body = { name: 'A', email: 'a@example.com', password: 'Whatever-123456', acceptTerms: true, acceptPrivacy: true };
 
   it('counts the attempt per client address', async () => {
-    userFind.mockResolvedValue({ id: 'existing' });
+    userFind.mockResolvedValue([{ id: 'existing' }]);
     await register(json('/api/auth/register', body));
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'auth-register', subject: '203.0.113.7' }));
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'auth-register', subject: '203.0.113.7' }));
   });
 
   it('answers 429 with Retry-After over the limit and touches no account', async () => {
@@ -80,7 +83,7 @@ describe('POST /api/auth/register', () => {
 
   it('fails open when the limiter is down', async () => {
     consume.mockRejectedValue(new Error('db down'));
-    userFind.mockResolvedValue({ id: 'existing' });
+    userFind.mockResolvedValue([{ id: 'existing' }]);
     const res = await register(json('/api/auth/register', body));
     expect(res.status).toBe(409);
   });
@@ -104,7 +107,7 @@ describe('POST /api/donations, guest', () => {
     const res = await donate(json('/api/donations', body));
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('42');
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'donation-guest', subject: '203.0.113.7' }));
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'donation-guest', subject: '203.0.113.7' }));
   });
 
   it('does not count a signed-in Donor', async () => {
@@ -135,7 +138,7 @@ describe('POST /api/upload', () => {
     consume.mockResolvedValue(LIMITED);
     const res = await upload(formRequest());
     expect(res.status).toBe(429);
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'upload', subject: 'user-9' }));
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'upload', subject: 'user-9' }));
     expect(mockedWrite).not.toHaveBeenCalled();
   });
 
@@ -172,8 +175,8 @@ describe('user profile and consent endpoints', () => {
     const res = await patch();
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('42');
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'user-profile-patch', subject: 'user-5' }));
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'user-profile-patch', subject: 'user-5' }));
+    expect(statements.update).not.toHaveBeenCalled();
   });
 
   it('GET and POST consent count per account and answer 429 over the limit', async () => {
@@ -181,9 +184,9 @@ describe('user profile and consent endpoints', () => {
     consume.mockResolvedValue(LIMITED);
     expect((await getConsent()).status).toBe(429);
     expect((await consentPost()).status).toBe(429);
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'user-consent-get', subject: 'user-5' }));
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'user-consent-post', subject: 'user-5' }));
-    expect(prisma.userConsent.createMany).not.toHaveBeenCalled();
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'user-consent-get', subject: 'user-5' }));
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'user-consent-post', subject: 'user-5' }));
+    expect(statements.insert).not.toHaveBeenCalled();
   });
 
   it('count nobody who is not signed in', async () => {
@@ -195,8 +198,8 @@ describe('user profile and consent endpoints', () => {
   it('fail open when the limiter is down', async () => {
     asUser();
     consume.mockRejectedValue(new Error('db down'));
-    (prisma.userConsent.createMany as unknown as Mock).mockResolvedValue({ count: 2 });
-    (prisma.user.findUnique as unknown as Mock).mockResolvedValue({ consents: [] });
+    statements.insert.mockResolvedValue([]);
+    statements.findFirst.mockResolvedValue({ userConsents: [] });
     expect((await consentPost()).status).toBe(200);
     expect((await getConsent()).status).toBe(200);
   });
@@ -208,6 +211,6 @@ describe('POST /api/prayers/[id]/amiin', () => {
     const res = await amiin(json('/api/prayers/p1/amiin', {}), { params: Promise.resolve({ id: 'p1' }) });
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('42');
-    expect(consume).toHaveBeenCalledWith(prisma, expect.objectContaining({ scope: 'prayer-amiin', subject: '203.0.113.7' }));
+    expect(consume).toHaveBeenCalledWith(db, expect.objectContaining({ scope: 'prayer-amiin', subject: '203.0.113.7' }));
   });
 });

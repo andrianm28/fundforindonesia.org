@@ -1,11 +1,10 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
-import { sealDonationGuestEmail, sealUserEmail } from '@/lib/contact-fields';
+import type { Database } from '@/db';
+import { insertWithContact } from '@/db/contact-writes';
+import { campaign, donation } from '@/db/schema';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
  * prd-compliance 23: the Guest Donor claim against a REAL Postgres, because
@@ -15,114 +14,75 @@ import { sealDonationGuestEmail, sealUserEmail } from '@/lib/contact-fields';
  * email-verification-concurrency.test.ts).
  */
 
-const DATABASE_URL = process.env.TEST_DATABASE_URL;
-const MIGRATIONS_DIR = 'prisma/migrations';
-
-const holder = vi.hoisted(() => ({ client: undefined as unknown }));
-vi.mock('@/lib/prisma', () => ({
-  get prisma() {
-    return holder.client;
+const holder = vi.hoisted(() => ({ db: undefined as unknown }));
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db;
   },
 }));
 
-function databaseUrlFor(database: string): string {
-  const [base] = DATABASE_URL!.split('?');
-  return `${base.substring(0, base.lastIndexOf('/') + 1)}${database}`;
-}
-
-describe.skipIf(!DATABASE_URL)('Guest Donor claim -- against real Postgres (prd-compliance 23)', () => {
-  if (!DATABASE_URL) {
+describe.skipIf(!TEST_DATABASE_URL)('Guest Donor claim -- against real Postgres (prd-compliance 23)', () => {
+  if (!TEST_DATABASE_URL) {
     console.warn(
       '[guest donation claim] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing. ' +
         "CI's `test` job sets it; ci/local.sh's `local_database` helper does too.",
     );
   }
 
-  const databaseName = `guest_claim_${process.pid}`;
   const tag = `gc${process.pid}`;
-  let prisma: PrismaClient;
+  let real: RealDrizzleDb;
+  let db: Database;
   let claimGuestDonations: typeof import('@/lib/guest-donation-claim').claimGuestDonations;
   let campaignId: string;
 
   beforeAll(async () => {
-    if (!DATABASE_URL) return;
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    await admin.end();
-
-    const url = databaseUrlFor(databaseName);
-    const migrator = new Client({ connectionString: url });
-    await migrator.connect();
-    try {
-      const dirs = readdirSync(MIGRATIONS_DIR)
-        .filter((d) => !d.startsWith('migration_lock'))
-        .sort();
-      for (const dir of dirs) await migrator.query(readFileSync(join(MIGRATIONS_DIR, dir, 'migration.sql'), 'utf8'));
-    } finally {
-      await migrator.end();
-    }
-
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    holder.client = prisma;
+    useFieldKeys();
+    real = await createRealDrizzleDb('guest_claim');
+    db = real.db;
+    holder.db = db;
     ({ claimGuestDonations } = await import('@/lib/guest-donation-claim'));
 
     await makeUser('owner', 'owner@test.com');
     campaignId = `${tag}-campaign`;
-    await prisma.campaign.create({
-      data: {
-        id: campaignId,
-        slug: campaignId,
-        title: 'Test Campaign',
-        description: 'Test',
-        story: 'Test',
-        coverImage: 'https://example.com/cover.jpg',
-        targetAmount: 10_000_000,
-        category: 'test',
-        creatorId: `${tag}-owner`,
-      },
+    await db.insert(campaign).values({
+      id: campaignId,
+      slug: campaignId,
+      title: 'Test Campaign',
+      description: 'Test',
+      story: 'Test',
+      coverImage: 'https://example.com/cover.jpg',
+      targetAmount: 10_000_000,
+      category: 'test',
+      creatorId: `${tag}-owner`,
     });
   }, 120_000);
 
   afterAll(async () => {
-    if (!DATABASE_URL) return;
-    await prisma?.$disconnect();
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
-    await admin.end();
+    await real?.drop();
   }, 60_000);
 
   // Rows are sealed with the real keys of the moment, so a rotation between
   // two calls yields rows under different HMAC key ids, as in production.
   async function makeUser(name: string, email: string, opts: { verified?: boolean } = {}) {
     const id = `${tag}-${name}`;
-    await prisma.user.create({
-      data: {
-        id,
-        name,
-        ...sealUserEmail(email),
-        emailVerifiedAt: opts.verified ? new Date('2026-10-02T00:00:00Z') : null,
-      },
+    await insertWithContact(db, 'user', {
+      id,
+      name,
+      email,
+      emailVerifiedAt: opts.verified ? new Date('2026-10-02T00:00:00Z') : null,
     });
     return id;
   }
 
   async function makeGuestDonation(name: string, email: string | null) {
     const id = `${tag}-d-${name}`;
-    await prisma.donation.create({
-      data: {
-        id,
-        amount: 100_000,
-        paymentMethod: 'bank_transfer',
-        campaignId,
-        guestName: 'Guest',
-        ...(email
-          ? sealDonationGuestEmail(email)
-          : { guestEmailHmac: null, guestEmailHmacKeyId: null }),
-      },
+    await insertWithContact(db, 'donation', {
+      id,
+      amount: 100_000,
+      paymentMethod: 'bank_transfer',
+      campaignId,
+      guestName: 'Guest',
+      ...(email ? { guestEmail: email } : {}),
     });
     return id;
   }
@@ -138,7 +98,7 @@ describe.skipIf(!DATABASE_URL)('Guest Donor claim -- against real Postgres (prd-
   }
 
   const donorOf = async (id: string) =>
-    (await prisma.donation.findUniqueOrThrow({ where: { id }, select: { donorId: true } })).donorId;
+    (await db.select({ donorId: donation.donorId }).from(donation).where(eq(donation.id, id)))[0]!.donorId;
 
   it("a verified account claims its own address's Donations and not another guest's", async () => {
     const accountA = await makeUser('a', 'a@test.com', { verified: true });
@@ -205,13 +165,25 @@ describe.skipIf(!DATABASE_URL)('Guest Donor claim -- against real Postgres (prd-
       expect(await donorOf(newGuest)).toBe(account);
       expect(await donorOf(stranger)).toBeNull();
     });
+
+    it('claims neither another address nor an anonymised Donation after a rotation', async () => {
+      const account = await makeUser('rot4', 'rot4@test.com', { verified: true });
+      const anonymised = await makeGuestDonation('rot4-gone', 'rot4@test.com');
+      await db.update(donation).set({ anonymisedAt: new Date() }).where(eq(donation.id, anonymised));
+      rotateKeys();
+      const other = await makeGuestDonation('rot4-other', 'other@test.com');
+
+      expect(await claimGuestDonations(account)).toEqual({ verified: true, claimed: 0 });
+      expect(await donorOf(anonymised)).toBeNull();
+      expect(await donorOf(other)).toBeNull();
+    });
   });
 
   it('never claims a Donation marked anonymisedAt, even if its HMAC still matches', async () => {
     const accountE = await makeUser('e', 'e@test.com', { verified: true });
     const anonymised = await makeGuestDonation('e-anon', 'e@test.com');
     const live = await makeGuestDonation('e-live', 'e@test.com');
-    await prisma.donation.update({ where: { id: anonymised }, data: { anonymisedAt: new Date('2026-10-02T00:00:00Z') } });
+    await db.update(donation).set({ anonymisedAt: new Date('2026-10-02T00:00:00Z') }).where(eq(donation.id, anonymised));
 
     expect(await claimGuestDonations(accountE)).toEqual({ verified: true, claimed: 1 });
     expect(await donorOf(anonymised)).toBeNull();

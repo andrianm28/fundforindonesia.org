@@ -1,15 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import {
-  lookupUserEmail,
-  readUserEmail,
-  sealUserEmail,
-  sealUserPhone,
-  SELECT_USER_EMAIL,
-} from '@/lib/contact-fields';
-import { nestedConsentCreate } from '@/lib/consent';
+import { db } from '@/db';
+import { insertWithContact, whereLookup } from '@/db/contact-writes';
+import { user as userTable, userConsent } from '@/db/schema';
+import { lookupUserEmail, readUserEmail } from '@/lib/contact-fields';
+import { consentRows } from '@/lib/consent';
 import { normaliseWhatsapp } from '@/lib/whatsapp';
-import { prisma } from '@/lib/prisma';
 import { clientAddress } from '@/lib/client-ip';
 import { guardRoute } from '@/lib/rate-limit-guard';
 
@@ -78,10 +74,11 @@ export async function POST(request: NextRequest) {
     // The duplicate check goes through the lookup HMAC, so it finds the address
     // however it was typed -- including the case the old case-sensitive unique
     // let a second account be created with (ADR 0012).
-    const existingUser = await prisma.user.findFirst({
-      where: lookupUserEmail(email),
-      select: { id: true },
-    });
+    const [existingUser] = await db
+      .select({ id: userTable.id })
+      .from(userTable)
+      .where(whereLookup('user', lookupUserEmail(email)))
+      .limit(1);
 
     if (existingUser) {
       return NextResponse.json(
@@ -91,21 +88,21 @@ export async function POST(request: NextRequest) {
     }
 
 
-    // Sealed at the call site rather than by the client hook: the plaintext
-    // column is gone, so there is nothing for the hook to add it to. The hook
-    // still catches any write that was not sealed here.
-    const user = await prisma.user.create({
-      data: {
+    // The repository seals the address and number (ADR 0012). The acceptance
+    // is written in the same transaction as the account: there is no account
+    // without its record (PKS 3.1, 3.8).
+    const user = await db.transaction(async (tx) => {
+      const now = new Date();
+      const created = await insertWithContact(tx, 'user', {
         name,
         password: null,
         profileType,
-        ...sealUserEmail(email),
-        ...sealUserPhone(phone.value),
-        // The acceptance is written with the account, in one statement: there
-        // is no account without its record (PKS 3.1, 3.8).
-        consents: nestedConsentCreate(),
-      },
-      select: { id: true, name: true, ...SELECT_USER_EMAIL },
+        email,
+        phone: phone.value,
+        createdAt: now,
+      });
+      await tx.insert(userConsent).values(consentRows(created.id, now));
+      return created;
     });
 
     return NextResponse.json(

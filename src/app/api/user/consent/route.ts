@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { isConsentPending, recordConsent } from "@/lib/consent";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { isConsentPending, recordConsentDrizzle } from "@/lib/consent";
 import { guardRoute } from "@/lib/rate-limit-guard";
 import { LEGAL_DOCS_VERSION } from "@/lib/site-identity";
 
@@ -48,11 +49,17 @@ export async function GET() {
     }
     const refused = await guardConsent(session.user.id, "GET");
     if (refused) return refused;
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { consents: { where: { version: LEGAL_DOCS_VERSION }, select: { document: true } } },
+    const user = await db.query.user.findFirst({
+      where: (table) => eq(table.id, session.user.id),
+      columns: {},
+      with: {
+        userConsents: {
+          where: (consent) => eq(consent.version, LEGAL_DOCS_VERSION),
+          columns: { document: true },
+        },
+      },
     });
-    const pending = !!user && isConsentPending(user.consents);
+    const pending = !!user && isConsentPending(user.userConsents);
     return NextResponse.json({ pending });
   } catch (error) {
     console.error("Error reading consent state:", error);
@@ -78,7 +85,7 @@ export async function POST(request: Request) {
       );
     }
 
-    await recordConsent(prisma, session.user.id);
+    await recordConsentDrizzle(db, session.user.id);
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error("Error recording consent:", error);

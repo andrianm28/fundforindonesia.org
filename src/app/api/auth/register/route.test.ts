@@ -2,24 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { POST } from './route';
 import { NextRequest } from 'next/server';
 
-// Mock prisma
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    user: {
-      // The duplicate check goes through the lookup HMAC, so it is a findFirst
-      // and not a findUnique on a unique field (ADR 0012).
-      findFirst: vi.fn(),
-      create: vi.fn(),
-    },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 // Registration must never hash a password any more; mocked to prove it is not called.
 vi.mock('@/lib/password-hash', () => ({
   hashPassword: vi.fn().mockResolvedValue('$2a$12$hashedpassword'),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { user as userTable } from '@/db/schema';
+import { rendered, statements } from '../../../../../tests/support/db-double';
 import { sealUserEmail, readUserPhone } from '@/lib/contact-fields';
 import { LEGAL_DOCS_VERSION } from '@/lib/site-identity';
 
@@ -33,9 +24,23 @@ function createRequest(body: unknown): NextRequest {
   });
 }
 
+/** The values written to one table, in order. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const inserted = (table: string): any[] =>
+  statements.insert.mock.calls.map(([s]) => s).filter((s) => s.table === table).map((s) => s.values);
+
+/** No account has the address yet, and the insert returns the row it was given. */
+function noAccount() {
+  statements.select.mockResolvedValue([]);
+  statements.insert.mockImplementation(async ({ table, values }) =>
+    table === 'User' ? [{ id: 'new-user-id', ...(values as object) }] : [],
+  );
+}
+
 describe('POST /api/auth/register', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    noAccount();
   });
 
   it('should return 400 when name is missing', async () => {
@@ -57,7 +62,7 @@ describe('POST /api/auth/register', () => {
   });
 
   it('should return 409 when email already exists', async () => {
-    vi.mocked(prisma.user.findFirst).mockResolvedValue({ id: 'existing-user' } as never);
+    statements.select.mockResolvedValue([{ id: 'existing-user' }]);
 
     const req = createRequest({ name: 'Test', email: 'test@example.com', ...CONSENT, password: '12345678' });
     const res = await POST(req);
@@ -68,12 +73,6 @@ describe('POST /api/auth/register', () => {
   });
 
   it('should return 201 on successful registration', async () => {
-    vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.user.create).mockResolvedValue({
-      id: 'new-user-id',
-      name: 'New User',
-      ...sealUserEmail('new@example.com'),
-    } as never);
 
     const req = createRequest({ name: 'New User', email: 'new@example.com', ...CONSENT, password: '12345678' });
     const res = await POST(req);
@@ -88,35 +87,29 @@ describe('POST /api/auth/register', () => {
   // The contract step of ADR 0012: the plaintext column is gone, so the address
   // is sealed on the way in and the response gets it back by decrypting.
   it('stores the email only as its protected columns, and answers with the address the Donor gave', async () => {
-    vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.user.create).mockResolvedValue({
-      id: 'new-user-id',
-      name: 'New User',
-      ...sealUserEmail('New@Example.com'),
-    } as never);
 
     const res = await POST(
       createRequest({ name: 'New User', email: 'New@Example.com', ...CONSENT, password: '12345678' }),
     );
     const body = await res.json();
 
-    const written = vi.mocked(prisma.user.create).mock.calls[0][0].data as Record<string, unknown>;
+    const [written] = inserted('User');
     expect(written).not.toHaveProperty('email');
     expect(written.emailHmac).toBeDefined();
     expect(body.user.email).toBe('New@Example.com');
   });
 
   it('looks the address up by its HMAC, so a duplicate is found however it was typed', async () => {
-    vi.mocked(prisma.user.findFirst).mockResolvedValue({ id: 'existing' } as never);
+    statements.select.mockResolvedValue([{ id: 'existing' }]);
 
     await POST(createRequest({ name: 'Test', email: 'TEST@Example.com', ...CONSENT, password: '12345678' }));
 
     // A 64-hex HMAC and never the address itself, which is what closes the
     // case-sensitivity gap the old case-sensitive `email @unique` had.
-    const where = vi.mocked(prisma.user.findFirst).mock.calls[0]![0]!.where as { OR: Record<string, unknown>[] };
-    expect(Object.keys(where)).toEqual(['OR']);
-    expect(Object.keys(where.OR[0]!).sort()).toEqual(['emailHmac', 'emailHmacKeyId']);
-    expect(where.OR[0]!.emailHmac).toMatch(/^[0-9a-f]{64}$/);
+    const { sql: text, params } = rendered(statements.select.mock.calls[0]![0].where, userTable);
+    expect(text).toBe('("User"."emailHmac" = $1 and "User"."emailHmacKeyId" = $2)');
+    expect(params[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(params).toLowerCase()).not.toContain('test@example');
   });
 
   it('rejects a duplicate whose stored address was hashed under a retired HMAC key', async () => {
@@ -126,16 +119,17 @@ describe('POST /api/auth/register', () => {
       process.env.FIELD_HMAC_PREVIOUS_KEYS = `${process.env.FIELD_HMAC_KEY_ID}:${process.env.FIELD_HMAC_KEY}`;
       process.env.FIELD_HMAC_KEY = Buffer.alloc(32, 9).toString('base64');
       process.env.FIELD_HMAC_KEY_ID = 'hmac-test-2';
-      // Like the database: a row matches when any OR branch equals its stored pair.
-      vi.mocked(prisma.user.findFirst).mockImplementation((async ({ where }: { where: { OR: Record<string, string>[] } }) =>
-        where.OR.some((p) => p.emailHmac === old.emailHmac && p.emailHmacKeyId === old.emailHmacKeyId)
-          ? { id: 'existing' }
-          : null) as never);
+      // Like the database: a row matches when any branch equals its stored pair.
+      statements.select.mockImplementation(async ({ where }) => {
+        const { params } = rendered(where, userTable);
+        const matches = params.some((p, i) => p === old.emailHmac && params[i + 1] === old.emailHmacKeyId);
+        return matches ? [{ id: 'existing' }] : [];
+      });
 
       const response = await POST(createRequest({ name: 'Test', email: 'DUP@example.com', ...CONSENT, password: '12345678' }));
 
       expect(response.status).toBe(409);
-      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(statements.insert).not.toHaveBeenCalled();
     } finally {
       process.env = saved;
     }
@@ -145,18 +139,12 @@ describe('POST /api/auth/register', () => {
   // address is proven by the first code typed back (src/lib/login-code.ts).
   it('creates an account without a password and hashes nothing', async () => {
     const { hashPassword } = await import('@/lib/password-hash');
-    vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.user.create).mockResolvedValue({
-      id: 'new-user-id',
-      name: 'New User',
-      ...sealUserEmail('new@example.com'),
-    } as never);
 
     const res = await POST(createRequest({ name: 'New User', email: 'new@example.com', ...CONSENT }));
 
     expect(res.status).toBe(201);
     expect(hashPassword).not.toHaveBeenCalled();
-    expect(vi.mocked(prisma.user.create).mock.calls[0][0].data.password).toBeNull();
+    expect(inserted('User')[0].password).toBeNull();
   });
 
   // A password typed at registration was typed by whoever typed the address,
@@ -164,18 +152,12 @@ describe('POST /api/auth/register', () => {
   // accepted: the account is entered only through a code mailed to it.
   it('ignores a password sent at registration and stores none', async () => {
     const { hashPassword } = await import('@/lib/password-hash');
-    vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.user.create).mockResolvedValue({
-      id: 'new-user-id',
-      name: 'New User',
-      ...sealUserEmail('new@example.com'),
-    } as never);
 
     const res = await POST(createRequest({ name: 'New User', email: 'new@example.com', ...CONSENT, password: 'attacker-chosen' }));
 
     expect(res.status).toBe(201);
     expect(hashPassword).not.toHaveBeenCalled();
-    const { data } = vi.mocked(prisma.user.create).mock.calls[0][0];
+    const [data] = inserted('User');
     expect(data.password).toBeNull();
     // Sealed, not stored in the clear (ADR 0012).
     expect(data).not.toHaveProperty('email');
@@ -186,72 +168,57 @@ describe('POST /api/auth/register', () => {
   describe('persetujuan, WhatsApp dan jenis profil', () => {
     const base = { name: 'New User', email: 'new@example.com', password: '12345678' };
 
-    function created() {
-      vi.mocked(prisma.user.findFirst).mockResolvedValue(null);
-      vi.mocked(prisma.user.create).mockResolvedValue({
-        id: 'new-user-id',
-        name: 'New User',
-        ...sealUserEmail('new@example.com'),
-      } as never);
-    }
-
     it('menolak pendaftaran tanpa kedua centang, dan tidak membuat akun', async () => {
-      created();
       for (const consent of [{}, { acceptTerms: true }, { acceptPrivacy: true }, { acceptTerms: true, acceptPrivacy: false }]) {
         const res = await POST(createRequest({ ...base, ...consent }));
         expect(res.status).toBe(400);
         const body = await res.json();
         expect(body.errors.acceptTerms ?? body.errors.acceptPrivacy).toBeDefined();
       }
-      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(statements.insert).not.toHaveBeenCalled();
     });
 
     it('menyimpan persetujuan Syarat dan Privasi dengan versi dan waktu, dalam penulisan yang sama dengan akun', async () => {
-      created();
       const before = Date.now();
       const res = await POST(createRequest({ ...base, ...CONSENT }));
       expect(res.status).toBe(201);
 
-      const { data } = vi.mocked(prisma.user.create).mock.calls[0][0];
-      const rows = (data.consents as { create: Array<{ document: string; version: string; acceptedAt: Date }> }).create;
-      expect(rows.map((r) => r.document).sort()).toEqual(['PRIVACY', 'TERMS']);
-      for (const row of rows) {
+      const [rows] = inserted('UserConsent') as Array<Array<{ userId: string; document: string; version: string; acceptedAt: Date }>>;
+      expect(rows!.every((r) => r.userId === 'new-user-id')).toBe(true);
+      expect(rows!.map((r) => r.document).sort()).toEqual(['PRIVACY', 'TERMS']);
+      for (const row of rows!) {
         expect(row.version).toBe(LEGAL_DOCS_VERSION);
         expect(row.acceptedAt.getTime()).toBeGreaterThanOrEqual(before);
       }
     });
 
     it('menyimpan WhatsApp dinormalkan dan terenkripsi, tanpa kolom polos', async () => {
-      created();
       const res = await POST(createRequest({ ...base, ...CONSENT, whatsapp: '0812-3456-7890' }));
       expect(res.status).toBe(201);
 
-      const { data } = vi.mocked(prisma.user.create).mock.calls[0][0];
+      const [data] = inserted('User');
       expect(JSON.stringify(data)).not.toContain('6281234567890');
       expect(data).not.toHaveProperty('phone');
       expect(readUserPhone(data as never)).toBe('6281234567890');
     });
 
     it('WhatsApp opsional: tanpa nomor, kolom terenkripsi kosong', async () => {
-      created();
       await POST(createRequest({ ...base, ...CONSENT }));
-      const { data } = vi.mocked(prisma.user.create).mock.calls[0][0];
+      const [data] = inserted('User');
       expect(data.phoneCiphertext).toBeNull();
       expect(data.profileType).toBe('INDIVIDUAL');
     });
 
     it('menolak nomor yang bukan format Indonesia', async () => {
-      created();
       const res = await POST(createRequest({ ...base, ...CONSENT, whatsapp: '12345' }));
       expect(res.status).toBe(400);
       expect((await res.json()).errors.whatsapp).toMatch(/WhatsApp/);
-      expect(prisma.user.create).not.toHaveBeenCalled();
+      expect(statements.insert).not.toHaveBeenCalled();
     });
 
     it('menerima pilihan Lembaga', async () => {
-      created();
       await POST(createRequest({ ...base, ...CONSENT, profileType: 'ORGANISATION' }));
-      expect(vi.mocked(prisma.user.create).mock.calls[0][0].data.profileType).toBe('ORGANISATION');
+      expect(inserted('User')[0].profileType).toBe('ORGANISATION');
     });
 
     it('menolak jenis profil di luar Individu/Lembaga', async () => {

@@ -10,15 +10,7 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: {
-      findUnique: vi.fn(),
-      update: vi.fn(),
-    },
-    $transaction: vi.fn(),
-  },
-}));
+vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 const fsMocks = vi.hoisted(() => ({
   writeFile: vi.fn().mockResolvedValue(undefined),
@@ -31,10 +23,9 @@ vi.mock("fs/promises", () => ({
 }));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { statements } from "../../../tests/support/db-double";
 
 const mockedGetServerSession = vi.mocked(getServerSession);
-const mockedPrisma = vi.mocked(prisma, true);
 const mockedWriteFile = fsMocks.writeFile;
 
 // Helper: create a session for an authenticated user
@@ -118,7 +109,7 @@ describe("Feature: platform-polish, Property 4: Avatar Size Constraint", () => {
           expect(mockedWriteFile).not.toHaveBeenCalled();
 
           // Must never update user in DB
-          expect(mockedPrisma.user.update).not.toHaveBeenCalled();
+          expect(statements.update).not.toHaveBeenCalled();
         }
       ),
       { numRuns: 20 }
@@ -139,9 +130,7 @@ describe("Feature: platform-polish, Property 4: Avatar Size Constraint", () => {
           vi.clearAllMocks();
 
           mockedGetServerSession.mockResolvedValue(mockAuthSession());
-          mockedPrisma.user.update.mockResolvedValue({
-            avatar: "/uploads/test.jpg",
-          } as any);
+          statements.update.mockResolvedValue([{ id: "user-123" }]);
 
           // Create a mock file object within size limit
           const mockFile = {

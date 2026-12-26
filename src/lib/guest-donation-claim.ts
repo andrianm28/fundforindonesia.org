@@ -1,5 +1,8 @@
-import { prisma } from '@/lib/prisma';
-import { lookupDonationGuestEmail, readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact-fields';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { db } from '@/db';
+import { updateWithContactReturning, whereLookup } from '@/db/contact-writes';
+import { donation, user as userTable } from '@/db/schema';
+import { lookupDonationGuestEmail, readUserEmail } from '@/lib/contact-fields';
 
 /**
  * A Guest Donor who later registers finds their past gifts waiting
@@ -26,39 +29,43 @@ import { lookupDonationGuestEmail, readUserEmail, SELECT_USER_EMAIL } from '@/li
  *   hashed under the new one, and the reverse, with no re-hash needed.
  */
 export async function claimGuestDonations(userId: string): Promise<{ verified: boolean; claimed: number }> {
-  const account = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true, emailVerifiedAt: true, ...SELECT_USER_EMAIL },
-  });
+  const [account] = await db
+    .select({
+      id: userTable.id,
+      emailVerifiedAt: userTable.emailVerifiedAt,
+      emailCiphertext: userTable.emailCiphertext,
+      emailKeyId: userTable.emailKeyId,
+    })
+    .from(userTable)
+    .where(eq(userTable.id, userId))
+    .limit(1);
   if (!account || !account.emailVerifiedAt) return { verified: false, claimed: 0 };
   // No readable address means nothing to look up; never fall back to a match on a cleared HMAC.
   const email = readUserEmail(account);
   if (!email) return { verified: true, claimed: 0 };
-  const lookup = lookupDonationGuestEmail(email);
+  const lookup = whereLookup('donation', lookupDonationGuestEmail(email));
+  const unclaimed = and(isNull(donation.donorId), isNull(donation.anonymisedAt), lookup);
 
-  const candidates = await prisma.donation.findMany({
-    where: {
-      donorId: null,
-      anonymisedAt: null,
-      ...lookup,
-    },
-    // Ids only: the read must not pull a guest's name, message or ciphertext
-    // into memory for a list the caller is not entitled to see yet.
-    select: { id: true },
-  });
+  // Ids only: the read must not pull a guest's name, message or ciphertext
+  // into memory for a list the caller is not entitled to see yet.
+  const candidates = await db.select({ id: donation.id }).from(donation).where(unclaimed);
   if (candidates.length === 0) return { verified: true, claimed: 0 };
 
   // The write carries the same conditions as the read (donorId, anonymisedAt, the HMAC / key id pairs)
   // rather than trusting it: a Donation linked, anonymised or re-keyed in
   // between no longer matches, and one row is never taken from another account.
-  const { count } = await prisma.donation.updateMany({
-    where: {
-      id: { in: candidates.map((row) => row.id) },
-      donorId: null,
-      anonymisedAt: null,
-      ...lookup,
-    },
-    data: { donorId: account.id },
-  });
-  return { verified: true, claimed: count };
+  const claimed = await updateWithContactReturning(
+    db,
+    'donation',
+    and(
+      inArray(
+        donation.id,
+        candidates.map((row) => row.id),
+      ),
+      unclaimed,
+    ),
+    { donorId: account.id },
+    { id: donation.id },
+  );
+  return { verified: true, claimed: claimed.length };
 }

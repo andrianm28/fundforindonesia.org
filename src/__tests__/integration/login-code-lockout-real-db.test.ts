@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { Client } from 'pg';
+import { and, gt, isNull } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import type { Database } from '@/db';
+import { insertWithContact } from '@/db/contact-writes';
+import { loginCode } from '@/db/schema';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
  * The mailed code is the only way in for an Admin or Verifier (ADR 0026), so a
@@ -14,14 +14,12 @@ import type { PrismaClient } from '@/generated/prisma/client';
  * public-prayer-rule-real-db.test.ts.
  */
 
-const DATABASE_URL = process.env.TEST_DATABASE_URL;
-const MIGRATIONS_DIR = 'prisma/migrations';
-
-function databaseUrlFor(database: string): string {
-  const [base] = DATABASE_URL!.split('?');
-  return `${base.substring(0, base.lastIndexOf('/') + 1)}${database}`;
-}
-
+const holder = vi.hoisted(() => ({ db: undefined as unknown }));
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db;
+  },
+}));
 const mailed = vi.hoisted(() => [] as string[]);
 vi.mock('@/lib/mail', () => ({
   sendReportingFailure: async (message: { text: string }) => {
@@ -35,13 +33,13 @@ const SECRET = 'test-secret';
 const START = new Date('2026-12-25T03:00:00Z');
 const at = (seconds: number) => new Date(START.getTime() + seconds * 1000);
 
-describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mailed codes -- against real Postgres', () => {
-  if (!DATABASE_URL) {
+describe.skipIf(!TEST_DATABASE_URL)('a stranger cannot lock an account out of its mailed codes -- against real Postgres', () => {
+  if (!TEST_DATABASE_URL) {
     console.warn('[login code lockout] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
   }
 
-  const databaseName = `login_code_lockout_${process.pid}`;
-  let prisma: PrismaClient;
+  let real: RealDrizzleDb;
+  let db: Database;
   let lib: typeof import('@/lib/login-code');
 
   const issue = (seconds: number) => lib.issueLoginCode(EMAIL, at(seconds), SECRET);
@@ -54,40 +52,21 @@ describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mai
   };
 
   beforeAll(async () => {
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
-    await admin.query(`CREATE DATABASE "${databaseName}"`);
-    await admin.end();
-
-    const migrator = new Client({ connectionString: databaseUrlFor(databaseName) });
-    await migrator.connect();
-    for (const migration of readdirSync(MIGRATIONS_DIR).filter((name) => /^\d/.test(name)).sort()) {
-      await migrator.query(readFileSync(join(MIGRATIONS_DIR, migration, 'migration.sql'), 'utf8'));
-    }
-    await migrator.end();
-
-    vi.stubEnv('DATABASE_URL', databaseUrlFor(databaseName));
-    const { PrismaClient: Prisma } = await import('@/generated/prisma/client');
-    prisma = new Prisma({ adapter: new PrismaPg({ connectionString: databaseUrlFor(databaseName) }) });
+    useFieldKeys();
+    real = await createRealDrizzleDb('login_code_lockout');
+    db = real.db;
+    holder.db = db;
     lib = await import('@/lib/login-code');
-    const { sealUserEmail } = await import('@/lib/contact-fields');
-    await prisma.user.create({ data: { id: 'admin-1', name: 'Dewi', ...sealUserEmail(EMAIL) } });
+    await insertWithContact(db, 'user', { id: 'admin-1', name: 'Dewi', email: EMAIL });
   }, 120_000);
 
   afterAll(async () => {
-    await prisma?.$disconnect();
-    await (await import('@/lib/prisma')).prisma.$disconnect();
-    vi.unstubAllEnvs();
-    const admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
-    await admin.end();
+    await real?.drop();
   });
 
   beforeEach(async () => {
     mailed.length = 0;
-    await prisma.loginCode.deleteMany();
+    await db.delete(loginCode);
   });
 
   it('a code still works after somebody else asked for a newer one', async () => {
@@ -130,7 +109,7 @@ describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mai
     expect(await signIn(mailed[1], 711)).toBeNull();
 
     await issue(800);
-    await prisma.loginCode.updateMany({ data: { emailHmac: 'an-older-address' } });
+    await db.update(loginCode).set({ emailHmac: 'an-older-address' });
     expect(await signIn(mailed[2], 810)).toBeNull();
   });
 
@@ -148,7 +127,7 @@ describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mai
 
     expect(await signIn(mailed[0], 91)).toBeNull();
     expect(await signIn(mailed[1], 91)).toBeNull();
-    const rows = await prisma.loginCode.findMany({ select: { attempts: true } });
+    const rows = await db.select({ attempts: loginCode.attempts }).from(loginCode);
     expect(rows).toEqual([{ attempts: 15 }, { attempts: 15 }]);
   });
 
@@ -162,7 +141,7 @@ describe.skipIf(!DATABASE_URL)('a stranger cannot lock an account out of its mai
   it('under a flood of requests there is always a live code, and at most 16 mails in an hour', async () => {
     for (let second = 0; second < 3600; second += 20) {
       await issue(second);
-      const live = await prisma.loginCode.count({ where: { usedAt: null, expiresAt: { gt: at(second) } } });
+      const live = await db.$count(loginCode, and(isNull(loginCode.usedAt), gt(loginCode.expiresAt, at(second))));
       expect(live).toBeGreaterThan(0);
     }
 

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { consumeRateLimit, type RateLimitInput } from '@/lib/rate-limit';
 
 /**
@@ -24,7 +24,7 @@ export type GuardResult =
 export async function checkRateLimit(input: GuardInput): Promise<GuardResult> {
   const { onUnavailable, ...limit } = input;
   try {
-    const result = await consumeRateLimit(prisma, limit);
+    const result = await consumeRateLimit(db, limit);
     if (result.allowed) return { ok: true };
     return { ok: false, reason: 'limited', retryAfterSeconds: result.retryAfterSeconds };
   } catch (error) {

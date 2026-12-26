@@ -17,17 +17,24 @@ vi.mock('next-auth/middleware', () => ({
 const holder = vi.hoisted(() => ({ categories: new Set<string>(), fail: false, hang: false }));
 
 // The /explore/<category> answer reads the Category table; stand in for it.
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    category: {
-      findUnique: async ({ where }: { where: { slug: string } }) => {
-        if (holder.hang) return new Promise(() => {});
-        if (holder.fail) throw new Error('db down');
-        return holder.categories.has(where.slug) ? { id: where.slug } : null;
+vi.mock('@/db', async () => {
+  const { rendered } = await import('../tests/support/db-double');
+  const { category } = await import('@/db/schema');
+  return {
+    db: {
+      query: {
+        category: {
+          findFirst: async ({ where }: { where: unknown }) => {
+            if (holder.hang) return new Promise(() => {});
+            if (holder.fail) throw new Error('db down');
+            const [slug] = rendered(where, category).params as string[];
+            return holder.categories.has(slug!) ? { id: slug } : undefined;
+          },
+        },
       },
     },
-  },
-}));
+  };
+});
 
 import proxy, { authProxy } from './proxy';
 
