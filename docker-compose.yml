@@ -141,6 +141,11 @@ services:
       - ./src:/app/src
     environment:
       DATABASE_URL: "postgresql://fundindo:${DB_PASSWORD:-changeme123}@db:5432/fund_indonesia?schema=public"
+      # The seed writes contact details, which are only ever stored encrypted.
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:-}
+      FIELD_ENCRYPTION_KEY_ID: ${FIELD_ENCRYPTION_KEY_ID:-}
+      FIELD_HMAC_KEY: ${FIELD_HMAC_KEY:-}
+      FIELD_HMAC_KEY_ID: ${FIELD_HMAC_KEY_ID:-}
     depends_on:
       db:
         condition: service_healthy

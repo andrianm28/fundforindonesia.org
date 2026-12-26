@@ -783,11 +783,6 @@ export const ledgerEntry = pgTable("LedgerEntry", {
 	// raises) and CHECK "LedgerEntry_amount_positive" (amount > 0). Every
 	// relation above is onDelete: Restrict, because SET NULL is an UPDATE and
 	// would silently detach a leg from its Campaign/Payment (ADR 0016).
-	// NOT EXPRESSIBLE HERE, in migration 20261016090000_ledger_integrity (audit
-	// D1, PAY-12): trigger "LedgerEntry_append_only" (BEFORE UPDATE OR DELETE,
-	// raises) and CHECK "LedgerEntry_amount_positive" (amount > 0). Every
-	// relation above is onDelete: Restrict, because SET NULL is an UPDATE and
-	// would silently detach a leg from its Campaign/Payment (ADR 0016).
 	index("LedgerEntry_transactionId_idx").using("btree", table.transactionId.asc().nullsLast()),
 	foreignKey({
 			columns: [table.campaignId],
