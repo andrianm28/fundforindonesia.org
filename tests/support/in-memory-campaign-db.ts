@@ -3,8 +3,9 @@ import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { drizzleOver } from './in-memory-campaign-drizzle';
 
 /**
- * In-memory stand-in for the slice of PrismaClient that the Campaign
- * lifecycle module (src/lib/campaign-lifecycle.ts) touches, in the style of
+ * In-memory stand-in for the database the Campaign lifecycle module
+ * (src/lib/campaign-lifecycle.ts) touches: the rows, a PrismaClient over them
+ * and a Drizzle one (./in-memory-campaign-drizzle.ts), in the style of
  * the Payout service tests: the real module runs against it, and tests
  * assert on the rows it leaves behind rather than on which methods were
  * called.

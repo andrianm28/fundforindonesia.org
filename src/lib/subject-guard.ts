@@ -283,6 +283,33 @@ export async function feedCampaignWhere(
   )!;
 }
 
+/** The guard's answer about a Campaign, from the columns both lock functions below read. */
+function campaignState(
+  id: string,
+  campaign: {
+    creatorId: string;
+    isDemo: boolean;
+    lifecycleStatus: CampaignStatus;
+    deadline: Date | null;
+    kind: Kind;
+    collectingEntityId: string | null;
+    rejectionFinal: boolean;
+  },
+  now: Date
+): Extract<SubjectState, { kind: "campaign" }> {
+  return {
+    kind: "campaign",
+    id,
+    ownerId: campaign.creatorId,
+    isDemo: campaign.isDemo,
+    effectiveStatus: effectiveStatus(campaign, now),
+    campaignKind: campaign.kind,
+    deadline: campaign.deadline,
+    collectingEntityId: campaign.collectingEntityId,
+    rejectionFinal: campaign.rejectionFinal,
+  };
+}
+
 /**
  * Takes the row lock on the subject, then reads it, in the caller's
  * transaction. The lock is held until that transaction ends, so the state
@@ -310,18 +337,7 @@ export async function lockAndLoad(
         rejectionFinal: true,
       },
     });
-    if (!campaign) return null;
-    return {
-      kind: "campaign",
-      id,
-      ownerId: campaign.creatorId,
-      isDemo: campaign.isDemo,
-      effectiveStatus: effectiveStatus(campaign, now),
-      campaignKind: campaign.kind,
-      deadline: campaign.deadline,
-      collectingEntityId: campaign.collectingEntityId,
-      rejectionFinal: campaign.rejectionFinal,
-    };
+    return campaign && campaignState(id, campaign, now);
   }
   const id = subject.tripId;
   await tx.$queryRaw`SELECT id FROM "VolunteerTrip" WHERE id = ${id} FOR UPDATE`;
@@ -361,18 +377,7 @@ export async function lockAndLoadCampaignDrizzle(
     })
     .from(campaignTable)
     .where(eq(campaignTable.id, id));
-  if (!campaign) return null;
-  return {
-    kind: "campaign",
-    id,
-    ownerId: campaign.creatorId,
-    isDemo: campaign.isDemo,
-    effectiveStatus: effectiveStatus(campaign, now),
-    campaignKind: campaign.kind,
-    deadline: campaign.deadline,
-    collectingEntityId: campaign.collectingEntityId,
-    rejectionFinal: campaign.rejectionFinal,
-  };
+  return campaign ? campaignState(id, campaign, now) : null;
 }
 
 /**

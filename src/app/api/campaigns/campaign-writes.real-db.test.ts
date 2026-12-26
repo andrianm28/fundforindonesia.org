@@ -54,6 +54,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
     holder.world = world;
     const { PrismaClient: Client } = await import('@/generated/prisma/client');
     holder.prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    await world.db.insert(user).values({ id: 'another', name: 'Orang Lain', ...sealUserEmail('lain@example.test') });
     await world.db.insert(user).values({ id: 'creator-1', name: 'Siti', ...sealUserEmail('siti@example.test') });
     await world.db.insert(category).values({ slug: 'bencana', name: 'Bencana', icon: 'x' });
   }, 120_000);
@@ -68,8 +69,10 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
     expect(created.status).toBe(201);
     const campaign = await created.json();
     expect(campaign).toMatchObject({
-      lifecycleStatus: 'DRAFT', galleryImages: [], creator: { name: 'Siti' }, collectedAmount: 0, isDemo: false,
+      lifecycleStatus: 'DRAFT', galleryImages: [], collectedAmount: 0, isDemo: false,
     });
+    // The Fundraiser's name, and no other column of theirs.
+    expect(campaign.creator).toEqual({ name: 'Siti' });
     expect(campaign.updatedAt).toBe(campaign.createdAt);
 
     const params = { params: Promise.resolve({ slug: campaign.slug }) };
@@ -80,7 +83,39 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
     const edited = await PATCH(request('PATCH', { title: 'Sumur Baru', deadline: BODY.deadline }), params);
     expect(edited.status).toBe(200);
     const body = await edited.json();
-    expect(body.campaign).toMatchObject({ title: 'Sumur Baru', creator: { id: 'creator-1', name: 'Siti', avatar: null } });
+    expect(body.campaign).toMatchObject({ title: 'Sumur Baru' });
+    expect(body.campaign.creator).toEqual({ id: 'creator-1', name: 'Siti', avatar: null });
     expect(body.campaign.updatedAt).not.toBe('2020-01-01T00:00:00.000Z');
+  });
+
+  it('waits for a submission holding the Campaign row, then refuses the edit it can no longer make', async () => {
+    const campaign = await (await POST(request('POST', BODY))).json();
+    const submission = await world.pool.connect();
+    try {
+      await submission.query('BEGIN');
+      await submission.query('SELECT id FROM "Campaign" WHERE id = $1 FOR UPDATE', [campaign.id]);
+      let settled = false;
+      const edit = PATCH(request('PATCH', { title: 'Terlambat' }), {
+        params: Promise.resolve({ slug: campaign.slug }),
+      }).finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(async () => {
+        const waiting = await world.pool.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        expect(waiting.rowCount).toBe(1);
+      });
+      expect(settled).toBe(false);
+      await submission.query(`UPDATE "Campaign" SET "lifecycleStatus" = 'SUBMITTED' WHERE id = $1`, [campaign.id]);
+      await submission.query('COMMIT');
+      const refused = await edit;
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).code).toBe('CAMPAIGN_NOT_EDITABLE');
+    } finally {
+      submission.release();
+    }
+    const { rows } = await world.pool.query('SELECT title FROM "Campaign" WHERE id = $1', [campaign.id]);
+    expect(rows[0].title).toBe(BODY.title);
   });
 });

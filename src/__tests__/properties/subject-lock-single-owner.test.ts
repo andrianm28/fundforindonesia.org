@@ -26,6 +26,10 @@ const SUBJECT_LOCK =
 const DRIZZLE_SUBJECT_LOCK =
   /\.from\(\s*(schema\.)?(campaign|campaignTable|volunteerTrip|volunteerTripTable)\s*\)[^;]*?\.for\(\s*["'`](update|no key update|share|key share)["'`]/;
 
+/** Raw SQL that names the table through its Drizzle object: sql`… FROM ${campaignTable} … FOR UPDATE`. */
+const INTERPOLATED_SUBJECT_LOCK =
+  /FROM\s+\$\{\s*(schema\.)?(campaign|campaignTable|volunteerTrip|volunteerTripTable)\s*\}[^`;]*?\bFOR\s+(UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b/;
+
 /**
  * The Batch and Registration row locks belong to the Volunteer Trip module
  * (src/lib/volunteer/trip.ts), which documents the one lock order: Trip →
@@ -73,7 +77,7 @@ describe("Campaign and Volunteer Trip row locks have one owner", () => {
   it("no file but the subject guard locks a Campaign or VolunteerTrip row", () => {
     const lockers = appFiles().filter((file) => {
       const source = readFileSync(file, "utf8");
-      return SUBJECT_LOCK.test(source) || DRIZZLE_SUBJECT_LOCK.test(source);
+      return [SUBJECT_LOCK, DRIZZLE_SUBJECT_LOCK, INTERPOLATED_SUBJECT_LOCK].some((lock) => lock.test(source));
     });
 
     expect(lockers).toEqual(ALLOWED_LOCKERS);
@@ -120,6 +124,8 @@ describe("Campaign and Volunteer Trip row locks have one owner", () => {
     expect(DRIZZLE_SUBJECT_LOCK.test("tx.select().from(schema.volunteerTrip).for('share')")).toBe(true);
     expect(DRIZZLE_SUBJECT_LOCK.test('tx.select().from(paymentTable).where(x).for("update")')).toBe(false);
     expect(DRIZZLE_SUBJECT_LOCK.test('tx.select().from(campaignTable).where(x);')).toBe(false);
+    expect(INTERPOLATED_SUBJECT_LOCK.test("sql`SELECT id FROM ${campaignTable} WHERE id = ${id} FOR UPDATE`")).toBe(true);
+    expect(INTERPOLATED_SUBJECT_LOCK.test("sql`SELECT id FROM ${paymentTable} WHERE id = ${id} FOR UPDATE`")).toBe(false);
     expect(SUBJECT_LOCK.test('await tx.execute(sql`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`)')).toBe(true);
   });
 

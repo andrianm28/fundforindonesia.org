@@ -285,39 +285,41 @@ export async function POST(request: NextRequest) {
 
     // 4. Create campaign in database
     const now = new Date();
-    const [created] = await db
-      .insert(campaignTable)
-      .values({
-        slug,
-        title,
-        description,
-        story,
-        coverImage,
-        galleryImages: result.data.galleryImages ?? [],
-        targetAmount,
-        category,
-        kind,
-        deadline: deadline ? new Date(deadline) : null,
-        beneficiaryName,
-        province: province ?? null,
-        regency: regency ?? null,
-        beneficiaryDescription: beneficiaryDescription ?? null,
-        beneficiaryCount: beneficiaryCount ?? null,
-        beneficiaryRelationship: beneficiaryRelationship ?? null,
-        creatorId: session.user.id,
-        collectingEntityId,
-        // A new campaign is a Draft: visible only to its Fundraiser, and not
-        // in the Verifier queue until they submit it, which opens its
-        // Verification Request. Set explicitly rather than left to the schema
-        // default, so publishing an unverified appeal for money can never
-        // hinge on a default someone changes.
-        lifecycleStatus: CampaignStatus.DRAFT,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-    const [creator] = await db.select({ name: user.name }).from(user).where(eq(user.id, session.user.id));
-    const campaign = { ...created!, creator };
+    const campaign = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(campaignTable)
+        .values({
+          slug,
+          title,
+          description,
+          story,
+          coverImage,
+          galleryImages: result.data.galleryImages ?? [],
+          targetAmount,
+          category,
+          kind,
+          deadline: deadline ? new Date(deadline) : null,
+          beneficiaryName,
+          province: province ?? null,
+          regency: regency ?? null,
+          beneficiaryDescription: beneficiaryDescription ?? null,
+          beneficiaryCount: beneficiaryCount ?? null,
+          beneficiaryRelationship: beneficiaryRelationship ?? null,
+          creatorId: session.user.id,
+          collectingEntityId,
+          // A new campaign is a Draft: visible only to its Fundraiser, and not
+          // in the Verifier queue until they submit it, which opens its
+          // Verification Request. Set explicitly rather than left to the schema
+          // default, so publishing an unverified appeal for money can never
+          // hinge on a default someone changes.
+          lifecycleStatus: CampaignStatus.DRAFT,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      const [creator] = await tx.select({ name: user.name }).from(user).where(eq(user.id, session.user.id));
+      return { ...created!, creator };
+    });
 
     // 5. Return 201 with created campaign
     return NextResponse.json(campaign, { status: 201 });
