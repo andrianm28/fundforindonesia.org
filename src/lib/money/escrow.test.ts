@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 // postTransaction is exercised for real -- assertions below check the rows
 // actually handed to ledgerEntry.createMany, not merely that some function
 // was called.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     payment: { findMany: vi.fn(), updateMany: vi.fn() },
     $transaction: vi.fn(),
@@ -14,12 +14,12 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 vi.mock('@/db', async () => {
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../tests/support/model-mocks');
   const { escrowDb } = await import('../../../tests/support/escrow-db');
   return { db: escrowDb(prisma) };
 });
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../tests/support/model-mocks';
 import { releaseMaturedEscrow, ESCROW_HOLD_DAYS, ESCROW_RELEASE_SWEEP_LIMIT, ESCROW_RELEASE_SWEEP_SCAN_LIMIT } from './escrow';
 
 const mockPaymentFindMany = prisma.payment.findMany as unknown as Mock;

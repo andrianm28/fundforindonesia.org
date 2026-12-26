@@ -2,24 +2,22 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import type { Mailer, MailMessage } from '@/lib/mail';
 import { blockedStatements } from '../../../tests/support/lock-wait';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * PKS pemenuhan 05 (Pasal 8(2)): the failed notification queue, against a REAL
  * Postgres. What is under test is a row claim (UPDATE ... FOR UPDATE SKIP
  * LOCKED) and a guarded upsert, which a JS mock would only echo back. Same
  * setup as stuck-refund-sweep.test.ts: a throwaway database migrated by
- * replaying every migration, `@/db` (the queue) and `@/lib/prisma` (the webhook
- * reconciliation, and this file's own setup and assertions) pointed at it, and
- * a visible skip when TEST_DATABASE_URL is unset.
+ * replaying every migration, `@/db` (the queue and the webhook reconciliation)
+ * and this file's own setup and assertions pointed at it, and a visible skip when TEST_DATABASE_URL is unset.
  */
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -64,7 +62,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
   }
 
   const databaseName = `failed_notification_queue_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let appDb: import('@/db').Database;
   let mail: typeof import('@/lib/mail');
@@ -90,10 +88,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
     appDb = db as import('@/db').Database;

@@ -1,13 +1,11 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { asc, desc, eq, like, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import * as t from '@/db/schema';
-import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
 import type { Database } from '@/db';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../../tests/support/rows';
 
 /**
  * Taking a Donation and paying again (drizzle-migration 06), against a real
@@ -21,7 +19,7 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
 
   let real: RealDrizzleDb;
   let db: Database;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let donate: typeof import('./route').POST;
   let retryModule: typeof import('@/lib/donation-retry');
   let fees: typeof import('@/lib/money/platform-fee-config');
@@ -44,10 +42,7 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
     process.env.NEXTAUTH_SECRET ??= ['checkout', String(process.pid)].join('-');
     real = await createRealDrizzleDb('checkout');
     db = real.db;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({
-      adapter: new PrismaPg({ connectionString: (real.pool as unknown as { options: { connectionString: string } }).options.connectionString }),
-    });
+    prisma = rowsOver((real.pool as unknown as { options: { connectionString: string } }).options.connectionString);
     vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/db/transaction-limits', async () => {
       const actual = await vi.importActual<typeof import('@/db/transaction-limits')>('@/db/transaction-limits');
@@ -357,13 +352,22 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
     expect((await retry('tidak-ada', true, '192.0.2.78')).status).toBe(404);
   });
 
-  it('reads the Campaign as the Prisma select read it', async () => {
-    const viaPrisma = await prisma.campaign.findUnique({ where: { id: 'c-1' }, select: {
-      id: true, lifecycleStatus: true, deadline: true, title: true, isDemo: true, kind: true, category: true, ...COLLECTING_ENTITY_SELECT,
-    } });
-    const viaDrizzle = await campaigns.checkoutCampaign(db, 'c-1');
-    expect(viaDrizzle!.collectingEntity).toMatchObject(viaPrisma!.collectingEntity!);
-    expect({ ...viaDrizzle, collectingEntity: null }).toEqual({ ...viaPrisma, collectingEntity: null });
+  it('reads the Campaign the checkout judges, with its Collecting Entity', async () => {
+    expect(await campaigns.checkoutCampaign(db, 'c-1')).toEqual({
+      id: 'c-1',
+      lifecycleStatus: 'ACTIVE',
+      deadline: null,
+      title: 'Satu',
+      isDemo: false,
+      kind: 'DONATION',
+      category: 'kesehatan',
+      collectingEntity: {
+        id: 'org',
+        name: 'Yayasan Uji',
+        permits: [{ kinds: ['DONATION'], validFrom: new Date('2020-01-01T00:00:00.000Z'), validTo: FUTURE }],
+        kindAuthorisations: [],
+      },
+    });
     expect(await campaigns.checkoutCampaign(db, 'tidak-ada')).toBeNull();
   });
 

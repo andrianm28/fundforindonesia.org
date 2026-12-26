@@ -26,7 +26,7 @@ const holder = vi.hoisted(() => ({
   prayer: { create: null as unknown as Mock },
 }));
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: new Proxy(
     {},
     {
@@ -43,7 +43,7 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 vi.mock('@/db', async () => {
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../tests/support/model-mocks');
   const { checkoutDbOver } = await import('../../../../tests/support/checkout-db-mock');
   return { db: checkoutDbOver(() => prisma as never, () => holder.db.db as never) };
 });

@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 // and escrowBalance (neither mocked) compute actual numbers from actual rows
 // rather than being asserted on by call.
 /**
- * A stand-in for the Prisma client that reports which `model.method` each call
+ * A stand-in for the database's models that reports which `model.method` each call
  * went through, WITHOUT owning the call.
  *
  * It hands back the real `vi.fn()`, and `calls()` reads that mock's own
@@ -80,7 +80,7 @@ const fake = vi.hoisted(() => {
   };
 });
 
-vi.mock('@/lib/prisma', () => ({ prisma: fake.prisma.proxy }));
+vi.mock('../../../../../../../tests/support/model-mocks', () => ({ prisma: fake.prisma.proxy }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -88,7 +88,7 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/db', async () => {
   const { payoutDb } = await import('../../../../../../../tests/support/payout-db-mock');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../../tests/support/model-mocks');
   return { db: payoutDb(prisma) };
 });
 

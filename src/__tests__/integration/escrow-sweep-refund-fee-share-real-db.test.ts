@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * A Refund's fee shares are read off its freeze, never worked out again, by the
@@ -50,7 +49,7 @@ import { endPool } from '../../../tests/support/end-pool';
  * them its own idea of the freeze would only prove the fake.
  *
  * Setup and skip behaviour follow refund-reject-fail-real-db.test.ts: a
- * throwaway database migrated by replaying every migration, `@/lib/prisma`
+ * throwaway database migrated by replaying every migration, `@/db`
  * mocked to a real client, and a visible skip (not a green pass) when
  * TEST_DATABASE_URL is unset.
  */
@@ -73,7 +72,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   }
 
   const databaseName = `escrow_sweep_fee_share_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the escrow sweep runs on, over the same database. */
   let drizzle: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
@@ -99,10 +98,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     drizzle = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: drizzle.db }));
     refunds = await import('@/lib/money/refunds');

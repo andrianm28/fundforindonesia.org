@@ -1,12 +1,11 @@
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asc, eq } from 'drizzle-orm';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { bankAccount, campaign, category, payout, payoutAccountReveal, user, volunteerTrip } from '@/db/schema';
 import { readBankAccountNumber, sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { lockAndLoad } from '@/lib/subject-guard';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 import { revealPayoutAccountNumber } from './payout-reveal';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * The reveal on a real Postgres: the rules, the audit row in the same
@@ -26,14 +25,13 @@ describe.skipIf(!TEST_DATABASE_URL)('revealPayoutAccountNumber -- against real P
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('payout_reveal');
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
     const { db } = world;
     await db.insert(user).values(
       ['fundraiser', 'other-fundraiser', 'approver', 'admin'].map((id) => ({

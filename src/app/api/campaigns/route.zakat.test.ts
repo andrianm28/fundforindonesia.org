@@ -9,7 +9,7 @@ import { NextRequest } from 'next/server';
 
 const holder = vi.hoisted(() => ({ operations: null as unknown }));
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { create: vi.fn() },
     category: { findUnique: vi.fn() },
@@ -23,13 +23,13 @@ vi.mock('@/lib/prisma', () => ({
 }));
 vi.mock('@/db', async () => {
   const { drizzleOverPrismaMocks } = await import('../../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const BODY = {

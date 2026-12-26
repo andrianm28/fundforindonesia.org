@@ -1,9 +1,7 @@
 // @vitest-environment node
 import { sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { category, user } from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
@@ -14,12 +12,11 @@ import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleD
  * reads. What each route refuses is pinned by its own route.test.ts.
  */
 const { holder, delegate } = vi.hoisted(() => ({
-  holder: { world: null as unknown, prisma: null as unknown },
+  holder: { world: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => Reflect.get(from(), key) }),
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => (holder.world as { db: object }).db) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(async () => ({ user: { id: 'creator-1', assignments: [] } })),
 }));
@@ -52,15 +49,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
     useFieldKeys();
     world = await createRealDrizzleDb('campaign_writes');
     holder.world = world;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    holder.prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     await world.db.insert(user).values({ id: 'another', name: 'Orang Lain', ...sealUserEmail('lain@example.test') });
     await world.db.insert(user).values({ id: 'creator-1', name: 'Siti', ...sealUserEmail('siti@example.test') });
     await world.db.insert(category).values({ slug: 'bencana', name: 'Bencana', icon: 'x' });
   }, 120_000);
 
   afterAll(async () => {
-    await (holder.prisma as PrismaClient | null)?.$disconnect();
     await world?.drop();
   }, 60_000);
 

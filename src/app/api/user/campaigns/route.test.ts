@@ -12,9 +12,6 @@ const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../../../tests/support/in-memory-campaign-db').makeCampaignDb>,
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
-}));
 
 vi.mock('@/db', () => ({
   db: new Proxy({}, { get: (_target, key: string) => (holder.db.db as unknown as Record<string, unknown>)[key] }),

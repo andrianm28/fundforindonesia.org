@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Refund reject and fail (prd-compliance 49) against a REAL Postgres.
@@ -36,7 +35,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
   }
 
   const databaseName = `refund_reject_fail_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the report readers use, over the same database. */
   let reads: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
@@ -61,10 +60,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     reads = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: reads.db }));
     refunds = await import('@/lib/money/refunds');

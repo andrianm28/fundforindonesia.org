@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { PrismaPg } from '@prisma/adapter-pg';
 import {
   addChecklistItem,
   ChecklistItemNotFoundError,
@@ -9,12 +8,12 @@ import {
   moveChecklistItem,
 } from './verification-checklist';
 import { submitCampaign } from './campaign-lifecycle';
-import { PrismaClient } from '@/generated/prisma/client';
 import { campaign, fundraisingPermit, partnerOrganisation, verificationRequest } from '@/db/schema';
 import { checklistItemRow } from '../../tests/support/in-memory-campaign-db';
 import { checklistAudits, checklistItems, seedChecklist, seedUser } from '../../tests/support/checklist-world';
 import { blockedStatements } from '../../tests/support/lock-wait';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../tests/support/rows';
 
 /**
  * The Admin's checklist editor (verification-request 04): items are added,
@@ -39,13 +38,13 @@ describe.skipIf(!TEST_DATABASE_URL)('the verification checklist editor -- agains
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('checklist');
-    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
   }, 120_000);
 
   afterAll(async () => {

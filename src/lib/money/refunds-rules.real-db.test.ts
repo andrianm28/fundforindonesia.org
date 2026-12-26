@@ -16,7 +16,7 @@ import {
   volunteerBatch,
   volunteerTrip,
 } from '@/db/schema';
-import type { RefundStatus } from '@/generated/prisma/client';
+import type { RefundStatus } from '@/db/enums';
 import { LateSettlementNotProposableError } from './errors';
 import { sealBankAccountNumber, sealRefundDonorAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer } from '@/lib/mail';

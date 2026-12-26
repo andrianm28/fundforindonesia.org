@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { endPool } from '../../../tests/support/end-pool';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * failPayout's two-person edge against a REAL Postgres (owner decision
@@ -24,7 +23,7 @@ function databaseUrlFor(database: string): string {
 
 describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postgres', () => {
   const databaseName = `payout_fail_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the Payout commands take, over the same database. */
   let reads: ReturnType<typeof appDrizzleOver>;
   let payouts: typeof import('@/lib/money/payouts');
@@ -49,10 +48,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     reads = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: reads.db }));
     payouts = await import('@/lib/money/payouts');

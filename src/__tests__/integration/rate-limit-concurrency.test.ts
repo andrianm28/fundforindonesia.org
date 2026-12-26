@@ -2,13 +2,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '@/db';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket csr-06b: the public-endpoint rate limit against a REAL Postgres. The
@@ -31,7 +30,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     console.warn('[rate limit] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
   }
   const databaseName = `rate_limit_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let consumeRateLimit: typeof import('@/lib/rate-limit').consumeRateLimit;
@@ -51,8 +50,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     } finally {
       await migrator.end();
     }
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    prisma = rowsOver(url);
     ({ consumeRateLimit } = await import('@/lib/rate-limit'));
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool }) as unknown as Database;

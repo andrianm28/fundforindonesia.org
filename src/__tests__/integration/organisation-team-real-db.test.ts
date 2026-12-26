@@ -4,15 +4,14 @@ import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { Client, Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@/db';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { endPool } from '../../../tests/support/end-pool';
 import { blockedStatements } from '../../../tests/support/lock-wait';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Organisation team members against a REAL Postgres (ticket E4; owner decision
@@ -41,7 +40,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
   }
 
   const databaseName = `org_team_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let session: { user: { id: string; assignments: string[] } } | null = null;
@@ -76,15 +75,12 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     // The team and Bank Account modules read and write through Drizzle; money
     // commands and the seeding here still go through Prisma, on the same database.
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/db', () => ({ db }));
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
       const original = await importOriginal<typeof import('@/lib/mail')>();

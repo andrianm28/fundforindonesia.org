@@ -11,7 +11,7 @@ import { TEST_DATABASE_URL } from '../../../../../tests/support/real-drizzle-db'
  * (drizzle-migration 07). Reading them back is reconcile.real-db.test.ts.
  */
 const { holder, delegate } = vi.hoisted(() => ({
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
@@ -19,7 +19,6 @@ const { holder, delegate } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(async () => ({ user: { id: 'a1', assignments: ['ADMIN'] } })),
 }));
@@ -51,7 +50,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Provider Withdrawal -- against real Postgre
     if (!TEST_DATABASE_URL) return;
     world = await createMoneyWorld('provider_withdrawal');
     holder.db = world.db;
-    holder.prisma = world.prisma;
     await world.users('a1', 'fundraiser');
     await world.db
       .insert(partnerOrganisation)

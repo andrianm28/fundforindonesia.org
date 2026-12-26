@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { Assignment, Kind } from '@/generated/prisma/client';
+import { Assignment, Kind } from '@/db/enums';
 
 /**
  * The Refund route against the per-Kind rule (PRD §196; ADR 0013).

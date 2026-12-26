@@ -38,7 +38,7 @@ import {
   userAssignment,
   verificationRequest,
 } from '../../src/db/schema';
-import { Kind, CampaignStatus, Assignment } from '../../src/generated/prisma/client';
+import { Kind, CampaignStatus, Assignment } from '../../src/db/enums';
 import { hashPassword } from '../../src/lib/password-hash';
 import { PASSWORD_HASH_COST } from '../../src/lib/password-hash-cost';
 import { recordConsentDrizzle } from '../../src/lib/consent';

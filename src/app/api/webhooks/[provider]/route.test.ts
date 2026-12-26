@@ -7,7 +7,7 @@ import { POST as POST_MERCHANT } from './[merchant]/route';
 // below assert on the actual rows handed to ledgerEntry.createMany (real
 // postTransaction runs against this fake tx) rather than on whether
 // postTransaction was merely called.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../tests/support/model-mocks', () => ({
   prisma: {
     webhookEvent: { create: vi.fn(), update: vi.fn(), findUniqueOrThrow: vi.fn() },
     payment: { findUnique: vi.fn() },
@@ -24,7 +24,7 @@ vi.mock('@/lib/prisma', () => ({
 // mocks above.
 const webhookDbs = vi.hoisted(() => ({ current: undefined as undefined | { on: (tx: object) => unknown } }));
 vi.mock('@/db', async () => {
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../tests/support/model-mocks');
   const { webhookDb } = await import('../../../../../tests/support/webhook-db');
   const made = webhookDb(prisma as never);
   webhookDbs.current = made;
@@ -79,7 +79,7 @@ vi.mock('@/lib/status-emails', () => ({
 }));
 
 import { sealDonationGuestEmail, sealUserEmail } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../tests/support/model-mocks';
 import { db } from '@/db';
 import {
   getPaymentProvider,

@@ -6,13 +6,13 @@ import type {
   VolunteerBatchStatus,
   VolunteerTripStatus,
   VolunteerTripStatusChangeAction,
-} from '@/generated/prisma/client';
+} from '@/db/enums';
 import type { SQL } from 'drizzle-orm';
 import { registration } from '@/db/schema';
 import { drizzleOver, type DrizzleBackend } from './in-memory-campaign-drizzle';
 
 /**
- * In-memory stand-in for the slice of PrismaClient and of Drizzle that the Volunteer Trip
+ * In-memory stand-in for the slice of a model client and of Drizzle that the Volunteer Trip
  * operations module (src/lib/volunteer/trip.ts) touches, in the style of
  * ./in-memory-campaign-db.ts: the real module runs against it, and tests
  * assert on the rows it leaves behind rather than on which methods ran.

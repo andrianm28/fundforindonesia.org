@@ -1,10 +1,9 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrismaPg } from '@prisma/adapter-pg';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { createRealDrizzleDb, TEST_DATABASE_URL, appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { blockedStatements } from '../../../tests/support/lock-wait';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * releaseMaturedEscrow against a real Postgres: every column of the rows it
@@ -20,7 +19,7 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
 
   let real: Awaited<ReturnType<typeof createRealDrizzleDb>>;
   let app: ReturnType<typeof appDrizzleOver>;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let escrow: typeof import('@/lib/money/escrow');
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
@@ -28,10 +27,8 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
   beforeAll(async () => {
     real = await createRealDrizzleDb('escrow_rows');
     const url = (real.pool as unknown as { options: { connectionString: string } }).options.connectionString;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: url }) });
+    prisma = rowsOver(url);
     app = appDrizzleOver(url);
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/db', () => ({ db: app.db, schema: app.schema }));
     escrow = await import('@/lib/money/escrow');
     refunds = await import('@/lib/money/refunds');

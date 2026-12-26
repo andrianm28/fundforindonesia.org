@@ -1,10 +1,8 @@
 // @vitest-environment node
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { asc } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { campaign, category, escrowHoldSetting, platformFeeRule, platformFeeThreshold, user } from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../../tests/support/real-drizzle-db';
@@ -14,13 +12,12 @@ import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleD
  * stores and answers, which row is in force, and what the Admin screens show.
  */
 const { holder, delegate, session } = vi.hoisted(() => ({
-  holder: { world: null as unknown, prisma: null as unknown },
+  holder: { world: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => Reflect.get(from(), key) }),
   session: { user: { id: 'admin', assignments: ['ADMIN'] as string[] } },
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => (holder.world as { db: object }).db) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => session) }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -63,8 +60,6 @@ describe.skipIf(!TEST_DATABASE_URL)('fee and hold settings -- against real Postg
     useFieldKeys();
     world = await createRealDrizzleDb('fee_settings');
     holder.world = world;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    holder.prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     const { db } = world;
     await db.insert(user).values(
       [['admin', 'Ana'], ['owner', 'Budi']].map(([id, name]) => ({
@@ -81,7 +76,6 @@ describe.skipIf(!TEST_DATABASE_URL)('fee and hold settings -- against real Postg
   }, 120_000);
 
   afterAll(async () => {
-    await (holder.prisma as PrismaClient | null)?.$disconnect();
     await world?.drop();
   }, 60_000);
 

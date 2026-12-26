@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST } from './route';
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -16,11 +16,11 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/db', async () => {
   const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
   return { db: payoutDb(prisma) };
 });
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { payoutTx } from '../../../../../../../../tests/support/payout-db-mock';
 import { ledgerGroupBy } from '../../../../../../../../tests/support/ledger-group-by';

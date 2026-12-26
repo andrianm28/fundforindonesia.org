@@ -10,7 +10,6 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/failed-notifications', () => ({ resendFailedNotification: vi.fn() }));
 
 import { POST } from './route';

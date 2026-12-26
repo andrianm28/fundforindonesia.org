@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { asc, eq, sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   identityVerification,
@@ -12,7 +11,6 @@ import {
   volunteerTrip,
   volunteerTripStatusChange,
 } from '@/db/schema';
-import { PrismaClient } from '@/generated/prisma/client';
 import { SameAdminLiftError } from '@/lib/campaign-lifecycle-errors';
 import { lockAndLoad, lockAndLoadTripDrizzle } from '@/lib/subject-guard';
 import {
@@ -45,6 +43,7 @@ import {
 import { blockedStatements } from '../../../tests/support/lock-wait';
 import { addUser } from '../../../tests/support/moderation-world';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * The Volunteer Trip commands on a real Postgres: what each writes, what it
@@ -67,13 +66,13 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('trip_commands');
-    prisma = new PrismaClient({ adapter: new PrismaPg(world.pool) });
+    prisma = rowsOver(world.pool);
     for (const id of ['fundraiser', 'other', 'verifier', 'admin', 'admin2']) await addUser(world.db, id, id);
     for (let i = 1; i <= 6; i++) await addUser(world.db, `v${i}`, `Volunteer ${i}`);
     await addUser(world.db, 'blank', '  ');

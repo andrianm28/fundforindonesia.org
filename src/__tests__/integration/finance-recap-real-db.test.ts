@@ -3,12 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Finance recap against a REAL Postgres (ticket 79): the recap's totals equal
@@ -43,7 +42,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
   }
 
   const databaseName = `finance_recap_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the report readers use, over the same database. */
   let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
@@ -74,10 +73,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     reads = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: reads.db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));

@@ -78,7 +78,7 @@ const LATER_LEDGER_ENTRY_COLUMNS = laterLedgerEntryColumns();
  * The `ALTER TABLE "LedgerEntry" ADD COLUMN` statements from migrations AFTER
  * the claim one, and only those, replayed onto the scratch database.
  *
- * The Prisma client driving these tests is the CURRENT one, so it selects every
+ * The client driving these tests is the CURRENT one, so it selects every
  * column the current schema declares. A database deliberately stopped at the
  * claim migration does not have the later ones, and the first real query
  * against it fails with P2022 "column does not exist" before the assertion
@@ -197,7 +197,7 @@ let databaseCounter = 0;
  *
  * One per test, dropped afterwards: a migration test that shares a database
  * with its neighbours is a test whose result depends on what ran before it. A
- * whole database rather than a schema, so the Prisma client below resolves the
+ * whole database rather than a schema, so the client below resolves the
  * same `public` it resolves everywhere else.
  */
 async function withPreMigrationLedger(

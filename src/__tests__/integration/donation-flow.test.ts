@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
 // Mock prisma globally for the integration test
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {
       findUnique: vi.fn(),
@@ -39,7 +39,7 @@ vi.mock('@/lib/prisma', () => ({
 // The webhook reaches the database through Drizzle; hand each statement to the
 // mocks above.
 vi.mock('@/db', async () => {
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../tests/support/model-mocks');
   const { webhookDb } = await import('../../../tests/support/webhook-db');
   return { db: webhookDb(prisma as never).db };
 });
@@ -61,7 +61,7 @@ vi.mock('@/lib/payments', async () => {
   };
 });
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
 

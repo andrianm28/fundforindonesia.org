@@ -2,7 +2,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { eq, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { DrizzleTransaction } from '@/db/reader';
@@ -11,7 +10,6 @@ import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import type { Database } from '@/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   BatchFullError,
   AlreadyRegisteredError,
@@ -36,6 +34,7 @@ import {
  */
 import { endPool } from '../../../tests/support/end-pool';
 import { blockedStatements } from '../../../tests/support/lock-wait';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const MIGRATIONS_DIR = 'prisma/migrations';
@@ -55,7 +54,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
   }
 
   const databaseName = `volunteer_registration_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   // The holds, edits, completions and the webhook's Settlement run through Drizzle.
   let db: Database;
   let pool: Pool;
@@ -86,9 +85,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ holdRegistration, cancelRegistration, editBatch, cancelBatch, completeBatch, confirmRegistration, refundLateSettlement } = await import('@/lib/volunteer/trip'));

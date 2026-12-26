@@ -8,12 +8,11 @@ import * as relations from '@/db/relations';
 import type { Database } from '@/db';
 import { endPool } from '../../../tests/support/end-pool';
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import type { ChargeInput, ChargeResult, PaymentProvider } from '@/lib/payments';
 import type { MailMessage, Mailer } from '@/lib/mail';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * PKS pemenuhan 18 (pasal 4.7): the recurring donation, against a REAL Postgres.
@@ -46,7 +45,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
   }
 
   const databaseName = `donasi_rutin_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let billing: typeof import('@/lib/recurring-donations/billing');
@@ -117,11 +116,8 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
 
-    vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/db', () => ({ db, schema }));

@@ -10,9 +10,6 @@ import { NextRequest } from 'next/server';
  * and the email resend in its own route test.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {},
-}));
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn() }));
 vi.mock('@/db', async () => ({ db: (await import('../../tests/support/db-double')).dbDouble }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));

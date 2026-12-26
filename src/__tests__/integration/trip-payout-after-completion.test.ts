@@ -2,16 +2,15 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import type { Database } from '@/db';
 import { endPool } from '../../../tests/support/end-pool';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { InsufficientBalanceError } from '@/lib/money/errors';
 import { TripPayoutFundsNotCompletedError } from '@/lib/volunteer-trip-errors';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 49 (owner decision 2026-10-02): a Trip Fee Payout may only spend
@@ -40,7 +39,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   }
 
   const databaseName = `trip_payout_completion_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   // The Batch completion runs through Drizzle.
   let db: Database;
   let pool: Pool;
@@ -71,9 +70,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ requestPayout, approvePayout, completePayout } = await import('@/lib/money/payouts'));
