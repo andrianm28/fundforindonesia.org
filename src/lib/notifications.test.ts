@@ -12,10 +12,14 @@ import {
 // mocks, one row as `create` and a list as `createMany`, without the createdAt
 // stamp (the columns are proven on a real Postgres in the webhook tests).
 vi.mock('@/db', async () => {
-  const db = {
+  const { payoutDb } = await import('../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  const db: Record<string, unknown> = {
+    // notifyCampaignUpdate reads its donors, then writes their rows in one transaction.
+    ...(payoutDb(prisma) as object),
+    transaction: async (run: (tx: unknown) => unknown) => run(db),
     insert: () => ({
       values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
-        const { prisma } = await import('@/lib/prisma');
         const strip = ({ createdAt, ...row }: Record<string, unknown>) => {
           expect(createdAt).toBeInstanceOf(Date);
           return row;

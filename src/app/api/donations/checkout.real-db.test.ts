@@ -367,7 +367,7 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
     expect(await campaigns.checkoutCampaign(db, 'tidak-ada')).toBeNull();
   });
 
-  it('resolves the fee and the hold in force, and the provider the same through Prisma and Drizzle', async () => {
+  it('resolves the fee and the hold in force, and the provider', async () => {
     for (const [campaignId, category, expected, days] of [
       ['c-1', 'kesehatan', 500, 4],
       ['c-full', 'lain', 800, 9],
