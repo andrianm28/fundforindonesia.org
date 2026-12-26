@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getTableColumns } from "drizzle-orm";
+import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 import { Client } from "pg";
 import { DuplicateLedgerTransactionError, postTransaction, type LedgerLeg } from "@/lib/money/ledger";
@@ -487,14 +489,14 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
 });
 
 describe("the schema agrees with the migration", () => {
-  it("declares legIndex, required, and points at the index it cannot express", () => {
-    // The one thing here that is a text assertion rather than an executed
-    // one, and deliberately: a partial index is not expressible in Prisma's
-    // schema language, so schema.prisma and the migration have to agree by
-    // hand -- and CI's `migrations` job is what proves they agree, by
-    // diffing the migrated database against the schema.
-    const schema = readFileSync("prisma/schema.prisma", "utf8");
-    expect(schema).toMatch(/model LedgerEntry \{[\s\S]*?legIndex\s+Int\b/);
-    expect(schema).toContain("LedgerEntry_transactionId_claim_key");
+  it("declares legIndex, required, and the partial unique index that claims a transactionId", () => {
+    expect(getTableColumns(ledgerEntry).legIndex.notNull).toBe(true);
+    expect(getTableColumns(ledgerEntry).legIndex.getSQLType()).toBe("integer");
+    const claim = getTableConfig(ledgerEntry).indexes.find(
+      (i) => i.config.name === "LedgerEntry_transactionId_claim_key",
+    )?.config;
+    expect(claim?.unique).toBe(true);
+    expect(claim?.columns).toEqual([expect.objectContaining({ name: "transactionId" })]);
+    expect(new PgDialect().sqlToQuery(claim!.where!).sql).toBe('("legIndex" = 0)');
   });
 });

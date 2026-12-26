@@ -38,7 +38,7 @@ export interface Campaign {
   /** Escrow Hold length every new Payment freezes at creation (same payload). */
   escrowHoldDays?: number;
   isUrgent: boolean;
-  /** Sample content marked by the task M9 migration -- see schema.prisma. Never take money from a campaign where this is true. */
+  /** Sample content marked by the task M9 migration -- see src/db/schema.ts. Never take money from a campaign where this is true. */
   isDemo: boolean;
   deadline?: Date | null;
   creatorId: string;

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
  * The migration behind the Fundraiser's verification data (PKS pemenuhan 08,
  * pasal 3.2), executed against a database that already holds the checklist the
  * earlier migrations seeded and a live Campaign. The CI `migrations` job
- * migrates an EMPTY database and proves schema.prisma is unchanged; it cannot
+ * migrates an EMPTY database and proves src/db/schema.ts matches it; it cannot
  * show what the seed does to rows already there. This does: the five new items
  * land scoped, none of them reaches a CHANGE or AMOUNT_REVIEW snapshot, an
  * Admin's edit survives a second run, and the phone is a ciphertext column.

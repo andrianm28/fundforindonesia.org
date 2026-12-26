@@ -26,7 +26,7 @@ type RouteContext = { searchParams: Promise<{ q?: string }> };
  * the same way /admin/payouts already does for its own queue.
  *
  * ONE PAID PAYMENT. At most one Payment per Donation ever reaches PAID
- * (schema.prisma, partial unique index) -- `findFirst` here is a formality,
+ * (src/db/schema.ts, partial unique index) -- `findFirst` here is a formality,
  * not a "pick one of many" choice.
  *
  * THE KIND HINT IS A HINT, NOT A GATE (ticket 06; ADR 0013). The three

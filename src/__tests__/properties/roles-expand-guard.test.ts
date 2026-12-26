@@ -586,6 +586,7 @@ describe("roles expand scope", () => {
   });
 
   it("the assignment model references ADR 0005", () => {
-    expect(readFileSync("prisma/schema.prisma", "utf8")).toContain("ADR 0005");
+    const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\nexport const userAssignment = /.exec(readFileSync("src/db/schema.ts", "utf8"));
+    expect(doc?.[1]).toContain("ADR 0005");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { columns, reach } from '../../../tests/support/schema-facts';
 
 /**
  * PROGRAM_BALANCE can never be the source of a Payout (prd-compliance 34;
@@ -32,35 +33,25 @@ function walk(dir: string): string[] {
 
 const appFiles = () =>
   walk('src')
-    .filter((file) => !file.startsWith('src/generated/'))
-    // src/db/enums.ts declares the enum; declaring a value is not crediting it
-    // (ADR 0029).
-    .filter((file) => file !== 'src/db/enums.ts')
+    // src/db/enums.ts declares the enum and src/db/schema.ts documents it;
+    // neither credits anything (ADR 0029).
+    .filter((file) => file !== 'src/db/enums.ts' && file !== 'src/db/schema.ts')
     .filter((file) => !file.endsWith('.test.ts') && !file.endsWith('.test.tsx'));
 
 const source = (file: string) => readFileSync(file, 'utf8');
-
-const schema = source(join(process.cwd(), 'prisma', 'schema.prisma'));
-
-function blockOf(kind: 'model' | 'enum', name: string): string {
-  const match = new RegExp(`^${kind} ${name} \\{[\\s\\S]*?^\\}`, 'm').exec(schema);
-  if (!match) throw new Error(`prisma/schema.prisma has no ${kind} ${name}`);
-  return match[0];
-}
 
 describe('a Program Balance is never money anyone can pay out', () => {
   it('gives Payout no way to name a Program at all', () => {
     // The bluntest guarantee there is: a Payout has a Campaign column and a
     // Volunteer Trip column, and no third one. A payout against a Program is
     // not refused -- it is unrepresentable.
-    const payout = blockOf('model', 'Payout');
-    expect(payout).toMatch(/campaignId\s+String\?/);
-    expect(payout).toMatch(/volunteerTripId\s+String\?/);
-    expect(payout).not.toMatch(/program/i);
+    expect(columns('Payout').campaignId.notNull).toBe(false);
+    expect(columns('Payout').volunteerTripId.notNull).toBe(false);
+    expect(reach('Payout').filter((name) => /program/i.test(name))).toEqual([]);
   });
 
   it('gives BankAccount, the payout destination, no Program either', () => {
-    expect(blockOf('model', 'BankAccount')).not.toMatch(/program/i);
+    expect(reach('BankAccount').filter((name) => /program/i.test(name))).toEqual([]);
   });
 
   it('keeps PROGRAM_BALANCE out of the Payout and Refund services entirely', () => {

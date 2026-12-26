@@ -65,7 +65,7 @@ export function escrowReleaseAt(settledAt: Date, holdDays: number = ESCROW_HOLD_
  * call's oldest-first query too. Once ESCROW_RELEASE_SWEEP_LIMIT such rows
  * existed, every call read the same rows, released none of them, and every
  * genuinely matured Payment behind them was never read at all. See
- * `escrowSweepDeferredAt` (schema.prisma, Payment) and
+ * `escrowSweepDeferredAt` (src/db/schema.ts, Payment) and
  * ESCROW_RELEASE_SWEEP_SCAN_LIMIT below for what actually fixes that -- this
  * constant still bounds how many *releases* one call performs, no longer how
  * many rows it is willing to look at to find them.
@@ -79,7 +79,7 @@ export const ESCROW_RELEASE_SWEEP_LIMIT = 200;
  *
  * Ticket 15. A Payment a permanent guard defers is stamped
  * `escrowSweepDeferredAt` (see the transaction below and that column's own
- * comment in schema.prisma) and the query orders on that column first --
+ * comment in src/db/schema.ts) and the query orders on that column first --
  * nulls (never deferred) ahead of any timestamp, oldest-deferred-first among
  * the rest -- so a Payment this call finds still stuck rotates BEHIND every
  * Payment that has not been, on the very next call. `escrowReleaseAt`/
@@ -180,7 +180,7 @@ export interface ReleaseSweepOptions {
  * neither changes `escrowReleaseAt` or `escrowReleasedAt`, so the row is
  * still eligible and still just as old on the very next call -- which is
  * exactly why each one also stamps `escrowSweepDeferredAt` (see the
- * transaction below and that column's own comment in schema.prisma).
+ * transaction below and that column's own comment in src/db/schema.ts).
  * `raceLost` is not permanent in the same sense -- the winner of that race
  * already stamped `escrowReleasedAt`, so this Payment drops out of every
  * future sweep's query on its own, guard or no guard, and gets no deferral
