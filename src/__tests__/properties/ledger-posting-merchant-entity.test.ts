@@ -53,12 +53,27 @@ describe('every ledger posting names its merchant entity', () => {
   });
 });
 
+/** A Prisma create, or a Drizzle `.insert(ledgerEntry)` under any import name. */
+const LEDGER_WRITE =
+  /\bledgerEntry\.(create|createMany|createManyAndReturn|upsert)\b|\.insert\(\s*(schema\.)?ledgerEntry(Table)?\s*\)|\bINSERT\s+INTO\s+"LedgerEntry"/;
+const OTHER_ALIAS = /\bledgerEntry as (?!ledgerEntryTable\b)\w+[^;]*from ["']@\/db\/schema["']/;
+
 describe('postTransaction is the only writer of ledger rows', () => {
-  it('no other source file calls ledgerEntry.create / createMany', () => {
+  it('no other source file writes a LedgerEntry', () => {
     const writers = files.filter((f) => {
       if (f.endsWith(join('money', 'ledger.ts'))) return false;
-      return /\bledgerEntry\.(create|createMany|createManyAndReturn|upsert)\b/.test(readFileSync(f, 'utf8'));
+      return LEDGER_WRITE.test(readFileSync(f, 'utf8'));
     });
     expect(writers).toEqual([]);
+  });
+
+  it('recognises Prisma, Drizzle and raw writes, ignores reads, and no file renames the table', () => {
+    expect(LEDGER_WRITE.test(readFileSync(join('src', 'lib', 'money', 'ledger.ts'), 'utf8'))).toBe(true);
+    expect(LEDGER_WRITE.test('tx.ledgerEntry.createMany({ data })')).toBe(true);
+    expect(LEDGER_WRITE.test('await tx.insert(ledgerEntry).values(rows)')).toBe(true);
+    expect(LEDGER_WRITE.test('db.insert(schema.ledgerEntry)')).toBe(true);
+    expect(LEDGER_WRITE.test('INSERT INTO "LedgerEntry" (id) VALUES (${id})')).toBe(true);
+    expect(LEDGER_WRITE.test('db.select().from(ledgerEntry)')).toBe(false);
+    expect(files.filter((f) => OTHER_ALIAS.test(readFileSync(f, 'utf8')))).toEqual([]);
   });
 });
