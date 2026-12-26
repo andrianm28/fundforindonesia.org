@@ -150,8 +150,9 @@ export async function recordChargeWriteFailure(
   // Drizzle's error message is the whole statement; the refusal itself is its cause.
   const cause = params.error instanceof DrizzleQueryError ? (params.error.cause ?? params.error) : params.error;
   const errorMessage = sanitizeError(cause);
+  // One line per charge, whatever the values hold.
   console.error(
-    `[reconciliation] CHARGE WITHOUT PAYMENT: provider=${params.provider} ref=${params.providerRef} ${params.subjectType}=${params.subjectId} amount=${params.amount} -- cancel or refund at the provider: ${errorMessage}`,
+    `[reconciliation] CHARGE WITHOUT PAYMENT: provider=${params.provider} ref=${params.providerRef} ${params.subjectType}=${params.subjectId} amount=${params.amount} -- cancel or refund at the provider: ${errorMessage}`.replace(/[\r\n]+/g, ' '),
   );
   const row = {
     provider: params.provider,
