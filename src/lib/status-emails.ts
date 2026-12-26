@@ -1,6 +1,13 @@
 import { eq } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { campaign as campaignTable, registration as registrationTable, user } from '@/db/schema';
+import {
+  bankAccount as bankAccountTable,
+  campaign as campaignTable,
+  payout as payoutTable,
+  registration as registrationTable,
+  user,
+  volunteerTrip as volunteerTripTable,
+} from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { readDonationGuestEmail, readUserEmail, SELECT_DONATION_GUEST_EMAIL, SELECT_USER_EMAIL } from './contact-fields';
 import { sendReportingFailure, type Mailer, type MailMessage } from './mail';
@@ -71,7 +78,7 @@ function tripFeeRefundTierOf(refundAmount: number, paidAmount: number): 'FULL' |
  * money was sent, or that an Admin sent it back for revision with a reason.
  */
 export async function emailPayoutStatus(
-  prisma: PrismaClient,
+  db: Pick<Database, 'select'>,
   params: { payoutId: string } & (
     | { event: 'approved' }
     | { event: 'completed'; proofReference: string }
@@ -83,17 +90,23 @@ export async function emailPayoutStatus(
   await composeAndSend(
     report,
     async () => {
-      const payout = await prisma.payout.findUnique({
-        where: { id: params.payoutId },
-        select: {
-          amount: true,
-          requestedById: true,
-          volunteerTripId: true,
-          requestedBy: { select: { name: true, ...SELECT_USER_EMAIL } },
-          bankAccount: { select: { bankCode: true } },
-          campaign: { select: { title: true, slug: true } },
-        },
-      });
+      const [payout] = await db
+        .select({
+          amount: payoutTable.amount,
+          volunteerTripId: payoutTable.volunteerTripId,
+          requestedBy: {
+            name: user.name,
+            emailCiphertext: user.emailCiphertext,
+            emailKeyId: user.emailKeyId,
+          },
+          bankAccount: { bankCode: bankAccountTable.bankCode },
+          campaign: { title: campaignTable.title, slug: campaignTable.slug },
+        })
+        .from(payoutTable)
+        .innerJoin(user, eq(user.id, payoutTable.requestedById))
+        .innerJoin(bankAccountTable, eq(bankAccountTable.id, payoutTable.bankAccountId))
+        .leftJoin(campaignTable, eq(campaignTable.id, payoutTable.campaignId))
+        .where(eq(payoutTable.id, params.payoutId));
       if (!payout) return 'payout not found';
       const to = readUserEmail(payout.requestedBy);
       if (!to) return 'the Fundraiser has no readable email address';
@@ -105,10 +118,10 @@ export async function emailPayoutStatus(
           url: publicUrl(`/akun/kampanye-saya/${payout.campaign.slug}/pencairan`),
         };
       } else if (payout.volunteerTripId) {
-        const trip = await prisma.volunteerTrip.findUnique({
-          where: { id: payout.volunteerTripId },
-          select: { title: true, slug: true },
-        });
+        const [trip] = await db
+          .select({ title: volunteerTripTable.title, slug: volunteerTripTable.slug })
+          .from(volunteerTripTable)
+          .where(eq(volunteerTripTable.id, payout.volunteerTripId));
         if (!trip) return 'the Payout names no Campaign or Volunteer Trip that still exists';
         subject = { kind: 'trip', title: trip.title, url: publicUrl(`/akun/volunteer-trip/${trip.slug}`) };
       } else {

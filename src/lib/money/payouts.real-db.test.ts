@@ -85,26 +85,26 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout lifecycle rows -- against real Postg
   // The calls, in the client the commands take.
   const run = {
     request: (params: Parameters<typeof import('./payouts').requestPayout>[1]) =>
-      prisma.$transaction((tx) => payouts.requestPayout(tx, params)),
+      world.db.transaction((tx) => payouts.requestPayout(tx, params)),
     approve: (payoutId: string, approvedById = 'admin1') =>
-      payouts.approvePayout(prisma, { payoutId, approvedById, provider: 'Sumopod', providerBalance: 900_000, mailer }),
+      payouts.approvePayout(world.db, { payoutId, approvedById, provider: 'Sumopod', providerBalance: 900_000, mailer }),
     complete: (payoutId: string, completedById = 'admin2') =>
-      payouts.completePayout(prisma, { payoutId, completedById, proofReference: ' TRX-1 ', proofNote: 'Lewat BCA', mailer }),
-    reject: (payoutId: string) => payouts.rejectPayout(prisma, { payoutId, rejectedById: 'admin1', reason: ' Ganda ' }),
-    fail: (payoutId: string) => payouts.failPayout(prisma, { payoutId, failedById: 'admin2', reason: 'Ditolak bank' }),
+      payouts.completePayout(world.db, { payoutId, completedById, proofReference: ' TRX-1 ', proofNote: 'Lewat BCA', mailer }),
+    reject: (payoutId: string) => payouts.rejectPayout(world.db, { payoutId, rejectedById: 'admin1', reason: ' Ganda ' }),
+    fail: (payoutId: string) => payouts.failPayout(world.db, { payoutId, failedById: 'admin2', reason: 'Ditolak bank' }),
     revision: (payoutId: string) =>
-      payouts.requestPayoutRevision(prisma, { payoutId, requestedById: 'admin1', reason: 'Lengkapi', mailer }),
+      payouts.requestPayoutRevision(world.db, { payoutId, requestedById: 'admin1', reason: 'Lengkapi', mailer }),
     resubmit: (payoutId: string) =>
-      payouts.resubmitPayout(prisma, { payoutId, requestedById: 'fundraiser', note: ' Kuitansi ', description: 'Pipa baru' }),
+      payouts.resubmitPayout(world.db, { payoutId, requestedById: 'fundraiser', note: ' Kuitansi ', description: 'Pipa baru' }),
     short: (payoutId: string) =>
-      payouts.recordPayoutBalanceShort(prisma, { payoutId, checkedById: 'admin1', provider: 'sumopod', providerBalance: 1_000 }),
+      payouts.recordPayoutBalanceShort(world.db, { payoutId, checkedById: 'admin1', provider: 'sumopod', providerBalance: 1_000 }),
     report: (payoutId: string) =>
-      reports.submitUsageReport(prisma, {
+      reports.submitUsageReport(world.db, {
         payoutId, submittedById: 'fundraiser', narrative: ' Pipa ', lineItems: [{ label: ' Pipa ', amount: 300_000 }],
         beneficiaryCount: 12, photos: ['https://example.test/a.jpg'],
       }),
     dispute: (usageReportId: string) =>
-      reports.disputeUsageReport(prisma, { usageReportId, disputedById: 'admin1', reason: ' Foto salah ' }),
+      reports.disputeUsageReport(world.db, { usageReportId, disputedById: 'admin1', reason: ' Foto salah ' }),
   };
 
   /** Generated ids become their order of creation; a set timestamp becomes "set". */

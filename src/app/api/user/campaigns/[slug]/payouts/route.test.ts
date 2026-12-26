@@ -86,6 +86,12 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: payoutDb(prisma) };
+});
+
 import { getServerSession } from '@/lib/auth';
 import { GET } from './route';
 import { ledgerGroupBy } from '../../../../../../../tests/support/ledger-group-by';

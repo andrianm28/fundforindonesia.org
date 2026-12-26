@@ -229,10 +229,10 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
         verifiedAt: new Date(),
       },
     });
-    const draft = await prisma.$transaction((tx) =>
+    const draft = await reads.db.transaction((tx) =>
       payouts.requestPayout(tx, { subject, requestedById: ownerId, bankAccountId: bankAccount.id, amount: PAYOUT, description: 'uji' }),
     );
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: draft.id,
       approvedById: await makeUser(),
       provider: 'sumopod',
