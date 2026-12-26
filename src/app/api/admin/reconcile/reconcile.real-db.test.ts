@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { Client } from 'pg';
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { eq, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,6 @@ import { endPool } from '../../../../../tests/support/end-pool';
 
 const state = vi.hoisted(() => ({ clients: {} as Record<string, unknown> }));
 vi.mock('@/db', () => ({ get db() { return state.clients.db; } }));
-vi.mock('@/lib/prisma', () => ({ get prisma() { return state.clients.prisma; } }));
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'admin-1', assignments: ['ADMIN'] } }) }));
 
 import { GET } from './route';
@@ -50,7 +49,7 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
 
   let world: RealDrizzleDb;
   let seeder: Client;
-  let db: ReturnType<typeof drizzle>;
+  let db: NodePgDatabase;
   let app: ReturnType<typeof appDrizzleOver>;
   let healthy: Record<string, unknown>;
   let sequence = 0;
@@ -100,7 +99,7 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
     await gift('p1', 'c', { amount: 100_000, providerFee: 1_000, platformFee: 2_000, escrowReleaseAt: LONG_AGO, escrowReleasedAt: LONG_AGO });
     await post([
       dr('GATEWAY_CLEARING', 100_000, { provider: 'sumopod', paymentId: 'p1' }),
-      cr('ESCROW_HOLD', 97_000, { campaignId: 'c' }),
+      cr('ESCROW_HOLD', 97_000, { campaignId: 'c', paymentId: 'p1' }),
       cr('PROVIDER_FEE', 1_000, { provider: 'sumopod', paymentId: 'p1' }),
       cr('PLATFORM_FEE', 2_000, { paymentId: 'p1' }),
     ]);
@@ -108,9 +107,17 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
 
     // Released less a Refund that stands; a rejected one was frozen and handed back.
     await gift('p2', 'c', { amount: 50_000, escrowReleaseAt: LONG_AGO, escrowReleasedAt: LONG_AGO });
-    await post([dr('GATEWAY_CLEARING', 50_000, { provider: 'sumopod', paymentId: 'p2' }), cr('ESCROW_HOLD', 50_000, { campaignId: 'c' })]);
+    await post([dr('GATEWAY_CLEARING', 50_000, { provider: 'sumopod', paymentId: 'p2' }), cr('ESCROW_HOLD', 50_000, { campaignId: 'c', paymentId: 'p2' })]);
     await addRefund('r-done', 'p2', 20_000, 'COMPLETED');
     await post([dr('ESCROW_HOLD', 20_000, { campaignId: 'c', refundId: 'r-done' }), cr('REFUND_CLEARING', 20_000, { refundId: 'r-done' })]);
+    // Legs no sum may take: the Refund's fee share handed back, a top-up to the
+    // Escrow Hold, and a fee debit that names a Payment.
+    await post([dr('PLATFORM_FEE', 250, { refundId: 'r-done' }), cr('REFUND_CLEARING', 250, { refundId: 'r-done' })]);
+    await post([dr('REFUND_COST', 150, { refundId: 'r-done' }), cr('ESCROW_HOLD', 150, { campaignId: 'c', refundId: 'r-done' })]);
+    await post([dr('PLATFORM_FEE', 125, { paymentId: 'p1' }), cr('REFUND_CLEARING', 125)]);
+    // A Manual Contribution reference outside the Campaign Balance.
+    await post([dr('REFUND_CLEARING', 75), cr('ESCROW_HOLD', 75, { campaignId: 'c-empty', manualContributionId: 'm-odd', refundId: 'r-odd' })]);
+    await post([dr('ESCROW_HOLD', 75, { campaignId: 'c-empty', refundId: 'r-odd' }), cr('REFUND_CLEARING', 75)]);
     await addRefund('r-rejected', 'p2', 10_000, 'REJECTED');
     await post([dr('ESCROW_HOLD', 10_000, { campaignId: 'c', refundId: 'r-rejected' }), cr('REFUND_CLEARING', 10_000, { refundId: 'r-rejected' })]);
     await post([dr('REFUND_CLEARING', 10_000, { refundId: 'r-rejected' }), cr('ESCROW_HOLD', 10_000, { campaignId: 'c', refundId: 'r-rejected' })]);
@@ -216,9 +223,6 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
     const url = world.pool.options.connectionString!;
     app = appDrizzleOver(url);
     state.clients.db = app.db;
-    const { PrismaClient } = await import('@/generated/prisma/client');
-    const { PrismaPg } = await import('@prisma/adapter-pg');
-    state.clients.prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
     seeder = new Client({ connectionString: url });
     await seeder.connect();
     // Referential triggers off: the seed holds only the rows the report reads.
@@ -227,7 +231,6 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
   }, 120_000);
 
   afterAll(async () => {
-    await (state.clients.prisma as { $disconnect?: () => Promise<void> } | undefined)?.$disconnect?.();
     await seeder?.end();
     if (app) await endPool(app.pool);
     await world?.drop();
@@ -401,7 +404,7 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
           {
             "credits": 0,
             "debits": 10,
-            "transactionId": "t-21",
+            "transactionId": "t-26",
           },
         ],
       }
@@ -411,42 +414,44 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/reconcile -- against real Po
   it('negativeBalances: each of the two accounts', async () => {
     await post([dr('CAMPAIGN_BALANCE', 500, { campaignId: 'c-empty' }), cr('REFUND_CLEARING', 500)]);
     await post([dr('ESCROW_HOLD', 600, { campaignId: 'c-susp' }), cr('REFUND_CLEARING', 600)]);
-    expect(await changed()).toMatchInlineSnapshot(`
-      {
-        "negativeBalances": [
-          {
-            "account": "ESCROW_HOLD",
-            "balance": -600,
-            "campaignId": "c-susp",
-          },
-          {
-            "account": "CAMPAIGN_BALANCE",
-            "balance": -500,
-            "campaignId": "c-empty",
-          },
-        ],
-      }
+    const { negativeBalances: found, ...rest } = await changed();
+    expect(rest).toEqual({});
+    // The query promises no order.
+    expect((found as Array<{ campaignId: string }>).sort((a, b) => a.campaignId.localeCompare(b.campaignId))).toMatchInlineSnapshot(`
+      [
+        {
+          "account": "CAMPAIGN_BALANCE",
+          "balance": -500,
+          "campaignId": "c-empty",
+        },
+        {
+          "account": "ESCROW_HOLD",
+          "balance": -600,
+          "campaignId": "c-susp",
+        },
+      ]
     `);
   });
 
   it('tripNegativeBalances: each of the two accounts', async () => {
     await post([dr('TRIP_BALANCE', 500, { volunteerTripId: 'trip-b' }), cr('REFUND_CLEARING', 500)]);
     await post([dr('ESCROW_HOLD', 20_600, { volunteerTripId: 'trip' }), cr('REFUND_CLEARING', 20_600)]);
-    expect(await changed()).toMatchInlineSnapshot(`
-      {
-        "tripNegativeBalances": [
-          {
-            "account": "ESCROW_HOLD",
-            "balance": -600,
-            "volunteerTripId": "trip",
-          },
-          {
-            "account": "TRIP_BALANCE",
-            "balance": -500,
-            "volunteerTripId": "trip-b",
-          },
-        ],
-      }
+    const { tripNegativeBalances: found, ...rest } = await changed();
+    expect(rest).toEqual({});
+    // The query promises no order.
+    expect((found as Array<{ volunteerTripId: string }>).sort((a, b) => a.volunteerTripId.localeCompare(b.volunteerTripId))).toMatchInlineSnapshot(`
+      [
+        {
+          "account": "ESCROW_HOLD",
+          "balance": -600,
+          "volunteerTripId": "trip",
+        },
+        {
+          "account": "TRIP_BALANCE",
+          "balance": -500,
+          "volunteerTripId": "trip-b",
+        },
+      ]
     `);
   });
 

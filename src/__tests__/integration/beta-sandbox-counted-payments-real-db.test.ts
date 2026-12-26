@@ -1,9 +1,11 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { and, eq, inArray } from 'drizzle-orm';
 import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { donation, ledgerEntry, payment } from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
@@ -210,11 +212,16 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     );
 
     vi.stubEnv('BETA_SANDBOX', '');
-    const where = await counted.ledgerWhereWithoutUncountedPayments(prisma, { donation: { campaignId } });
-    const kept = await prisma.ledgerEntry.findMany({
-      where: { campaignId, ...where },
-      select: { paymentId: true },
-    });
+    const ofCampaign = inArray(
+      payment.donationId,
+      reads.db.select({ id: donation.id }).from(donation).where(eq(donation.campaignId, campaignId)),
+    );
+    const keptEntries = async () =>
+      reads.db
+        .select({ paymentId: ledgerEntry.paymentId })
+        .from(ledgerEntry)
+        .where(and(eq(ledgerEntry.campaignId, campaignId), await counted.ledgerWithoutUncountedPayments(reads.db, ofCampaign)));
+    const kept = await keptEntries();
 
     expect(kept.some((e) => e.paymentId === beta.id)).toBe(false);
     expect(kept.some((e) => e.paymentId === live.id)).toBe(true);
@@ -222,9 +229,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
 
     // The marker does not change what is dropped.
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const inBeta = await counted.ledgerWhereWithoutUncountedPayments(prisma, { donation: { campaignId } });
-    const keptInBeta = await prisma.ledgerEntry.findMany({ where: { campaignId, ...inBeta }, select: { paymentId: true } });
-    expect(keptInBeta.some((e) => e.paymentId === beta.id)).toBe(false);
+    expect((await keptEntries()).some((e) => e.paymentId === beta.id)).toBe(false);
   });
 
   it('public progress is the stored counter less the beta Gross, marker on or off; "Donasi uji" only with the marker on', async () => {
@@ -235,12 +240,12 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     expect(rows[0].collectedAmount).toBe(500_000);
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    expect((await counted.withCountedCollectedAmount(prisma, rows))[0].collectedAmount).toBe(400_000);
-    expect(await counted.testDonationAmountForCampaign(prisma, campaignId)).toBe(100_000);
+    expect((await counted.withCountedCollectedAmount(reads.db, rows))[0].collectedAmount).toBe(400_000);
+    expect(await counted.testDonationAmountForCampaign(reads.db, campaignId)).toBe(100_000);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    expect((await counted.withCountedCollectedAmount(prisma, rows))[0].collectedAmount).toBe(400_000);
-    expect(await counted.testDonationAmountForCampaign(prisma, campaignId)).toBeNull();
+    expect((await counted.withCountedCollectedAmount(reads.db, rows))[0].collectedAmount).toBe(400_000);
+    expect(await counted.testDonationAmountForCampaign(reads.db, campaignId)).toBeNull();
   });
 
   it('countedPaymentWhere selects the same rows the helpers do', async () => {
