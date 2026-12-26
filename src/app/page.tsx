@@ -6,6 +6,7 @@ import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { feedCampaignWhere, listableCampaignWhere, showDemoCampaigns } from '@/lib/subject-guard';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import QuickActionTiles from '@/components/home/QuickActionTiles';
+import { TrustPoints } from '@/components/home/TrustPoints';
 import { UrgentCampaigns } from '@/components/home/UrgentCampaigns';
 import { CampaignGrid } from '@/components/campaign/CampaignGrid';
 import { PrayerWall } from '@/components/home/PrayerWall';
@@ -229,6 +230,8 @@ export default async function HomePage() {
 
       {/* Sorotan doa: the Prayers an Admin marked */}
       <PrayerHighlights prayers={highlightItems} />
+
+      <TrustPoints />
 
       {/* Prayer Wall - "Doa-doa #OrangBaik" */}
       <section className="px-4 py-4">

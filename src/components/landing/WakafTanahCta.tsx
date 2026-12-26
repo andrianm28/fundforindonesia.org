@@ -1,4 +1,4 @@
-import { dialTarget } from '@/lib/site-settings';
+import { conversationLink, mailtoLink } from '@/lib/contact-links';
 
 const APPLY_SUBJECT = 'Pengajuan Wakaf Tanah';
 const APPLY_BODY = [
@@ -22,14 +22,9 @@ const CONSULT_TEXT = 'Halo tim Fund for Indonesia, saya ingin konsultasi tentang
  * WhatsApp number is set.
  */
 export function wakafTanahLinks(contact: { email: string; whatsapp: string }): { apply: string; consult: string } {
-  const mail = (subject: string, body?: string) =>
-    `mailto:${contact.email}?subject=${encodeURIComponent(subject)}${body ? `&body=${encodeURIComponent(body)}` : ''}`;
   return {
-    apply: mail(APPLY_SUBJECT, APPLY_BODY),
-    consult:
-      contact.whatsapp !== ''
-        ? `https://wa.me/${dialTarget(contact.whatsapp)}?text=${encodeURIComponent(CONSULT_TEXT)}`
-        : mail('Konsultasi Wakaf Tanah', CONSULT_TEXT),
+    apply: mailtoLink(contact.email, APPLY_SUBJECT, APPLY_BODY),
+    consult: conversationLink(contact, 'Konsultasi Wakaf Tanah', CONSULT_TEXT),
   };
 }
 
