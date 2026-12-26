@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { PrismaPg } from '@prisma/adapter-pg';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import {

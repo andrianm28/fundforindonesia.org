@@ -971,7 +971,7 @@ export async function completePayout(
     // Predicated on the status, exactly as approvePayout is: the lock above
     // serialises operations on the Campaign's money, not two admins racing
     // for this one row, and this is what makes the loser of that race see
-    // count 0 instead of a second COMPLETED and a second set of legs.
+    // no row instead of a second COMPLETED and a second set of legs.
     const claimed = await claimPayout(tx, payoutId, 'APPROVED', {
       status: 'COMPLETED',
       completedById,
