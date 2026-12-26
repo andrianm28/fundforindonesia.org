@@ -183,6 +183,18 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
     return { donation, payment, expectedEmail: email };
   }
 
+  async function waitForBlockedSessions(count: number) {
+    await vi.waitFor(
+      async () => {
+        const [row] = await prisma.$queryRaw<{ waiting: bigint }[]>`
+          SELECT count(*) AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        expect(Number(row.waiting)).toBeGreaterThanOrEqual(count);
+      },
+      { timeout: 10_000, interval: 20 },
+    );
+  }
+
   async function pendingTripFeePayment(registrationStatus: 'HOLD' | 'CANCELLED' = 'HOLD') {
     const fundraiserId = await makeUser();
     const volunteerId = await makeUser();
@@ -427,15 +439,7 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
       async (tx) => {
         await tx.payment.update({ where: { id: payment.id }, data: { status: to } });
         paid = sendPaid(payment.providerRef, 100_000);
-        await vi.waitFor(
-          async () => {
-            const [row] = await prisma.$queryRaw<{ waiting: bigint }[]>`
-              SELECT count(*) AS waiting FROM pg_stat_activity
-              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-            expect(Number(row.waiting)).toBeGreaterThan(0);
-          },
-          { timeout: 10_000, interval: 20 },
-        );
+        await waitForBlockedSessions(1);
       },
       { timeout: 20_000 },
     );
@@ -464,10 +468,21 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
     const { donation, payment } = await pendingDonationPayment(false);
     await prisma.payment.update({ where: { id: payment.id }, data: { status: 'EXPIRED' } });
 
-    const [a, b] = await Promise.all([
-      sendPaid(payment.providerRef, 100_000, `evt-a-${payment.providerRef}`),
-      sendPaid(payment.providerRef, 100_000, `evt-b-${payment.providerRef}`),
-    ]);
+    // The row is held until both deliveries have read it as EXPIRED and wait on
+    // it, so neither can finish before the other starts.
+    let both!: Promise<Response[]>;
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`;
+        both = Promise.all([
+          sendPaid(payment.providerRef, 100_000, `evt-a-${payment.providerRef}`),
+          sendPaid(payment.providerRef, 100_000, `evt-b-${payment.providerRef}`),
+        ]);
+        await waitForBlockedSessions(2);
+      },
+      { timeout: 20_000 },
+    );
+    const [a, b] = await both;
 
     expect([a.status, b.status]).toEqual([200, 200]);
     expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(1);

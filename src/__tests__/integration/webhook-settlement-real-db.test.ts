@@ -733,4 +733,82 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
     expect(res.status).toBe(200);
     expect(sentMail.map((m) => m.to)).toContain(expectedEmail);
   });
+
+  /**
+   * Runs `deliver` while a trigger on `table` runs `body` (PL/pgSQL), dropped
+   * again whatever happens. `timing` is everything between CREATE and the
+   * function call, with NAME where the trigger's name goes.
+   */
+  async function withTrigger(table: string, timing: string, body: string, deliver: () => Promise<Response>) {
+    const name = `test_refuse_${next()}`;
+    await prisma.$executeRawUnsafe(
+      `CREATE FUNCTION ${name}() RETURNS trigger AS $$ BEGIN ${body}; END $$ LANGUAGE plpgsql`,
+    );
+    await prisma.$executeRawUnsafe(`CREATE ${timing.replace('NAME', name)} EXECUTE FUNCTION ${name}()`);
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      return await deliver();
+    } finally {
+      quiet.mockRestore();
+      await prisma.$executeRawUnsafe(`DROP TRIGGER ${name} ON "${table}"`);
+      await prisma.$executeRawUnsafe(`DROP FUNCTION ${name}()`);
+    }
+  }
+
+  const eventByProviderId = (providerEventId: string) =>
+    prisma.webhookEvent.findFirstOrThrow({ where: { providerEventId } });
+
+  it('an expiry whose commit fails leaves the event unfinished: its stamp rides the same transaction', async () => {
+    const { payment } = await pendingDonationPayment(false);
+    const eventId = `evt-expiry-rollback-${payment.providerRef}`;
+    const body = await provider.simulateWebhookPayload(payment.providerRef, 100_000, 'expire', eventId);
+
+    const res = await withTrigger(
+      'Payment',
+      'CONSTRAINT TRIGGER NAME AFTER UPDATE ON "Payment" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW',
+      "RAISE EXCEPTION 'commit refused for test'",
+      () =>
+        webhook(new NextRequest('http://localhost/api/webhooks/mock', { method: 'POST', body: JSON.stringify(body) }), {
+          params: Promise.resolve({ provider: 'mock' }),
+        }),
+    );
+
+    expect(res.status).toBe(500);
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PENDING');
+    expect((await eventByProviderId(eventId)).processedAt).toBeNull();
+  });
+
+  // A trigger that returns NULL makes the UPDATE match no row without an error.
+  it('a settlement whose Donation update matches no row is rolled back whole', async () => {
+    const { donation, payment } = await pendingDonationPayment(false);
+
+    const res = await withTrigger(
+      'Donation',
+      'TRIGGER NAME BEFORE UPDATE ON "Donation" FOR EACH ROW',
+      'RETURN NULL',
+      () => deliverSettlement(payment.providerRef, 100_000),
+    );
+
+    expect(res.status).toBe(500);
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PENDING');
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(0);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect((await eventByProviderId(`evt-${payment.providerRef}`)).processedAt).toBeNull();
+  });
+
+  it('a settlement whose WebhookEvent stamp matches no row is rolled back whole', async () => {
+    const { donation, payment } = await pendingDonationPayment(false);
+
+    const res = await withTrigger(
+      'WebhookEvent',
+      'TRIGGER NAME BEFORE UPDATE ON "WebhookEvent" FOR EACH ROW',
+      'RETURN NULL',
+      () => deliverSettlement(payment.providerRef, 100_000),
+    );
+
+    expect(res.status).toBe(500);
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PENDING');
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(0);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+  });
 });

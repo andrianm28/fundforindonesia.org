@@ -49,7 +49,6 @@ import {
   fundraisersExemptFromActiveLimitDrizzle,
   resolveAbuseThresholdsDrizzle,
 } from './abuse-thresholds';
-import { organisationOf, organisationOfDrizzle } from './collecting-entity-guard';
 import { lockAndLoad, lockAndLoadCampaignDrizzle } from './subject-guard';
 import { loadCampaignStatusHistory } from './campaign-status-history';
 import { sealUserEmail } from './contact-fields';
@@ -273,9 +272,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
   });
 
   it('judges the same rows the same way through the Prisma and Drizzle twins', async () => {
-    for (const id of ['org-user', 'creator-1']) {
-      expect(await organisationOfDrizzle(world.db, id)).toEqual(await organisationOf(prisma, id));
-    }
     for (const id of ['campaign-1', 'missing']) {
       const drizzle = await world.db.transaction((tx) => lockAndLoadCampaignDrizzle(tx, id, LATER));
       const fromPrisma = await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'campaign', campaignId: id }, LATER));

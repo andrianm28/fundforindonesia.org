@@ -262,7 +262,7 @@ export async function partnerOrganisationDocuments(
  * on one, and only those for this Fundraiser's applicant type (pks-pemenuhan/08).
  */
 export async function documentChecklistItems(db: DrizzleReader, kind: Kind, creatorId: string) {
-  // `organisationOf` (collecting-entity-guard.ts), which only asks whether there is one.
+  // `organisationOfDrizzle` (collecting-entity-guard.ts), which only asks whether there is one.
   const [organisation] = await db
     .select({ id: partnerOrganisation.id })
     .from(partnerOrganisation)

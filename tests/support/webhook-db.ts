@@ -7,7 +7,8 @@ import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core';
  * `{ where, data }` shape, so a test says what the database answers and asserts
  * what was written and under which condition. Statements outside
  * `transaction` go to the top-level mocks, those inside to the transaction's.
- * A write stamp (createdAt, receivedAt) is left out of `data`. The SQL itself
+ * `update` answers the row or nothing, as the mock does. A write stamp
+ * (createdAt, receivedAt) is left out of `data`. The SQL itself
  * is proven on a real Postgres (webhook-*-real-db.test.ts).
  */
 type Args = Record<string, unknown>;
@@ -18,20 +19,35 @@ type Models = Record<string, Record<string, (args?: unknown) => unknown> | undef
 
 const dialect = new PgDialect();
 
-/** `{ where }` as the mocks read it, from the SQL the condition renders to. */
+/**
+ * `{ where }` as the mocks read it, from the SQL the condition renders to.
+ * Anything it cannot read throws, so no predicate is dropped unnoticed.
+ */
 function whereOf(condition: SQL): Args {
   const { sql, params } = dialect.sqlToQuery(condition);
   const value = (n: string) => params[Number(n) - 1];
-  const [outer, subquery] = sql.split('not exists');
+  const listed = (list: string) => Array.from(list.matchAll(/\$(\d+)/g), (match) => value(match[1]!));
   const where: Args = {};
-  for (const [, column, operator, n] of Array.from(outer!.matchAll(/"\w+"\."(\w+)" (=|<=|<>) \$(\d+)/g))) {
-    where[column!] = operator === '=' ? value(n!) : { [operator === '<=' ? 'lte' : 'not']: value(n!) };
-  }
-  if (subquery) {
-    if (!subquery.includes('"Payment"."donationId" = "Donation"."id"')) throw new Error(`uncorrelated: ${sql}`);
-    const listed = Array.from(subquery.matchAll(/\$(\d+)/g), (match) => value(match[1]!));
-    where.payments = { none: { status: { in: listed } } };
-  }
+  const column = '"\\w+"\\."(\\w+)"';
+  const read = (pattern: string, take: (...groups: string[]) => void) => {
+    rest = rest.replace(new RegExp(pattern, 'g'), (_match, ...groups: string[]) => (take(...groups), ''));
+  };
+  let rest = sql;
+  read(
+    'not exists \\(select [^()]*?from "Payment" where \\("Payment"\\."donationId" = "Donation"\\."id" and "Payment"\\."status" in \\(([$\\d, ]+)\\)\\)\\)',
+    (list) => (where.payments = { none: { status: { in: listed(list!) } } }),
+  );
+  // "no value, or this one": the only OR the handler's reads use.
+  read(`\\(${column} is null or "\\w+"\\."\\1" = \\$(\\d+)\\)`, (name, n) => (where[name!] = { in: [null, value(n!)] }));
+  read(`${column} (=|<=|>=|<>|<|>) \\$(\\d+)`, (name, operator, n) => {
+    const key = { '<=': 'lte', '>=': 'gte', '<': 'lt', '>': 'gt', '<>': 'not' }[operator!];
+    where[name!] = key ? { [key]: value(n!) } : value(n!);
+  });
+  read(`${column} in \\(([$\\d, ]+)\\)`, (name, list) => (where[name!] = { in: listed(list!) }));
+  read(`${column} @> \\$(\\d+)`, (name, n) => (where[name!] = { has: value(n!) }));
+  read(`${column} is null`, (name) => (where[name!] = null));
+  read(`${column} is not null`, (name) => (where[name!] = { not: null }));
+  if (rest.replace(/\band\b|[()\s]/g, '')) throw new Error(`condition not understood: ${sql}`);
   return where;
 }
 
@@ -101,16 +117,17 @@ export function webhookDb(outer: Models) {
             // So a subquery renders as the SQL Drizzle would build.
             getSQL: () => new QueryBuilder().select(fields as never).from(table as never).where(condition).getSQL(),
             ...statement(async () => {
-              if (name === 'abuseThreshold') return model(name).findMany!();
-              if (name === 'verificationChecklistItem') return model(name).findMany!();
-              if (name === 'verificationRequest') return some(await model(name).findFirst!());
-              if (name === 'payment' && joined) return model(name).findMany!();
+              const where = condition && whereOf(condition);
+              const args = where && { where };
+              if (name === 'abuseThreshold') return model(name).findMany!(args);
+              if (name === 'verificationChecklistItem') return model(name).findMany!(args);
+              if (name === 'verificationRequest') return some(await model(name).findFirst!(args));
+              if (name === 'payment' && joined) return model(name).findMany!(args);
               if (name === 'campaign') {
-                return some(await model(name)[fields ? 'findUnique' : 'findUniqueOrThrow']!());
+                return some(await model(name)[fields ? 'findUnique' : 'findUniqueOrThrow']!(args));
               }
-              if (name === 'partnerOrganisation') return some(await model(name).findUnique!());
-              if (name === 'webhookEvent') return some(await model(name).findUniqueOrThrow!());
-              const where = whereOf(condition!);
+              if (name === 'partnerOrganisation') return some(await model(name).findUnique!(args));
+              if (name === 'webhookEvent') return some(await model(name).findUniqueOrThrow!(args));
               return some(await model(name).findUnique!(fields ? { where, select: flags(fields) } : { where }));
             }),
           };
@@ -155,8 +172,7 @@ export function webhookDb(outer: Models) {
                 if (name === 'donation' && values.paymentStatus === 'failed') {
                   return counted(await model(name).updateMany!({ where, data: values }));
                 }
-                await model(name).update!({ where, data: values });
-                return [{ id: where.id }];
+                return some(await model(name).update!({ where, data: values }));
               }),
           }),
         }),

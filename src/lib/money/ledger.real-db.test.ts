@@ -18,7 +18,7 @@ import {
   type LedgerLeg,
   type PostOptions,
 } from './ledger';
-import { ledgerConditionWithoutUncountedPayments, ledgerWhereWithoutUncountedPayments } from './counted-payment';
+import { ledgerWhereWithoutUncountedPayments } from './counted-payment';
 import { createRealDrizzleDb, TEST_DATABASE_URL, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 
 /**
@@ -241,7 +241,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
     expect(await findUnbalancedTransactions(prisma)).toEqual(expected);
   });
 
-  it('leaves out the same entries of uncounted Payments through both clients', async () => {
+  it('leaves out the entries of uncounted Payments', async () => {
     const charge = (id: string, sandbox: boolean, extra: object = {}) => ({
       id,
       provider: 'mock',
@@ -277,17 +277,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       });
       return rows.map((r) => r.memo);
     };
-    const keptDrizzle = async (scope?: Parameters<typeof ledgerConditionWithoutUncountedPayments>[1]) => {
-      const rows = await world.db
-        .select()
-        .from(ledgerEntry)
-        .where(await ledgerConditionWithoutUncountedPayments(world.db, scope))
-        .orderBy(ledgerEntry.memo);
-      return rows.map((r) => r.memo);
-    };
-
-    expect(await keptDrizzle()).toEqual(await kept());
-    expect(await keptDrizzle()).toHaveLength(6);
+    expect(await kept()).toHaveLength(6);
 
     await world.db.insert(payment).values([charge('live', false), charge('beta', true), charge('beta-other', true)]);
     const reversal = { amount: 1, reason: 'x', requestedById: 'u' };
@@ -296,10 +286,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       { id: 'refund-live', paymentId: 'live', ...reversal },
     ]);
 
-    expect(await keptDrizzle()).toEqual(['live-payment', 'live-refund', 'no-reference']);
-    expect(await keptDrizzle()).toEqual(await kept());
-    const scoped = await keptDrizzle(sql`${payment.id} = 'beta'`);
-    expect(scoped).toEqual(await kept({ id: 'beta' }));
-    expect(scoped).toEqual(['live-payment', 'live-refund', 'no-reference', 'other-sandbox-payment']);
+    expect(await kept()).toEqual(['live-payment', 'live-refund', 'no-reference']);
+    expect(await kept({ id: 'beta' })).toEqual(['live-payment', 'live-refund', 'no-reference', 'other-sandbox-payment']);
   });
 });
