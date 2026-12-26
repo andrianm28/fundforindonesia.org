@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Client } from "pg";
 import { DuplicateLedgerTransactionError, postTransaction, type LedgerLeg } from "@/lib/money/ledger";
 import { isUniqueViolation } from "@/db/errors";
@@ -201,7 +201,7 @@ let databaseCounter = 0;
  * same `public` it resolves everywhere else.
  */
 async function withPreMigrationLedger(
-  body: (ctx: { client: Client; url: string }) => Promise<void>,
+  body: (ctx: { client: Client; url: string; openDb: () => ReturnType<typeof appDrizzleOver>["db"] }) => Promise<void>,
 ): Promise<void> {
   const database = `ledger_claim_${process.pid}_${databaseCounter++}`;
   const url = databaseUrlFor(database);
@@ -210,6 +210,12 @@ async function withPreMigrationLedger(
   await admin.query(`CREATE DATABASE "${database}"`);
   const client = new Client({ connectionString: url });
   await client.connect();
+  const pools: Array<ReturnType<typeof appDrizzleOver>["pool"]> = [];
+  const openDb = () => {
+    const { db, pool } = appDrizzleOver(url);
+    pools.push(pool);
+    return db;
+  };
   try {
     for (const dir of PRE_MIGRATION_DIRS) {
       await client.query(migrationSql(dir));
@@ -222,8 +228,10 @@ async function withPreMigrationLedger(
       await client.query(LATER_LEDGER_ENTRY_COLUMNS);
     }
     await seedLedger(client);
-    await body({ client, url });
+    await body({ client, url, openDb });
   } finally {
+    // Before the DROP: it would end their idle sessions, an uncaught error.
+    await Promise.all(pools.map(endPool));
     await client.end();
     // WITH (FORCE) closes any session a client left behind, which a plain
     // DROP DATABASE refuses to do.
@@ -415,18 +423,6 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
   }, TIMEOUT);
 
   describe("and the code that has to hear about it", () => {
-    const clients: Array<ReturnType<typeof appDrizzleOver>> = [];
-
-    afterAll(async () => {
-      await Promise.all(clients.map((c) => endPool(c.pool)));
-    });
-
-    function drizzleFor(url: string) {
-      const client = appDrizzleOver(url);
-      clients.push(client);
-      return client.db;
-    }
-
     // Platform-level accounts only, so the fixture needs no Campaign row to
     // point its subject at: this is about the claim, not about subjects.
     const BALANCED: LedgerLeg[] = [
@@ -435,12 +431,12 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
     ];
 
     it("turns the database's own refusal into a duplicate, and loses nothing", async () => {
-      await withPreMigrationLedger(async ({ client, url }) => {
+      await withPreMigrationLedger(async ({ client, openDb }) => {
         // The generated client knows about legIndex, so the database has to
         // be the migrated one -- which is also the state every deployment
         // reaches.
         await client.query(CLAIM_SQL);
-        const db = drizzleFor(url);
+        const db = openDb();
         const post = () => db.transaction((tx) => postTransaction(tx, BALANCED, { merchantEntity: 'YAYASAN', transactionId: "evt-1" }));
 
         expect(await post()).toBe("evt-1");
@@ -462,9 +458,9 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
     }, TIMEOUT);
 
     it("raises an error whose shape the code above was written against", async () => {
-      await withPreMigrationLedger(async ({ client, url }) => {
+      await withPreMigrationLedger(async ({ client, openDb }) => {
         await client.query(CLAIM_SQL);
-        const db = drizzleFor(url);
+        const db = openDb();
         const legs = BALANCED.map((leg, legIndex) => ({
           account: leg.account,
           direction: leg.direction,

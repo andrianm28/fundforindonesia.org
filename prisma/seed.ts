@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { randomUUID } from 'crypto';
+import { randomInt as secureRandomInt, randomUUID } from 'crypto';
 import { count, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { insertWithContact, whereLookup } from '@/db/contact-writes';
@@ -25,7 +25,7 @@ import { lookupUserEmail } from '@/lib/contact-fields';
 // ==================== Helper Functions ====================
 
 function randomInt(min: number, max: number): number {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
+  return secureRandomInt(min, max + 1);
 }
 
 function randomElement<T>(arr: T[]): T {
