@@ -274,9 +274,10 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     const at = new Date(Date.now() - 5 * MS_PER_DAY);
     const older = new Date(at.getTime() - MS_PER_DAY);
     const deferred = await donation(campaignId, { id: 'order-a', escrowReleaseAt: older, escrowSweepDeferredAt: older });
+    // Written in the reverse of id order.
+    const third = await donation(campaignId, { id: 'order-d', escrowReleaseAt: at });
     const second = await donation(campaignId, { id: 'order-c', escrowReleaseAt: at });
     const first = await donation(campaignId, { id: 'order-z', escrowReleaseAt: older });
-    const third = await donation(campaignId, { id: 'order-d', escrowReleaseAt: at });
     const released = async () => {
       const { rows } = await real.pool.query(
         `SELECT id FROM "Payment" WHERE id LIKE 'order-%' AND "escrowReleasedAt" IS NOT NULL ORDER BY "escrowReleasedAt"`,
@@ -288,6 +289,27 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     for (const expected of [[first], [first, second], [first, second, third], [first, second, third, deferred]]) {
       expect(await escrow.releaseMaturedEscrow(undefined, new Date(), { scanLimit: 1 })).toEqual({ releasedCount: 1, consideredCount: 1 });
       expect(await released()).toEqual(expected);
+    }
+  });
+
+  it('reads the same freeze entries through either client, and refuses the same missing journal', async () => {
+    const campaignId = await makeCampaign();
+    const payment = await donation(campaignId, { providerFee: 3_333 });
+    const subject = { type: 'campaign', campaignId } as const;
+    const one = await request(subject, payment, 10_000);
+    const two = await request(subject, payment, 20_000);
+    // Another Refund's journal stays out.
+    await request(subject, payment, 30_000);
+    const sorted = (rows: object[]) => rows.map((r) => JSON.stringify(r, Object.keys(r).sort())).sort();
+    const { readRefundFreezeEntries } = await import('./refund-standing');
+
+    const viaPrisma = await prisma.$transaction((tx) => readRefundFreezeEntries(tx, [one.id, two.id]));
+    const viaDrizzle = await readRefundFreezeEntries(app.db, [one.id, two.id]);
+
+    expect(viaPrisma).toHaveLength(6);
+    expect(sorted(viaDrizzle)).toEqual(sorted(viaPrisma));
+    for (const client of [prisma, app.db]) {
+      await expect(readRefundFreezeEntries(client, [one.id, 'missing'])).rejects.toThrow('missing');
     }
   });
 
@@ -311,10 +333,32 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     const campaignId = await makeCampaign();
     const payments = [await donation(campaignId), await donation(campaignId), await donation(campaignId)];
 
+    // The loser stops at its claim; it never reaches the ledger.
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     const [a, b] = await Promise.all([escrow.releaseMaturedEscrow(), escrow.releaseMaturedEscrow()]);
 
     expect(a.releasedCount + b.releasedCount).toBe(3);
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
     for (const payment of payments) expect(await releaseOf(payment)).toHaveLength(2);
+  });
+
+  it('does not stamp a deferred Payment that was released before the stamp landed', async () => {
+    const campaignId = await makeCampaign();
+    const payment = await donation(campaignId);
+    await request({ type: 'campaign', campaignId }, payment, 10_000);
+    const holder = await real.pool.connect();
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM "Payment" WHERE id = $1 FOR UPDATE', [payment]);
+    const sweep = escrow.releaseMaturedEscrow();
+    expect(await blockedStatements(real.pool, 1, sweep)).toEqual([expect.stringMatching(/^update "Payment"/i)]);
+    await holder.query('UPDATE "Payment" SET "escrowReleasedAt" = now() WHERE id = $1', [payment]);
+    await holder.query('COMMIT');
+    holder.release();
+
+    await sweep;
+    expect((await paymentRow(payment)).escrowSweepDeferredAt).toBeNull();
   });
 
   it('waits for a Refund being requested on the Campaign, then defers for it', async () => {
