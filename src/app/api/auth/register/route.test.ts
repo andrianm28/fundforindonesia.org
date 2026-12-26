@@ -144,7 +144,7 @@ describe('POST /api/auth/register', () => {
 
     expect(res.status).toBe(201);
     expect(hashPassword).not.toHaveBeenCalled();
-    expect(inserted('User')[0].password).toBeNull();
+    expect(inserted('User')[0].passwordHash).toBeNull();
   });
 
   // A password typed at registration was typed by whoever typed the address,
@@ -158,7 +158,7 @@ describe('POST /api/auth/register', () => {
     expect(res.status).toBe(201);
     expect(hashPassword).not.toHaveBeenCalled();
     const [data] = inserted('User');
-    expect(data.password).toBeNull();
+    expect(data.passwordHash).toBeNull();
     // Sealed, not stored in the clear (ADR 0012).
     expect(data).not.toHaveProperty('email');
     expect(data.emailHmac).toBeDefined();

@@ -750,7 +750,8 @@ export const fundraisingPermit = pgTable("FundraisingPermit", {
 export const user = pgTable("User", {
 	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
-	password: text(),
+	// Always a hash, never the password itself; null when the account has none.
+	passwordHash: text("password"),
 	avatar: text(),
 	donationBalance: integer().default(0).notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),

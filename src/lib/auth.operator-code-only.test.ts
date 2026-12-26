@@ -57,7 +57,7 @@ describe("operator authority on a live session", () => {
     } as never);
 
   beforeEach(() => {
-    findUnique.mockResolvedValue({ password: null, userAssignments: [{ assignment: "ADMIN" }] });
+    findUnique.mockResolvedValue({ passwordHash: null, userAssignments: [{ assignment: "ADMIN" }] });
   });
 
   it("records how the session was signed in", async () => {

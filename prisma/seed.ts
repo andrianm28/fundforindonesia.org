@@ -270,7 +270,7 @@ async function main() {
       existing ??
       (await insertWithContact(db, 'user', {
         name: userData.name,
-        password,
+        passwordHash: password,
         avatar: userData.avatar,
         donationBalance: userData.seededAs === 'donor' ? randomInt(50000, 500000) : 0,
         email: userData.email,

@@ -90,7 +90,7 @@ async function seeded(id: string): Promise<boolean> {
 type NewUser = Parameters<typeof insertWithContact<'user'>>[2] & { id: string };
 
 /** Create the account unless it is there; a rerun writes `update` to it, when given. */
-async function upsertUser(create: NewUser, update?: { password: string; emailVerifiedAt?: null }, assignment?: Assignment) {
+async function upsertUser(create: NewUser, update?: { passwordHash: string; emailVerifiedAt?: null }, assignment?: Assignment) {
   if (await seeded(create.id)) {
     if (update) await updateWithContact(db, 'user', eq(user.id, create.id), update);
     return;
@@ -119,13 +119,13 @@ async function main() {
   // never re-grants an assignment.
   const operatorPasswordHash = await hashPassword(operatorPassword(), PASSWORD_HASH_COST);
   await upsertUser(
-    { id: 'e2e-verifier', name: 'E2E Verifier', password: operatorPasswordHash, email: VERIFIER_EMAIL },
-    { password: operatorPasswordHash },
+    { id: 'e2e-verifier', name: 'E2E Verifier', passwordHash: operatorPasswordHash, email: VERIFIER_EMAIL },
+    { passwordHash: operatorPasswordHash },
     Assignment.VERIFIER,
   );
   await upsertUser(
-    { id: 'e2e-admin', name: 'E2E Admin', password: operatorPasswordHash, email: ADMIN_EMAIL },
-    { password: operatorPasswordHash },
+    { id: 'e2e-admin', name: 'E2E Admin', passwordHash: operatorPasswordHash, email: ADMIN_EMAIL },
+    { passwordHash: operatorPasswordHash },
     Assignment.ADMIN,
   );
 
@@ -214,7 +214,7 @@ async function main() {
     ['e2e-edit-fundraiser', 'E2E Edit Fundraiser', EDIT_FUNDRAISER_EMAIL],
     ['e2e-kabar-fundraiser', 'E2E Kabar Fundraiser', KABAR_FUNDRAISER_EMAIL],
   ] as const) {
-    await upsertUser({ id, name, password: operatorPasswordHash, email }, { password: operatorPasswordHash });
+    await upsertUser({ id, name, passwordHash: operatorPasswordHash, email }, { passwordHash: operatorPasswordHash });
   }
   await db
     .insert(campaign)
@@ -345,11 +345,11 @@ async function main() {
     {
       id: 'e2e-csr-unverified',
       name: 'Orang Baru',
-      password: operatorPasswordHash,
+      passwordHash: operatorPasswordHash,
       emailVerifiedAt: null,
       email: CSR_ALPHA_UNVERIFIED_EMAIL,
     },
-    { password: operatorPasswordHash, emailVerifiedAt: null },
+    { passwordHash: operatorPasswordHash, emailVerifiedAt: null },
   );
   for (const [key, domain, email, needs, name] of [
     ['alpha', CSR_ALPHA_DOMAIN, CSR_ALPHA_EMAIL, CSR_ALPHA_NEEDS, 'E2E Alpha'],
@@ -363,11 +363,11 @@ async function main() {
       {
         id: `e2e-csr-${key}`,
         name: `${name} Member`,
-        password: operatorPasswordHash,
+        passwordHash: operatorPasswordHash,
         emailVerifiedAt: new Date('2026-10-01T00:00:00Z'),
         email,
       },
-      { password: operatorPasswordHash },
+      { passwordHash: operatorPasswordHash },
     );
     await db
       .insert(companyMembership)
