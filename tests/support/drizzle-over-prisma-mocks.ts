@@ -4,7 +4,9 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 /**
  * `db` from @/db for a route test that says what the database answers with one
  * vi.fn per question, in the `{ where }` / `{ where, data }` shape: a select of
- * a table is its `findUnique`, an insert its `create`, an update its `update`.
+ * a table is its `findUnique` (an ordered one its `findMany`, a grouped one its
+ * `groupBy`, a `{ total }` one its `count`), an insert its `create`, an update
+ * its `update`.
  * A creator selected after a write is the `creator` of the row the write's mock
  * returned. A lock or an update outside `transaction` throws. The route's real SQL is proven on a real Postgres
  * (campaign-writes.real-db.test.ts).
@@ -31,15 +33,29 @@ export function drizzleOverPrismaMocks(mocks: () => ModelMocks) {
     then: (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) => run().then(resolve, reject),
   });
   const client = (inTransaction: boolean) => ({
-    select: () => ({
-      from: (table: Table) => ({
-        where: (condition: SQL) =>
-          statement(async () => {
-            const model = modelOf(table);
+    select: (fields: Record<string, unknown> = {}) => ({
+      from: (table: Table) => {
+        const model = modelOf(table);
+        let condition: SQL;
+        let listed = false;
+        let grouped = false;
+        const chain = {
+          where: (where: SQL) => ((condition = where), chain),
+          leftJoin: () => chain,
+          groupBy: () => ((grouped = true), chain),
+          orderBy: () => ((listed = true), chain),
+          limit: () => chain,
+          offset: () => chain,
+          ...statement(async () => {
             if (model === 'user') return one(written?.creator ?? { name: 'Fundraiser' });
+            if (grouped) return ((await mocks()[model]!.groupBy!()) ?? []) as unknown[];
+            if (listed) return ((await mocks()[model]!.findMany!({ where: equalities(condition) })) ?? []) as unknown[];
+            if ('total' in fields) return [{ total: await mocks()[model]!.count!() }];
             return one(await mocks()[model]?.findUnique({ where: equalities(condition) }));
           }),
-      }),
+        };
+        return chain;
+      },
     }),
     insert: (table: Table) => ({
       values: (data: unknown) => ({

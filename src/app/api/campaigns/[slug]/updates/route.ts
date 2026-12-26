@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, campaignUpdate } from '@/db/schema';
 import { campaignNotFound, findViewableCampaign } from '@/lib/campaign-visibility-route';
 import { getServerSession } from '@/lib/auth';
 import { isPubliclyViewable } from '@/lib/campaign-visibility';
@@ -23,6 +25,18 @@ const createUpdateSchema = z.object({
 // cannot do.
 export const dynamic = 'force-dynamic';
 
+/** The columns an update is answered with. */
+const UPDATE_COLUMNS = {
+  id: campaignUpdate.id,
+  title: campaignUpdate.title,
+  content: campaignUpdate.content,
+  images: campaignUpdate.images,
+  createdAt: campaignUpdate.createdAt,
+};
+
+/** A list column may be NULL in Postgres; it reads as empty. */
+const withImages = <T extends { images: string[] | null }>(row: T) => ({ ...row, images: row.images ?? [] });
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
@@ -31,8 +45,10 @@ export async function GET(
     const { slug } = await params;
     const { searchParams } = new URL(request.url);
 
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '10', 10)));
+    // Text that is no number falls back to the default: Drizzle drops a NaN
+    // LIMIT without an error, which would answer with every row.
+    const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '', 10) || 10));
     const skip = (page - 1) * limit;
 
     // An unapproved Campaign is private to its Fundraiser, Verifiers and
@@ -40,25 +56,19 @@ export async function GET(
     const campaign = await findViewableCampaign(slug);
     if (!campaign) return campaignNotFound();
 
-    const [updates, total] = await Promise.all([
-      prisma.campaignUpdate.findMany({
-        where: { campaignId: campaign.id },
-        select: {
-          id: true,
-          title: true,
-          content: true,
-          images: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      prisma.campaignUpdate.count({ where: { campaignId: campaign.id } }),
+    const [updates, [{ total }]] = await Promise.all([
+      db
+        .select(UPDATE_COLUMNS)
+        .from(campaignUpdate)
+        .where(eq(campaignUpdate.campaignId, campaign.id))
+        .orderBy(desc(campaignUpdate.createdAt))
+        .limit(limit)
+        .offset(skip),
+      db.select({ total: count() }).from(campaignUpdate).where(eq(campaignUpdate.campaignId, campaign.id)),
     ]);
 
     return campaign.respond({
-      updates,
+      updates: updates.map(withImages),
       total,
       page,
       limit,
@@ -90,10 +100,14 @@ export async function POST(
     }
 
     // Resolve campaign by slug
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, creatorId: true, lifecycleStatus: true },
-    });
+    const [campaign] = await db
+      .select({
+        id: campaignTable.id,
+        creatorId: campaignTable.creatorId,
+        lifecycleStatus: campaignTable.lifecycleStatus,
+      })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
 
     if (!campaign) {
       return campaignNotFound();
@@ -132,26 +146,16 @@ export async function POST(
     const { title, content, images } = result.data;
 
     // Create campaign update
-    const update = await prisma.campaignUpdate.create({
-      data: {
-        title,
-        content,
-        images,
-        campaignId: campaign.id,
-      },
-      select: {
-        id: true,
-        title: true,
-        content: true,
-        images: true,
-        createdAt: true,
-      },
-    });
+    const [created] = await db
+      .insert(campaignUpdate)
+      .values({ title, content, images, campaignId: campaign.id, createdAt: new Date() })
+      .returning(UPDATE_COLUMNS);
+    const update = withImages(created!);
 
     // Donors are told after the update is saved, and not waited for: a long
     // Donor list must not hold this request, and a failed email never undoes
     // the update (the notifier logs its own failures and never rejects).
-    void notifyDonorsOfCampaignUpdate(prisma, { updateId: update.id });
+    void notifyDonorsOfCampaignUpdate(db, { updateId: update.id });
 
     return NextResponse.json(update, { status: 201 });
   } catch (error) {

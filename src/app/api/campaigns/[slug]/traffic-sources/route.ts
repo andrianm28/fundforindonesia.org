@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, eq, notExists } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation, payment } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { effectiveStatus } from '@/lib/campaign-lifecycle';
@@ -27,10 +29,15 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ sl
   try {
     const { slug } = await context.params;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, creatorId: true, lifecycleStatus: true, deadline: true },
-    });
+    const [campaign] = await db
+      .select({
+        id: campaignTable.id,
+        creatorId: campaignTable.creatorId,
+        lifecycleStatus: campaignTable.lifecycleStatus,
+        deadline: campaignTable.deadline,
+      })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
     if (!campaign) return campaignNotFound();
 
     const session = await getServerSession();
@@ -45,18 +52,24 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ sl
     );
     if (refusal) return refusal;
 
-    const grouped = await prisma.donation.groupBy({
-      by: ['trafficSource'],
+    const sources = await db
+      .select({ source: donation.trafficSource, count: count() })
+      .from(donation)
       // Real Donations only, the same rule as the headline count in
       // campaigns/[slug]/route.ts: a beta (sandbox) Payment is a test (PAY-06).
-      where: { campaignId: campaign.id, paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-      _count: { _all: true },
-    });
-
-    const sources = grouped.map((row) => ({
-      source: row.trafficSource,
-      count: row._count._all,
-    }));
+      .where(
+        and(
+          eq(donation.campaignId, campaign.id),
+          eq(donation.paymentStatus, 'confirmed'),
+          notExists(
+            db
+              .select({ id: payment.id })
+              .from(payment)
+              .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
+          ),
+        ),
+      )
+      .groupBy(donation.trafficSource);
 
     return NextResponse.json({ sources });
   } catch (error) {

@@ -769,6 +769,9 @@ export function makeCampaignDb(
       KindAuthorisation: () => getData().kindAuthorisations,
       User: () => users,
       AbuseThreshold: () => abuseThresholds,
+      // As on the Prisma face: no Payment is seeded, so no beta Gross.
+      Payment: () => [],
+      Donation: () => [],
     };
     // Usage Reports are seeded with what their Payout and Campaign say.
     const reports = seed.usageReports ?? [];

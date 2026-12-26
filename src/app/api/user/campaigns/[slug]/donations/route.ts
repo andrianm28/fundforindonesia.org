@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, desc, eq, notExists } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation, payment, user } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { campaignNotFound, PRIVATE_CACHE_CONTROL } from '@/lib/campaign-visibility-route';
 
@@ -28,38 +30,44 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, creatorId: true },
-    });
+    const [campaign] = await db
+      .select({ id: campaignTable.id, creatorId: campaignTable.creatorId })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
     if (!campaign || campaign.creatorId !== session.user.id) return campaignNotFound();
 
     const { searchParams } = new URL(request.url);
     const page = Math.min(100_000, Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
     const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '10', 10) || 10));
 
-    const where = {
-      campaignId: campaign.id,
-      paymentStatus: 'confirmed',
-      payments: { none: { sandbox: true } },
-    };
+    const where = and(
+      eq(donation.campaignId, campaign.id),
+      eq(donation.paymentStatus, 'confirmed'),
+      notExists(
+        db
+          .select({ id: payment.id })
+          .from(payment)
+          .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
+      ),
+    );
 
-    const [donations, total] = await Promise.all([
-      prisma.donation.findMany({
-        where,
-        select: {
-          id: true,
-          amount: true,
-          isAnonymous: true,
-          createdAt: true,
-          donor: { select: { name: true } },
-          guestName: true,
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.donation.count({ where }),
+    const [donations, [{ total }]] = await Promise.all([
+      db
+        .select({
+          id: donation.id,
+          amount: donation.amount,
+          isAnonymous: donation.isAnonymous,
+          createdAt: donation.createdAt,
+          donor: { name: user.name },
+          guestName: donation.guestName,
+        })
+        .from(donation)
+        .leftJoin(user, eq(user.id, donation.donorId))
+        .where(where)
+        .orderBy(desc(donation.createdAt))
+        .limit(limit)
+        .offset((page - 1) * limit),
+      db.select({ total: count() }).from(donation).where(where),
     ]);
 
     const response = NextResponse.json({

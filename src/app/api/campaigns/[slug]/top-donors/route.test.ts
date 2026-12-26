@@ -1,17 +1,17 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({ prisma: { donation: { findMany: vi.fn() } } }));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
 vi.mock('@/lib/campaign-visibility-route', () => ({
   findViewableCampaign: vi.fn(),
   campaignNotFound: vi.fn(() => NextResponse.json({ code: 'NOT_FOUND' }, { status: 404 })),
 }));
 
 import { GET } from './route';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../../tests/support/db-double';
 import { findViewableCampaign } from '@/lib/campaign-visibility-route';
 
-const findMany = prisma.donation.findMany as unknown as Mock;
+const findMany = statements.select;
 const viewable = findViewableCampaign as unknown as Mock;
 const call = () =>
   GET(new NextRequest('http://localhost:3000/api/campaigns/banjir/top-donors'), {

@@ -1,6 +1,8 @@
 import { isBetaSandbox } from '@/lib/deploy-environment';
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { payout, usageReport } from '@/db/schema';
 import { campaignNotFound, findViewableCampaign } from '@/lib/campaign-visibility-route';
 
 // Rendered per request: an unapproved Campaign's answer depends on who asks
@@ -32,35 +34,45 @@ export async function GET(
     // FFI-07a: "tampil publik ... sejak dikirim"). Never submittedById or
     // disputedById: those name a person, and this route answers to anyone,
     // signed in or not.
-    const payouts = await prisma.payout.findMany({
+    const payouts = await db
+      .select({
+        id: payout.id,
+        amount: payout.amount,
+        description: payout.description,
+        createdAt: payout.createdAt,
+        sandbox: payout.sandbox,
+        usageReport: {
+          id: usageReport.id,
+          narrative: usageReport.narrative,
+          lineItems: usageReport.lineItems,
+          beneficiaryCount: usageReport.beneficiaryCount,
+          photos: usageReport.photos,
+          createdAt: usageReport.createdAt,
+          disputedAt: usageReport.disputedAt,
+          disputedReason: usageReport.disputedReason,
+        },
+      })
+      .from(payout)
+      // At most one report per Payout (unique `payoutId`), so no row repeats.
+      .leftJoin(usageReport, eq(usageReport.payoutId, payout.id))
       // Real disbursements only, except while the beta marker is on, when the
       // simulated ones show too, each flagged `sandbox` so the page marks it UJI
       // (ticket 94). Once the marker is gone they are left out for good.
-      where: { campaignId: campaign.id, status: 'COMPLETED', ...(isBetaSandbox() ? {} : { sandbox: false }) },
-      select: {
-        id: true,
-        amount: true,
-        description: true,
-        createdAt: true,
-        sandbox: true,
-        usageReport: {
-          select: {
-            id: true,
-            narrative: true,
-            lineItems: true,
-            beneficiaryCount: true,
-            photos: true,
-            createdAt: true,
-            disputedAt: true,
-            disputedReason: true,
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+      .where(
+        and(
+          eq(payout.campaignId, campaign.id),
+          eq(payout.status, 'COMPLETED'),
+          isBetaSandbox() ? undefined : eq(payout.sandbox, false),
+        ),
+      )
+      .orderBy(desc(payout.createdAt));
 
     return campaign.respond({
-      disbursements: payouts,
+      disbursements: payouts.map((row) => ({
+        ...row,
+        // A list column may be NULL in Postgres; it reads as empty.
+        usageReport: row.usageReport && { ...row.usageReport, photos: row.usageReport.photos ?? [] },
+      })),
     });
   } catch (error) {
     console.error('Error fetching campaign disbursements:', error);

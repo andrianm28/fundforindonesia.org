@@ -1,5 +1,7 @@
-import type { Prisma } from '@/generated/prisma/client';
-import { countedPaymentWhere } from '@/lib/money/counted-payment';
+import { and, asc, desc, eq, exists } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { donation, payment, user } from '@/db/schema';
+import { countedPaymentCondition } from '@/lib/money/counted-payment';
 
 /**
  * "Donatur teratas" on the Campaign page (PKS Pasal 3.7b): the largest
@@ -25,26 +27,34 @@ export interface TopDonor {
 }
 
 export async function topDonorsForCampaign(
-  db: Pick<Prisma.TransactionClient, 'donation'>,
+  db: DrizzleReader,
   campaignId: string,
   limit: number = TOP_DONORS_LIMIT,
 ): Promise<TopDonor[]> {
-  const rows = await db.donation.findMany({
-    where: {
-      campaignId,
-      paymentStatus: 'confirmed',
-      payments: { some: { status: 'PAID', ...countedPaymentWhere() } },
-    },
-    select: {
-      amount: true,
-      isAnonymous: true,
-      guestName: true,
-      donor: { select: { name: true } },
-    },
+  const rows = await db
+    .select({
+      amount: donation.amount,
+      isAnonymous: donation.isAnonymous,
+      guestName: donation.guestName,
+      donor: { name: user.name },
+    })
+    .from(donation)
+    .leftJoin(user, eq(user.id, donation.donorId))
+    .where(
+      and(
+        eq(donation.campaignId, campaignId),
+        eq(donation.paymentStatus, 'confirmed'),
+        exists(
+          db
+            .select({ id: payment.id })
+            .from(payment)
+            .where(and(eq(payment.donationId, donation.id), eq(payment.status, 'PAID'), countedPaymentCondition())),
+        ),
+      ),
+    )
     // The earlier Donation wins a tie, so the list does not reshuffle.
-    orderBy: [{ amount: 'desc' }, { createdAt: 'asc' }],
-    take: limit,
-  });
+    .orderBy(desc(donation.amount), asc(donation.createdAt))
+    .limit(limit);
 
   return rows.map((row, index) => ({
     rank: index + 1,

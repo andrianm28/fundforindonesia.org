@@ -56,8 +56,8 @@ vi.mock('@/db', async () => {
     db: {
       ...writes,
       query: reads.query,
-      select: () => ({
-        from: (table: never) => ({ ...reads.select().from(), ...writes.select().from(table) }),
+      select: (fields?: Record<string, unknown>) => ({
+        from: (table: never) => ({ ...reads.select().from(), ...writes.select(fields).from(table) }),
       }),
     },
   };

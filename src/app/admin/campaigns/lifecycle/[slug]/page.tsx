@@ -1,6 +1,13 @@
 import { notFound } from 'next/navigation';
+import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
+import {
+  campaign as campaignTable,
+  campaignFlag,
+  campaignStatusChange,
+  cancellationRequest,
+  user as userTable,
+} from '@/db/schema';
 import { effectiveStatus, SUSPENDABLE, URGENT_SETTABLE_FROM } from '@/lib/campaign-lifecycle';
 import { Assignment, CampaignStatusChangeAction, CancellationRequestStatus } from '@/generated/prisma/client';
 import { CampaignStatusBadge } from '@/components/campaign/CampaignStatusBadge';
@@ -55,19 +62,19 @@ export default async function AdminCampaignLifecyclePage({ params }: RouteContex
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: {
-      id: true,
-      slug: true,
-      title: true,
-      lifecycleStatus: true,
-      deadline: true,
-      creatorId: true,
-      isUrgent: true,
-      rejectionFinal: true,
-    },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      slug: campaignTable.slug,
+      title: campaignTable.title,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+      creatorId: campaignTable.creatorId,
+      isUrgent: campaignTable.isUrgent,
+      rejectionFinal: campaignTable.rejectionFinal,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     notFound();
   }
@@ -76,25 +83,48 @@ export default async function AdminCampaignLifecyclePage({ params }: RouteContex
   const status = effectiveStatus(campaign, now);
   const isOwnCampaign = actorId === campaign.creatorId;
 
-  const [openFlags, pendingCancellationRequest, latestSuspension, history] = await Promise.all([
+  const [openFlags, [pendingCancellationRequest], [latestSuspension], history] = await Promise.all([
     isOwnCampaign
       ? Promise.resolve([])
-      : prisma.campaignFlag.findMany({
-          where: { campaignId: campaign.id, resolution: null },
-          select: { id: true, reason: true, createdAt: true, verifier: { select: { name: true } } },
-          orderBy: { createdAt: 'asc' },
-        }),
-    prisma.cancellationRequest.findFirst({
-      where: { campaignId: campaign.id, status: CancellationRequestStatus.PENDING },
-      select: { id: true, reason: true, requestedBy: { select: { name: true } } },
-    }),
+      : db
+          .select({
+            id: campaignFlag.id,
+            reason: campaignFlag.reason,
+            createdAt: campaignFlag.createdAt,
+            verifier: { name: userTable.name },
+          })
+          .from(campaignFlag)
+          .innerJoin(userTable, eq(userTable.id, campaignFlag.verifierId))
+          .where(and(eq(campaignFlag.campaignId, campaign.id), isNull(campaignFlag.resolution)))
+          .orderBy(asc(campaignFlag.createdAt)),
+    db
+      .select({
+        id: cancellationRequest.id,
+        reason: cancellationRequest.reason,
+        requestedBy: { name: userTable.name },
+      })
+      .from(cancellationRequest)
+      .innerJoin(userTable, eq(userTable.id, cancellationRequest.requestedById))
+      .where(
+        and(
+          eq(cancellationRequest.campaignId, campaign.id),
+          eq(cancellationRequest.status, CancellationRequestStatus.PENDING),
+        ),
+      )
+      .limit(1),
     status === 'SUSPENDED'
-      ? prisma.campaignStatusChange.findFirst({
-          where: { campaignId: campaign.id, action: CampaignStatusChangeAction.SUSPENDED },
-          orderBy: { createdAt: 'desc' },
-          select: { actorId: true },
-        })
-      : Promise.resolve(null),
+      ? db
+          .select({ actorId: campaignStatusChange.actorId })
+          .from(campaignStatusChange)
+          .where(
+            and(
+              eq(campaignStatusChange.campaignId, campaign.id),
+              eq(campaignStatusChange.action, CampaignStatusChangeAction.SUSPENDED),
+            ),
+          )
+          .orderBy(desc(campaignStatusChange.createdAt))
+          .limit(1)
+      : Promise.resolve([]),
     loadCampaignStatusHistory(db, campaign.id),
   ]);
 

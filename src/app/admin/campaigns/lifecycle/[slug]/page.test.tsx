@@ -1,16 +1,7 @@
 import { render, screen, cleanup, within } from '@testing-library/react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    campaignFlag: { findMany: vi.fn() },
-    cancellationRequest: { findFirst: vi.fn() },
-    campaignStatusChange: { findFirst: vi.fn() },
-  },
-}));
-
-// The status history is read through `db`.
+// Every read goes through `db`; `reads` below answers each select by its table.
 vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('@/lib/auth', () => ({
@@ -24,10 +15,28 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { rendered, statements } from '../../../../../../tests/support/db-double';
 import AdminCampaignLifecyclePage from './page';
+
+const reads = {
+  campaign: { findUnique: vi.fn() },
+  campaignFlag: { findMany: vi.fn() },
+  cancellationRequest: { findFirst: vi.fn() },
+  campaignStatusChange: { findFirst: vi.fn() },
+  history: vi.fn(),
+};
+const one = (row: unknown) => (row ? [row] : []);
+
+beforeEach(() => {
+  statements.select.mockImplementation(async ({ table, fields }) => {
+    if (table === 'Campaign') return one(await reads.campaign.findUnique());
+    if (table === 'CampaignFlag') return reads.campaignFlag.findMany();
+    if (table === 'CancellationRequest') return one(await reads.cancellationRequest.findFirst());
+    if (Object.keys(fields!).join() === 'actorId') return one(await reads.campaignStatusChange.findFirst());
+    return reads.history();
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -59,7 +68,7 @@ function flagRow(overrides: Record<string, unknown> = {}) {
 describe('AdminCampaignLifecyclePage (ticket 25)', () => {
   it('404s when the Campaign does not exist', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(null);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(null);
 
     await expect(
       AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'nope' }) }),
@@ -68,24 +77,24 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
   it('shows the Campaign, its open Flags, and the suspend form for an effectively ACTIVE Campaign', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
 
     render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
 
     expect(screen.getByText('Sumur untuk Desa')).toBeDefined();
     expect(screen.getByText('Laporan donatur mencurigakan.')).toBeDefined();
     expect(screen.getByLabelText(/alasan suspension/i)).toBeDefined();
-    expect(prisma.campaignStatusChange.findFirst).not.toHaveBeenCalled();
+    expect(reads.campaignStatusChange.findFirst).not.toHaveBeenCalled();
   });
 
   it('shows the Campaign\'s status history, oldest first, with who acted and why (PKS pasal 3.4)', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
-    statements.select.mockResolvedValueOnce([
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
+    reads.history.mockResolvedValueOnce([
       { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-10-01T01:00:00Z'), actorName: 'Siti' },
       { id: 'c2', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-10-02T01:00:00Z'), actorName: 'Budi' },
     ]);
@@ -94,18 +103,17 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
     const history = screen.getByRole('region', { name: 'Riwayat Status' });
     expect(within(history).getAllByRole('listitem').map((li) => li.querySelector('p')?.textContent)).toEqual(['Diajukan', 'Disetujui']);
-    const [statement] = statements.select.mock.lastCall!;
-    expect(statement.table).toBe('CampaignStatusChange');
+    const statement = statements.select.mock.calls.map(([s]) => s).find((s) => s.table === 'CampaignStatusChange')!;
     expect(rendered(statement.where).params).toEqual(['campaign-1']);
   });
 
   it('badges a Campaign the Verifier rejected for good as Ditolak, and a revisable one as Perlu revisi', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
 
     for (const [rejectionFinal, label] of [[true, 'Ditolak'], [false, 'Perlu revisi']] as const) {
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus: 'REJECTED', rejectionFinal } as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus: 'REJECTED', rejectionFinal } as never);
       const { unmount } = render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
       expect(screen.getByText(label)).toBeDefined();
       unmount();
@@ -114,13 +122,13 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
   it('shows the lift form for a SUSPENDED Campaign, looking up who imposed it', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...ACTIVE_CAMPAIGN,
       lifecycleStatus: 'SUSPENDED',
     } as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
 
     render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
 
@@ -129,13 +137,13 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
   it('shows a note instead of the lift form for the Admin who imposed the Suspension', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-9', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...ACTIVE_CAMPAIGN,
       lifecycleStatus: 'SUSPENDED',
     } as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
 
     render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
 
@@ -145,9 +153,9 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
   it('shows a pending Cancellation request with its Fundraiser reason', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue({
       id: 'req-1',
       reason: 'Sudah tidak butuh dana lagi.',
       requestedBy: { name: 'Budi' },
@@ -160,9 +168,9 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 
   it('shows a note instead of any action form when the Admin is this Campaign\'s own Fundraiser', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'fundraiser-1', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
 
     render(await AdminCampaignLifecyclePage({ params: Promise.resolve({ slug: 'sumur-desa' }) }));
 
@@ -180,8 +188,8 @@ describe('AdminCampaignLifecyclePage (ticket 25)', () => {
 describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', () => {
   function asAdmin(id = 'admin-2') {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id, assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.cancellationRequest.findFirst).mockResolvedValue(null);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findFirst).mockResolvedValue(null);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([] as never);
   }
 
   async function renderPage() {
@@ -190,8 +198,8 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it('shows each open Flag with the Verifier who raised it and when, in WIB', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([
       flagRow(),
       flagRow({ id: 'flag-2', reason: 'Rekening tidak cocok.', createdAt: new Date('2026-10-08T01:00:00.000Z'), verifier: { name: 'Dewi' } }),
     ] as never);
@@ -208,19 +216,21 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it('asks only for the Flags still open on this Campaign', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
 
     await renderPage();
 
-    expect(prisma.campaignFlag.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { campaignId: 'campaign-1', resolution: null } }),
-    );
+    const flags = statements.select.mock.calls.map(([s]) => s).find((s) => s.table === 'CampaignFlag')!;
+    expect(rendered(flags.where)).toEqual({
+      sql: '("CampaignFlag"."campaignId" = $1 and "CampaignFlag"."resolution" is null)',
+      params: ['campaign-1'],
+    });
   });
 
   it('lists the open Flags of a Campaign that has since been cancelled, so they can still be dismissed', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus: 'CANCELLED' } as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus: 'CANCELLED' } as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
 
     await renderPage();
 
@@ -230,8 +240,8 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it("does not hand an Admin the Verifier's Flags on their own Campaign", async () => {
     asAdmin('fundraiser-1');
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
-    vi.mocked(prisma.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaignFlag.findMany).mockResolvedValue([flagRow()] as never);
 
     await renderPage();
 
@@ -242,7 +252,7 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it('offers to set Urgent on an Active Campaign that is not Urgent', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue(ACTIVE_CAMPAIGN as never);
 
     await renderPage();
 
@@ -252,7 +262,7 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it('offers to clear Urgent on an Urgent Campaign', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, isUrgent: true } as never);
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, isUrgent: true } as never);
 
     await renderPage();
 
@@ -265,7 +275,7 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
   // clear either, so no Urgent control at all.
   it('offers no Urgent control on an Active Campaign past its deadline that is not Urgent', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...ACTIVE_CAMPAIGN,
       deadline: new Date('2020-01-01T00:00:00.000Z'),
       isUrgent: false,
@@ -278,7 +288,7 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
 
   it('still offers to clear Urgent once the deadline has passed, though Urgent can no longer be set', async () => {
     asAdmin();
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
+    vi.mocked(reads.campaign.findUnique).mockResolvedValue({
       ...ACTIVE_CAMPAIGN,
       deadline: new Date('2020-01-01T00:00:00.000Z'),
       isUrgent: true,
@@ -294,8 +304,8 @@ describe('AdminCampaignLifecyclePage -- Flags and Urgent (rilis-1-benda 66)', ()
     'offers no Urgent control on a %s Campaign that is not Urgent',
     async (lifecycleStatus) => {
       asAdmin();
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus } as never);
-      vi.mocked(prisma.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
+      vi.mocked(reads.campaign.findUnique).mockResolvedValue({ ...ACTIVE_CAMPAIGN, lifecycleStatus } as never);
+      vi.mocked(reads.campaignStatusChange.findFirst).mockResolvedValue({ actorId: 'admin-9' } as never);
 
       await renderPage();
 

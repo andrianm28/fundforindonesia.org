@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { supportedCampaignsForDonor, incomeSummaryForFundraiser } from './donation-summaries';
+import { supportedCampaignsForDonor } from './donation-summaries';
 
 /**
  * PKS 3.8-3.9. Only settled ("confirmed", the PAID of CONTEXT.md) Donations
@@ -15,14 +15,12 @@ function fakeDb(rows: Row[], campaigns: Array<{ id: string; slug: string; title:
     const w = args.where as {
       donorId?: string;
       paymentStatus?: string;
-      campaignId?: { in: string[] };
-      payments?: { some: { sandbox: boolean } };
+            payments?: { some: { sandbox: boolean } };
     };
     const matched = rows.filter(
       (r) =>
         (w.donorId === undefined || r.donorId === w.donorId) &&
         (w.paymentStatus === undefined || r.paymentStatus === w.paymentStatus) &&
-        (w.campaignId === undefined || w.campaignId.in.includes(r.campaignId)) &&
         (w.payments === undefined || !!r.sandboxOnly === w.payments.some.sandbox),
     );
     const byCampaign = new Map<string, { sum: number; count: number }>();
@@ -32,9 +30,9 @@ function fakeDb(rows: Row[], campaigns: Array<{ id: string; slug: string; title:
     }
     return [...byCampaign].map(([campaignId, v]) => ({ campaignId, _sum: { amount: v.sum }, _count: { _all: v.count } }));
   });
-  const findMany = vi.fn(async (args: { where: { id?: { in: string[] }; creatorId?: string } }) =>
+  const findMany = vi.fn(async (args: { where: { id: { in: string[] } } }) =>
     campaigns.filter(
-      (c) => (args.where.id === undefined || args.where.id.in.includes(c.id)) && (args.where.creatorId === undefined || c.creatorId === args.where.creatorId),
+      (c) => args.where.id.in.includes(c.id),
     ),
   );
   return { donation: { groupBy }, campaign: { findMany } } as never;
@@ -88,30 +86,5 @@ describe('supportedCampaignsForDonor', () => {
   });
 });
 
-describe('incomeSummaryForFundraiser', () => {
-  it('totals settled Donations per Campaign and overall, for the Fundraiser own Campaigns only', async () => {
-    const db = fakeDb(
-      [
-        { campaignId: 'c1', donorId: 'a', paymentStatus: 'confirmed', amount: 100_000 },
-        { campaignId: 'c1', donorId: 'b', paymentStatus: 'confirmed', amount: 40_000 },
-        { campaignId: 'c1', donorId: 'c', paymentStatus: 'pending', amount: 5_000_000 },
-        { campaignId: 'c2', donorId: 'a', paymentStatus: 'failed', amount: 5_000_000 },
-        { campaignId: 'c3', donorId: 'a', paymentStatus: 'confirmed', amount: 7_000_000 },
-        { campaignId: 'c1', donorId: 'd', paymentStatus: 'confirmed', amount: 3_000_000, sandboxOnly: true },
-      ],
-      campaigns,
-    );
-
-    const result = await incomeSummaryForFundraiser(db, 'f1');
-
-    expect(result.total).toBe(140_000);
-    expect(result.perCampaign).toEqual([
-      { campaignId: 'c1', slug: 'sekolah', title: 'Sekolah', totalAmount: 140_000, donationCount: 2 },
-      { campaignId: 'c2', slug: 'sumur', title: 'Sumur', totalAmount: 0, donationCount: 0 },
-    ]);
-  });
-
-  it('is zero for a Fundraiser with no Campaign', async () => {
-    expect(await incomeSummaryForFundraiser(fakeDb([], campaigns), 'nobody')).toEqual({ total: 0, perCampaign: [] });
-  });
-});
+// incomeSummaryForFundraiser is proven on a real Postgres:
+// ./donation-summaries.real-db.test.ts.

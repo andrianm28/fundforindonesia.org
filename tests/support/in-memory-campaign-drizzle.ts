@@ -169,6 +169,7 @@ export function drizzleOver(backend: () => DrizzleBackend) {
     let where: SQL | undefined;
     let orders: Order[] = [];
     let limit: number | undefined;
+    let offset = 0;
     const run = () => {
       let scopes: Scope[] = backend().rows(from, from).map((row) => ({ [from]: row }));
       for (const join of joins) {
@@ -192,7 +193,7 @@ export function drizzleOver(backend: () => DrizzleBackend) {
         ? [project({}, from, fields, scopes.length)]
         : scopes.map((scope) => project(scope, from, fields, 0));
       if (distinct) rows = Array.from(new Map(rows.map((row) => [JSON.stringify(row), row])).values());
-      return limit === undefined ? rows : rows.slice(0, limit);
+      return rows.slice(offset, limit === undefined ? undefined : offset + limit);
     };
     const chain = {
       from(table: Table) {
@@ -217,6 +218,10 @@ export function drizzleOver(backend: () => DrizzleBackend) {
       },
       limit(count: number) {
         limit = count;
+        return chain;
+      },
+      offset(count: number) {
+        offset = count;
         return chain;
       },
       then<T>(resolve: (rows: Row[]) => T, reject?: (error: unknown) => T) {

@@ -1,11 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    donation: { findMany: vi.fn(), count: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('@/lib/campaign-visibility-route', () => ({
   findViewableCampaign: vi.fn(),
@@ -13,11 +9,11 @@ vi.mock('@/lib/campaign-visibility-route', () => ({
 }));
 
 import { GET } from './route';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../../tests/support/db-double';
 import { findViewableCampaign } from '@/lib/campaign-visibility-route';
 
-const mockDonationFindMany = prisma.donation.findMany as unknown as Mock;
-const mockDonationCount = prisma.donation.count as unknown as Mock;
+const mockDonationFindMany = vi.fn();
+const mockDonationCount = vi.fn();
 const mockFindViewableCampaign = findViewableCampaign as unknown as Mock;
 
 function listRequest(): NextRequest {
@@ -31,6 +27,9 @@ beforeEach(() => {
     respond: (body: unknown) => NextResponse.json(body),
   });
   mockDonationCount.mockResolvedValue(0);
+  statements.select.mockImplementation(async ({ fields }) =>
+    'total' in fields! ? [{ total: await mockDonationCount() }] : mockDonationFindMany(),
+  );
 });
 
 describe('GET /api/campaigns/[slug]/donations -- Guest Donor names (prd-compliance 18)', () => {
@@ -86,13 +85,28 @@ describe('GET /api/campaigns/[slug]/donations -- Guest Donor names (prd-complian
     expect(data.donations[0].donorName).toBe('Andi Wijaya');
   });
 
-  it('lists and counts only real Donations, never one paid with a beta (sandbox) Payment (PAY-06)', async () => {
-    mockDonationFindMany.mockResolvedValue([]);
+  // That only real (never sandbox) Donations are listed and counted (PAY-06) is
+  // proven on a real Postgres: ../../campaign-reads.real-db.test.ts.
+  it('answers exactly the public fields of a Donation and reads no contact column', async () => {
+    const createdAt = new Date('2026-10-01T00:00:00Z');
+    mockDonationFindMany.mockResolvedValue([
+      { id: 'd1', amount: 50_000, isAnonymous: true, message: 'Semoga', createdAt, donor: { name: 'Andi' }, guestName: null },
+    ]);
+    mockDonationCount.mockResolvedValue(1);
 
-    await GET(listRequest(), { params: Promise.resolve({ slug: 'banjir' }) });
+    const data = await (await GET(listRequest(), { params: Promise.resolve({ slug: 'banjir' }) })).json();
 
-    const realOnly = { campaignId: 'campaign-1', paymentStatus: 'confirmed', payments: { none: { sandbox: true } } };
-    expect(mockDonationFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: realOnly }));
-    expect(mockDonationCount).toHaveBeenCalledWith({ where: realOnly });
+    expect(data).toEqual({
+      donations: [{ id: 'd1', amount: 50_000, donorName: 'Anonim', message: 'Semoga', createdAt: createdAt.toISOString() }],
+      total: 1,
+      page: 1,
+      limit: 10,
+      totalPages: 1,
+    });
+    const [list] = statements.select.mock.calls[0]!;
+    expect(Object.keys(list.fields!).sort()).toEqual(
+      ['amount', 'createdAt', 'donor', 'guestName', 'id', 'isAnonymous', 'message'],
+    );
+    expect(Object.keys(list.fields!.donor as object)).toEqual(['name']);
   });
 });

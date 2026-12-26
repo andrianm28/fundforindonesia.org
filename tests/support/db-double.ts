@@ -46,6 +46,7 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
     where: (where: SQL) => ((statement.where = where), chain),
     orderBy: (...orderBy: SQL[]) => ((statement.orderBy = orderBy), chain),
     leftJoin: () => chain,
+    groupBy: () => chain,
     innerJoin: () => chain,
     onConflictDoNothing: () => chain,
     limit: (limit: number) => ((statement.limit = limit), chain),

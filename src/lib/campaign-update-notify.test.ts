@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { dbDouble, rendered, statements } from '../../tests/support/db-double';
 import { notifyDonorsOfCampaignUpdate } from './campaign-update-notify';
 import { sealDonationGuestEmail, sealUserEmail } from './contact-fields';
 import { MockMailer, type Mailer } from './mail';
@@ -49,28 +50,29 @@ function guest(id: string, email: string, over: Record<string, unknown> = {}) {
   };
 }
 
-function prismaWith(donations: unknown[], update: unknown = UPDATE, recentUpdates = 0) {
+/**
+ * A `db` answering the notifier's four reads. Which Donations the recipient
+ * query takes is proven on a real Postgres: ./campaign-update-notify.real-db.test.ts.
+ */
+function dbWith(donations: unknown[], update: unknown = UPDATE, recentUpdates = 0) {
   const findMany = vi.fn().mockResolvedValueOnce(donations).mockResolvedValue([]);
   const count = vi.fn().mockResolvedValue(recentUpdates);
   const campaignFind = vi.fn().mockResolvedValue({ lifecycleStatus: 'ACTIVE' });
-  return {
-    campaignFind,
-    prisma: {
-      campaign: { findUnique: campaignFind },
-      campaignUpdate: { findUnique: vi.fn().mockResolvedValue(update), count },
-      donation: { findMany },
-    },
-    findMany,
-    count,
-  };
+  statements.select.mockReset().mockImplementation(async (statement) => {
+    if (statement.table === 'Donation') return findMany(statement);
+    if (statement.table === 'Campaign') return [await campaignFind()];
+    if ('earlier' in statement.fields!) return [{ earlier: await count(statement) }];
+    return update ? [update] : [];
+  });
+  return { db: dbDouble as never, findMany, count, campaignFind };
 }
 
 describe('notifyDonorsOfCampaignUpdate', () => {
   it('emails registered Donors, each their own message linking the Campaign', async () => {
     const mailer = new MockMailer();
-    const { prisma } = prismaWith([registered('d1', 'siti@example.test'), registered('d2', 'ani@example.test')]);
+    const { db } = dbWith([registered('d1', 'siti@example.test'), registered('d2', 'ani@example.test')]);
 
-    const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
     expect(result).toEqual({ recipients: 2, sent: 2 });
     expect(mailer.sent.map((m) => m.to).sort()).toEqual(['ani@example.test', 'siti@example.test']);
@@ -81,40 +83,27 @@ describe('notifyDonorsOfCampaignUpdate', () => {
     }
   });
 
-  it('does not email Guest Donors (no opt-out yet), neither in the query nor if one slips through', async () => {
+  it('does not email Guest Donors (no opt-out yet), even if one slips through the query', async () => {
     const mailer = new MockMailer();
-    const { prisma, findMany } = prismaWith([guest('d1', 'budi@example.test'), registered('d2', 'siti@example.test')]);
+    const { db, findMany } = dbWith([guest('d1', 'budi@example.test'), registered('d2', 'siti@example.test')]);
 
-    const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
-    expect(findMany.mock.calls[0][0].where.donorId).toEqual({ not: null });
+    expect(findMany).toHaveBeenCalled();
     expect(result).toEqual({ recipients: 1, sent: 1 });
     expect(mailer.sent.map((m) => m.to)).toEqual(['siti@example.test']);
   });
 
-  it('asks only for confirmed, real-money, non-anonymised Donations', async () => {
-    const { prisma, findMany } = prismaWith([]);
-    await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, new MockMailer());
-
-    expect(findMany.mock.calls[0][0].where).toEqual({
-      campaignId: 'c-1',
-      paymentStatus: 'confirmed',
-      anonymisedAt: null,
-      donorId: { not: null },
-      payments: { some: { status: 'PAID', sandbox: false } },
-    });
-  });
-
   it('sends one email per address however many Donations carry it', async () => {
     const mailer = new MockMailer();
-    const { prisma } = prismaWith([
+    const { db } = dbWith([
       registered('d1', 'siti@example.test'),
       registered('d2', 'siti@example.test'),
       registered('d3', 'budi@example.test'),
       registered('d4', 'Budi@Example.test'),
     ]);
 
-    const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
     expect(result.recipients).toBe(2);
     expect(mailer.sent).toHaveLength(2);
@@ -122,12 +111,12 @@ describe('notifyDonorsOfCampaignUpdate', () => {
 
   it('still reaches an anonymous Donor, greeted without a name, and never names another Donor', async () => {
     const mailer = new MockMailer();
-    const { prisma } = prismaWith([
+    const { db } = dbWith([
       registered('d1', 'siti@example.test', { isAnonymous: true }),
       registered('d2', 'budi@example.test', { donor: { ...registered('x', 'budi@example.test').donor, name: 'Budi' } }),
     ]);
 
-    await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
     const toSiti = mailer.sent.find((m) => m.to === 'siti@example.test')!;
     expect(toSiti.text.startsWith('Halo,')).toBe(true);
@@ -142,14 +131,14 @@ describe('notifyDonorsOfCampaignUpdate', () => {
 
   it('skips a Donor whose address is gone, without stopping the rest', async () => {
     const mailer = new MockMailer();
-    const { prisma } = prismaWith([
+    const { db } = dbWith([
       registered('d1', 'x@example.test', {
         donor: { name: 'X', emailHmac: null, emailCiphertext: null, emailKeyId: null },
       }),
       registered('d2', 'budi@example.test'),
     ]);
 
-    const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
     expect(result).toEqual({ recipients: 1, sent: 1 });
   });
@@ -162,9 +151,9 @@ describe('notifyDonorsOfCampaignUpdate', () => {
         throw new Error('relay down');
       },
     };
-    const { prisma } = prismaWith([registered('d1', 'siti@example.test'), registered('d2', 'ani@example.test')]);
+    const { db } = dbWith([registered('d1', 'siti@example.test'), registered('d2', 'ani@example.test')]);
 
-    const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, failing);
+    const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, failing);
 
     expect(result).toEqual({ recipients: 2, sent: 0 });
     const lines = spy.mock.calls.map((c) => String(c[0]));
@@ -176,12 +165,10 @@ describe('notifyDonorsOfCampaignUpdate', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const mailer = new MockMailer();
 
-    await notifyDonorsOfCampaignUpdate(prismaWith([], null).prisma as never, { updateId: 'gone' }, mailer);
-    const broken = {
-      campaignUpdate: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) },
-      donation: { findMany: vi.fn() },
-    };
-    await expect(notifyDonorsOfCampaignUpdate(broken as never, { updateId: 'upd-1' }, mailer)).resolves.toEqual({
+    await notifyDonorsOfCampaignUpdate(dbWith([], null).db, { updateId: 'gone' }, mailer);
+    dbWith([]);
+    statements.select.mockRejectedValue(new Error('db down'));
+    await expect(notifyDonorsOfCampaignUpdate(dbDouble, { updateId: 'upd-1' }, mailer)).resolves.toEqual({
       recipients: 0,
       sent: 0,
     });
@@ -192,25 +179,23 @@ describe('notifyDonorsOfCampaignUpdate', () => {
 
   it('does not log an address that a failure message carries', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const broken = {
-      campaignUpdate: { findUnique: vi.fn().mockRejectedValue(new Error('boom for siti@example.test')) },
-    };
-    await notifyDonorsOfCampaignUpdate(broken as never, { updateId: 'upd-1' }, new MockMailer());
+    statements.select.mockReset().mockRejectedValue(new Error('boom for siti@example.test'));
+    await notifyDonorsOfCampaignUpdate(dbDouble, { updateId: 'upd-1' }, new MockMailer());
     expect(String(spy.mock.calls[0][0])).not.toContain('example.test');
   });
 
   it('names the reason for the email: the Donor supports this Campaign', async () => {
     const mailer = new MockMailer();
-    const { prisma } = prismaWith([registered('d1', 'siti@example.test')]);
-    await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+    const { db } = dbWith([registered('d1', 'siti@example.test')]);
+    await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
     expect(mailer.sent[0].text).toContain('karena Anda mendukung Campaign ini');
   });
 
   it('a Donor with an anonymous and a named Donation is greeted without a name, whichever comes first', async () => {
     for (const order of [[true, false], [false, true]]) {
       const mailer = new MockMailer();
-      const { prisma } = prismaWith(order.map((anon, i) => registered(`d${i}`, 'siti@example.test', { isAnonymous: anon })));
-      await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+      const { db } = dbWith(order.map((anon, i) => registered(`d${i}`, 'siti@example.test', { isAnonymous: anon })));
+      await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
       expect(mailer.sent).toHaveLength(1);
       expect(mailer.sent[0].text.startsWith('Halo,')).toBe(true);
     }
@@ -218,16 +203,15 @@ describe('notifyDonorsOfCampaignUpdate', () => {
 
   describe('frequency limit (one emailed update per Campaign per WIB calendar day)', () => {
     it('counts the Campaign\'s earlier updates since the start of this update\'s WIB day', async () => {
-      const { prisma, count } = prismaWith([]);
-      await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, new MockMailer());
+      const { db, count } = dbWith([]);
+      await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, new MockMailer());
       // 10:00Z on 30 Oct = 17:00 WIB on 30 Oct; the WIB day began 29 Oct 17:00Z.
-      expect(count).toHaveBeenCalledWith({
-        where: {
-          campaignId: 'c-1',
-          id: { not: 'upd-1' },
-          createdAt: { gte: new Date('2026-10-29T17:00:00Z'), lt: UPDATE.createdAt },
-        },
-      });
+      expect(rendered(count.mock.calls[0][0].where).params).toEqual([
+        'c-1',
+        'upd-1',
+        '2026-10-29T17:00:00.000Z',
+        UPDATE.createdAt.toISOString(),
+      ]);
     });
 
     it('moves the day boundary at 17:00Z (midnight WIB)', async () => {
@@ -235,16 +219,16 @@ describe('notifyDonorsOfCampaignUpdate', () => {
         ['2026-10-30T16:59:00Z', '2026-10-29T17:00:00Z'],
         ['2026-10-30T17:00:00Z', '2026-10-30T17:00:00Z'],
       ]) {
-        const { prisma, count } = prismaWith([], { ...UPDATE, createdAt: new Date(at) });
-        await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, new MockMailer());
-        expect(count.mock.calls[0][0].where.createdAt.gte).toEqual(new Date(from));
+        const { db, count } = dbWith([], { ...UPDATE, createdAt: new Date(at) });
+        await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, new MockMailer());
+        expect(rendered(count.mock.calls[0][0].where).params[2]).toBe(new Date(from).toISOString());
       }
     });
 
     it('sends nothing when an earlier update exists on the same WIB day', async () => {
       const mailer = new MockMailer();
-      const { prisma, findMany } = prismaWith([registered('d1', 'siti@example.test')], UPDATE, 1);
-      const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+      const { db, findMany } = dbWith([registered('d1', 'siti@example.test')], UPDATE, 1);
+      const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
       expect(result).toEqual({ recipients: 0, sent: 0 });
       expect(mailer.sent).toHaveLength(0);
       expect(findMany).not.toHaveBeenCalled();
@@ -254,9 +238,9 @@ describe('notifyDonorsOfCampaignUpdate', () => {
       // previous update 30 Oct 16:30Z (23:30 WIB, the 30th); this one is 1 hour later, 00:30 WIB on the 31st.
       const mailer = new MockMailer();
       const update = { ...UPDATE, createdAt: new Date('2026-10-30T17:30:00Z') }; // 00:30 WIB on the 31st
-      const { prisma, count } = prismaWith([registered('d1', 'siti@example.test')], update, 0);
-      const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
-      expect(count.mock.calls[0][0].where.createdAt.gte).toEqual(new Date('2026-10-30T17:00:00Z'));
+      const { db, count } = dbWith([registered('d1', 'siti@example.test')], update, 0);
+      const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
+      expect(rendered(count.mock.calls[0][0].where).params[2]).toBe('2026-10-30T17:00:00.000Z');
       expect(result.sent).toBe(1);
     });
   });
@@ -267,9 +251,9 @@ describe('notifyDonorsOfCampaignUpdate', () => {
       const send = vi.fn().mockRejectedValue(new Error('relay down'));
       const failing: Mailer = { name: 'failing', send };
       const donations = Array.from({ length: 9 }, (_, i) => registered(`d${i}`, `donor${i}@example.test`));
-      const { prisma } = prismaWith(donations);
+      const { db } = dbWith(donations);
 
-      const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, failing);
+      const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, failing);
 
       expect(send).toHaveBeenCalledTimes(5);
       expect(result.sent).toBe(0);
@@ -287,9 +271,9 @@ describe('notifyDonorsOfCampaignUpdate', () => {
         if (n % 5 !== 0) throw new Error('flaky');
       });
       const donations = Array.from({ length: 12 }, (_, i) => registered(`d${i}`, `donor${i}@example.test`));
-      const { prisma } = prismaWith(donations);
+      const { db } = dbWith(donations);
 
-      await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, { name: 'flaky', send });
+      await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, { name: 'flaky', send });
 
       expect(send).toHaveBeenCalledTimes(12);
     });
@@ -299,8 +283,8 @@ describe('notifyDonorsOfCampaignUpdate', () => {
     it.each(['DRAFT', 'SUBMITTED', 'REJECTED', 'SUSPENDED', 'CANCELLED'])('sends nothing for a %s Campaign', async (status) => {
       const mailer = new MockMailer();
       const update = { ...UPDATE, campaign: { ...UPDATE.campaign, lifecycleStatus: status } };
-      const { prisma, findMany } = prismaWith([registered('d1', 'siti@example.test')], update);
-      const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+      const { db, findMany } = dbWith([registered('d1', 'siti@example.test')], update);
+      const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
       expect(result).toEqual({ recipients: 0, sent: 0 });
       expect(mailer.sent).toHaveLength(0);
       expect(findMany).not.toHaveBeenCalled();
@@ -309,18 +293,18 @@ describe('notifyDonorsOfCampaignUpdate', () => {
     it.each(['ACTIVE', 'COMPLETED', 'EXPIRED'])('sends for a %s Campaign', async (status) => {
       const mailer = new MockMailer();
       const update = { ...UPDATE, campaign: { ...UPDATE.campaign, lifecycleStatus: status } };
-      const { prisma } = prismaWith([registered('d1', 'siti@example.test')], update);
-      expect((await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer)).sent).toBe(1);
+      const { db } = dbWith([registered('d1', 'siti@example.test')], update);
+      expect((await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer)).sent).toBe(1);
     });
 
     it('re-reads the status every 50 recipients and stops when the Campaign is suspended meanwhile', async () => {
       const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const mailer = new MockMailer();
       const donations = Array.from({ length: 120 }, (_, i) => registered(`d${i}`, `donor${i}@example.test`));
-      const { prisma, campaignFind } = prismaWith(donations);
+      const { db, campaignFind } = dbWith(donations);
       campaignFind.mockResolvedValue({ lifecycleStatus: 'SUSPENDED' });
 
-      const result = await notifyDonorsOfCampaignUpdate(prisma as never, { updateId: 'upd-1' }, mailer);
+      const result = await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, mailer);
 
       expect(result.sent).toBe(50);
       expect(result.recipients).toBe(120);
