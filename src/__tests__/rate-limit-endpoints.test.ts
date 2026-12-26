@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
 /**
@@ -61,6 +61,10 @@ beforeEach(() => {
   consume.mockResolvedValue(ALLOWED);
   session.mockResolvedValue(null);
   vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('POST /api/auth/register', () => {
@@ -129,10 +133,9 @@ describe('POST /api/donations, guest', () => {
     // The default provider with its key, and a method it serves, so the request gets past every gate.
     vi.stubEnv('PAYMENT_PROVIDER', 'mock');
     vi.stubEnv('MOCK_MIDTRANS_SERVER_KEY', String(process.pid));
+    statements.insert.mockImplementation(async ({ values }) => [{ id: 'new-1', ...values }]);
     const res = await donate(json('/api/donations', { ...body, paymentMethod: 'bank_transfer' }));
-    expect(res.status).not.toBe(429);
-    expect(res.status).not.toBe(503);
-    vi.unstubAllEnvs();
+    expect(res.status).toBe(201);
   });
 });
 

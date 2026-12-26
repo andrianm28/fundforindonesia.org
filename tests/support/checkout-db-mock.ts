@@ -10,6 +10,10 @@ import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
  * `update` or `updateMany`, a raw statement `$queryRaw`. Campaign rows keep the
  * `collectingEntity.permits` shape the tests write. The real SQL is proven on a
  * real Postgres (checkout.real-db.test.ts).
+ *
+ * It does not roll back: what a transaction wrote before it threw stays written,
+ * so nothing about atomicity can be proven with it. A condition made of anything
+ * but equalities joined by `and` throws rather than being read as less.
  */
 type Fn = (args?: unknown) => unknown;
 export type CheckoutMocks = Record<string, unknown>;
@@ -17,9 +21,11 @@ export type CheckoutMocks = Record<string, unknown>;
 function equalities(condition?: SQL): Record<string, unknown> {
   if (!condition) return {};
   const { sql, params } = new PgDialect().sqlToQuery(condition);
-  return Object.fromEntries(
-    Array.from(sql.matchAll(/(?:"\w+"\.)?"(\w+)" = \$(\d+)/g), (match) => [match[1]!, params[Number(match[2]) - 1]]),
-  );
+  const equality = /(?:"\w+"\.)?"(\w+)" = \$(\d+)/g;
+  if (sql.replace(equality, '').replace(/\band\b|[()\s]/g, '') !== '') {
+    throw new Error(`checkout-db-mock cannot read this condition: ${sql}`);
+  }
+  return Object.fromEntries(Array.from(sql.matchAll(equality), (match) => [match[1]!, params[Number(match[2]) - 1]]));
 }
 
 const modelOf = (table: Table) => {
@@ -113,7 +119,10 @@ export function checkoutDbOver(mocks: () => CheckoutMocks, lifecycle?: () => { t
           const model = modelOf(table);
           const run = async () => {
             const method = has(model, 'update') ? 'update' : 'updateMany';
-            return [(await call(model, method, { where: equalities(condition), data })) ?? {}];
+            const answer = (await call(model, method, { where: equalities(condition), data })) as { count?: number } | undefined;
+            // Prisma's updateMany answer: as many rows as it says it changed.
+            if (typeof answer?.count === 'number') return Array.from({ length: answer.count }, () => ({}));
+            return [answer ?? {}];
           };
           return { returning: () => lazy(run), ...lazy(run) };
         },

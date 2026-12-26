@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { asc, eq } from 'drizzle-orm';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as t from '@/db/schema';
 import type { Database } from '@/db';
@@ -185,5 +186,53 @@ describe.skipIf(!TEST_DATABASE_URL)('recurring donation rows -- against real Pos
       .where(eq(t.recurringDonationCycle.recurringId, due.id))
       .orderBy(asc(t.recurringDonationCycle.cycleIndex));
     expect(cycles.map((c) => c.index)).toEqual([0, 1, 2]);
+  });
+
+  it('counts a bill as failed when its cycle is gone before the Donation is linked to it', async () => {
+    await clear();
+    const due = await recurring('donor');
+    createCharged.mockReset();
+    createCharged.mockImplementation(async (params: { onDonationCreated: (donation: { id: string }) => Promise<void> }) => {
+      await db.delete(t.recurringDonationCycle).where(eq(t.recurringDonationCycle.recurringId, due.id));
+      await params.onDonationCreated({ id: 'x' });
+      return { ok: true, donation: { id: 'x' }, charge: { method: 'qris_redirect', redirectUrl: 'https://pay.example.test/x' } };
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await billing.runRecurringDonationBilling(NOW, { send: vi.fn() } as never);
+    vi.mocked(console.error).mockRestore();
+    expect(result).toMatchObject({ consideredCount: 1, issuedCount: 0, failedCount: 1 });
+  });
+
+  it('the stop page shows only the donation its token names', async () => {
+    await clear();
+    await db
+      .insert(t.campaign)
+      .values({
+        id: 'c-2',
+        slug: 'c-2',
+        title: 'Lain Sendiri',
+        description: 'd',
+        story: 's',
+        coverImage: 'https://example.com/c.jpg',
+        targetAmount: 10_000_000,
+        category: 'test',
+        creatorId: 'admin',
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing();
+    // Inserted first, so a read without its condition would find this one.
+    await recurring('other', { campaignId: 'c-2', amount: 999_000, status: 'STOPPED' });
+    const mine = await recurring('donor');
+    const { default: StopPage } = await import('@/app/donasi-rutin/berhenti/[token]/page');
+    const { signRecurringStopToken } = await import('./stop-token');
+    const token = signRecurringStopToken(mine.id, Date.now());
+    const html = renderToStaticMarkup(
+      await StopPage({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) }),
+    );
+    expect(html).toContain('Satu');
+    expect(html).toContain('50.000');
+    expect(html).toContain('Hentikan donasi rutin ini?');
+    expect(html).not.toContain('Lain Sendiri');
+    expect(html).not.toContain('999.000');
   });
 });

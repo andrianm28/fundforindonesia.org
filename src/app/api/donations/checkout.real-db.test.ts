@@ -32,6 +32,8 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
   let contact: typeof import('@/lib/contact-fields');
   const createCharge = vi.fn();
   const FUTURE = new Date('2099-01-01T00:00:00.000Z');
+  /** Set to make the next transaction with a time limit run past it. */
+  let timeoutMs: number | null = null;
   let donorId: string | null = null;
 
   beforeAll(async () => {
@@ -46,6 +48,12 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
       adapter: new PrismaPg({ connectionString: (real.pool as unknown as { options: { connectionString: string } }).options.connectionString }),
     });
     vi.doMock('@/db', () => ({ db }));
+    vi.doMock('@/db/transaction-limits', async () => {
+      const actual = await vi.importActual<typeof import('@/db/transaction-limits')>('@/db/transaction-limits');
+      const transactionWithin: typeof actual.transactionWithin = (database, limit, run) =>
+        actual.transactionWithin(database, { ...limit, timeoutMs: timeoutMs ?? limit.timeoutMs }, run);
+      return { ...actual, transactionWithin };
+    });
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => (donorId ? { user: { id: donorId } } : null) }));
     vi.doMock('@/lib/donations', async () => ({
       ...(await vi.importActual<typeof import('@/lib/donations')>('@/lib/donations')),
@@ -301,6 +309,43 @@ describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {
       { status: 'FAILED', createdAt: '2026-01-02T00:00:00Z' },
     ]);
     expect((await retry(reissued)).status).toBe(201);
+  });
+
+  it('keeps the Payment of a retry that fails after the charge', async () => {
+    const donationId = await retryable([{ status: 'FAILED', createdAt: '2026-01-01T00:00:00Z' }]);
+    createCharge.mockImplementation(async ({ orderId }: { orderId: string }) => {
+      // The retry's transaction is past its limit by the time the provider answers.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return { providerOrderId: orderId, method: 'qris_redirect', redirectUrl: `https://pay.example.test/${orderId}`, expiresAt: FUTURE };
+    });
+    timeoutMs = 300;
+    try {
+      await expect(retry(donationId)).rejects.toThrow('Transaction already closed');
+    } finally {
+      timeoutMs = null;
+    }
+    expect((await paymentsOf(donationId)).map((p) => p.status)).toEqual(['FAILED', 'PENDING']);
+  });
+
+  it('a Donation that is gone when it should be marked failed is an error, not a refusal', async () => {
+    const { createChargedDonation } = await import('@/lib/money/create-charged-donation');
+    createCharge.mockImplementation(async ({ orderId }: { orderId: string }) => {
+      await db.delete(t.donation).where(eq(t.donation.id, orderId));
+      throw new Error('provider down');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        createChargedDonation({
+          provider: { name: 'mock', method: 'qris_redirect', createCharge } as never,
+          campaign: { id: 'c-1', kind: 'DONATION', category: 'kesehatan' },
+          method: 'qris_redirect',
+          donation: { amount: 20_000, isAnonymous: false, paymentMethod: 'qris' },
+        }),
+      ).rejects.toThrow('is gone and cannot be marked failed');
+    } finally {
+      vi.mocked(console.error).mockRestore();
+    }
   });
 
   it('lets one address retry 30 times an hour, counted in the database', async () => {
