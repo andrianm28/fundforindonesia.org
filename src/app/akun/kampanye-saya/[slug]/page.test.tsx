@@ -2,13 +2,7 @@ import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    category: { findUnique: vi.fn() },
-  },
-}));
-// The Category is still Prisma's (drizzle-migration 05D); the rest is read
-// through `db`, answered below by table.
+// Everything is read through `db`, answered below by table.
 vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -21,7 +15,6 @@ vi.mock('next/navigation', () => ({
 }));
 
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
 import { statements } from '../../../../../tests/support/db-double';
 import ManageCampaignPage from './page';
 
@@ -71,7 +64,7 @@ beforeEach(() => {
   });
   vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'u1' } } as never);
   vi.mocked(reads.campaign.findUnique).mockResolvedValue(CAMPAIGN as never);
-  vi.mocked(prisma.category.findUnique).mockResolvedValue({ name: 'Bencana Alam' } as never);
+  statements.findFirst.mockImplementation(async (table) => (table === 'category' ? { name: 'Bencana Alam' } : undefined));
   vi.mocked(reads.verificationRequest.count).mockResolvedValue(0 as never);
   vi.mocked(reads.campaignUpdate.count).mockResolvedValue(1 as never);
   vi.mocked(reads.cancellationRequest.count).mockResolvedValue(0 as never);

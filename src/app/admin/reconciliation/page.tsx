@@ -1,4 +1,7 @@
-import { prisma } from '@/lib/prisma';
+import { asc } from 'drizzle-orm';
+import { db } from '@/db';
+import { partnerOrganisation } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { AdminProviderWithdrawalForm } from '@/components/admin/AdminProviderWithdrawalForm';
 import { AdminResolveWebhookForm } from '@/components/admin/AdminResolveWebhookForm';
 import { buildReconciliationReport } from '@/lib/money/reconciliation-report';
@@ -86,9 +89,12 @@ function RowsTable({ rows }: { rows: object[] }) {
 export default async function AdminReconciliationPage() {
   await requireAssignmentPage(Assignment.ADMIN);
   const [report, queue, collectingEntities] = await Promise.all([
-    prisma.$transaction((tx) => buildReconciliationReport(tx)),
-    listReconciliationQueue(prisma),
-    prisma.partnerOrganisation.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, buildReconciliationReport),
+    listReconciliationQueue(db),
+    db
+      .select({ id: partnerOrganisation.id, name: partnerOrganisation.name })
+      .from(partnerOrganisation)
+      .orderBy(asc(partnerOrganisation.name)),
   ]);
   const providerReport = report.providerReconciliation;
 

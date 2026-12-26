@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, payout as payoutTable, usageReport } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -48,17 +50,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
   const userId = session.user.id as string;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true, creatorId: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id, creatorId: campaignTable.creatorId })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
   const refusal = refuseUnlessFundraiser({ kind: 'campaign', ownerId: campaign.creatorId }, session.user);
   if (refusal) return refusal;
 
-  const payout = await prisma.payout.findUnique({ where: { id }, select: { campaignId: true } });
+  const [payout] = await db.select({ campaignId: payoutTable.campaignId }).from(payoutTable).where(eq(payoutTable.id, id));
   if (!payout || payout.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Payout tidak ditemukan' }, { status: 404 });
   }
@@ -71,7 +73,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   try {
-    const report = await submitUsageReport(prisma, {
+    const report = await submitUsageReport(db, {
       payoutId: id,
       submittedById: userId,
       narrative: parsed.data.narrative,
@@ -119,15 +121,16 @@ export const PATCH = withAssignmentCheck(Assignment.ADMIN, async (request: NextR
   const session = await getServerSession();
   const disputedById = session!.user!.id as string;
 
-  const campaign = await prisma.campaign.findUnique({ where: { slug }, select: { id: true } });
+  const [campaign] = await db.select({ id: campaignTable.id }).from(campaignTable).where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
 
-  const payout = await prisma.payout.findUnique({
-    where: { id },
-    select: { campaignId: true, usageReport: { select: { id: true } } },
-  });
+  const [payout] = await db
+    .select({ campaignId: payoutTable.campaignId, usageReport: { id: usageReport.id } })
+    .from(payoutTable)
+    .leftJoin(usageReport, eq(usageReport.payoutId, payoutTable.id))
+    .where(eq(payoutTable.id, id));
   if (!payout || payout.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Payout tidak ditemukan' }, { status: 404 });
   }
@@ -143,7 +146,7 @@ export const PATCH = withAssignmentCheck(Assignment.ADMIN, async (request: NextR
   }
 
   try {
-    const report = await disputeUsageReport(prisma, {
+    const report = await disputeUsageReport(db, {
       usageReportId: payout.usageReport.id,
       disputedById,
       reason: parsed.data.reason,

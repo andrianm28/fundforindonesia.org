@@ -19,12 +19,29 @@
  * campaign really accepts donations, a Verifier and an Admin who can sign
  * in). Nothing here is demo content, so nothing is flagged isDemo.
  */
-import { PrismaClient, Kind, CampaignStatus, Assignment } from '../../src/generated/prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { sealDonationGuestEmail, sealInquiryContactEmail, sealUserEmail } from '../../src/lib/contact-fields';
+import { eq } from 'drizzle-orm';
+import { db } from '../../src/db';
+import { insertWithContact, updateWithContact } from '../../src/db/contact-writes';
+import { getPool, isBuildTime } from '../../src/db/pool';
+import {
+  campaign,
+  category,
+  company,
+  companyMembership,
+  donation,
+  fundraisingPermit,
+  partnerOrganisation,
+  partnershipInquiry,
+  program,
+  receipt,
+  user,
+  userAssignment,
+  verificationRequest,
+} from '../../src/db/schema';
+import { Kind, CampaignStatus, Assignment } from '../../src/generated/prisma/client';
 import { hashPassword } from '../../src/lib/password-hash';
 import { PASSWORD_HASH_COST } from '../../src/lib/password-hash-cost';
-import { recordConsent } from '../../src/lib/consent';
+import { recordConsentDrizzle } from '../../src/lib/consent';
 import {
   CSR_ALPHA_DOMAIN,
   CSR_ALPHA_EMAIL,
@@ -65,39 +82,35 @@ if (!['localhost', '127.0.0.1', '[::1]'].includes(databaseHost)) {
   throw new Error(`seed-e2e refuses DATABASE_URL host ${JSON.stringify(databaseHost)}: local databases only.`);
 }
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
-const prisma = new PrismaClient({ adapter });
+/** The id of an account already seeded under `id`, if any. */
+async function seeded(id: string): Promise<boolean> {
+  return (await db.select({ id: user.id }).from(user).where(eq(user.id, id))).length > 0;
+}
+
+type NewUser = Parameters<typeof insertWithContact<'user'>>[2] & { id: string };
+
+/** Create the account unless it is there; a rerun writes `update` to it, when given. */
+async function upsertUser(create: NewUser, update?: { password: string; emailVerifiedAt?: null }, assignment?: Assignment) {
+  if (await seeded(create.id)) {
+    if (update) await updateWithContact(db, 'user', eq(user.id, create.id), update);
+    return;
+  }
+  // The account and its assignment together, or neither.
+  await db.transaction(async (tx) => {
+    await insertWithContact(tx, 'user', { ...create, createdAt: new Date() });
+    if (assignment) await tx.insert(userAssignment).values({ userId: create.id, assignment, assignedAt: new Date() });
+  });
+}
 
 async function main() {
+  // `db` is a stand-in that writes nothing when the URL says "dummy".
+  if (isBuildTime) throw new Error('seed-e2e refuses to run without a real DATABASE_URL.');
+
   // Keyed on the fixed id, not the address: the address is a ciphertext now
   // (ADR 0012) and the id is what the specs assert against anyway.
-  await prisma.user.upsert({
-    where: { id: 'e2e-fundraiser' },
-    update: {},
-    create: {
-      id: 'e2e-fundraiser',
-      name: 'E2E Fundraiser',
-      ...sealUserEmail('e2e-fundraiser@example.org'),
-    },
-  });
-  await prisma.user.upsert({
-    where: { id: 'e2e-org-owner' },
-    update: {},
-    create: {
-      id: 'e2e-org-owner',
-      name: 'E2E Org Owner',
-      ...sealUserEmail('e2e-org-owner@example.org'),
-    },
-  });
-  await prisma.user.upsert({
-    where: { id: 'e2e-registrar' },
-    update: {},
-    create: {
-      id: 'e2e-registrar',
-      name: 'E2E Registrar',
-      ...sealUserEmail('e2e-registrar@example.org'),
-    },
-  });
+  await upsertUser({ id: 'e2e-fundraiser', name: 'E2E Fundraiser', email: 'e2e-fundraiser@example.org' });
+  await upsertUser({ id: 'e2e-org-owner', name: 'E2E Org Owner', email: 'e2e-org-owner@example.org' });
+  await upsertUser({ id: 'e2e-registrar', name: 'E2E Registrar', email: 'e2e-registrar@example.org' });
 
   // The Verifier who raises a Flag and the Admin who dismisses it
   // (flag-dismiss.spec.ts). Neither owns a Campaign, so neither is barred
@@ -105,48 +118,35 @@ async function main() {
   // A rerun only refreshes the password hash (the password is drawn per run),
   // never re-grants an assignment.
   const operatorPasswordHash = await hashPassword(operatorPassword(), PASSWORD_HASH_COST);
-  await prisma.user.upsert({
-    where: { id: 'e2e-verifier' },
-    update: { password: operatorPasswordHash },
-    create: {
-      id: 'e2e-verifier',
-      name: 'E2E Verifier',
-      password: operatorPasswordHash,
-      ...sealUserEmail(VERIFIER_EMAIL),
-      assignments: { create: { assignment: Assignment.VERIFIER } },
-    },
-  });
-  await prisma.user.upsert({
-    where: { id: 'e2e-admin' },
-    update: { password: operatorPasswordHash },
-    create: {
-      id: 'e2e-admin',
-      name: 'E2E Admin',
-      password: operatorPasswordHash,
-      ...sealUserEmail(ADMIN_EMAIL),
-      assignments: { create: { assignment: Assignment.ADMIN } },
-    },
-  });
+  await upsertUser(
+    { id: 'e2e-verifier', name: 'E2E Verifier', password: operatorPasswordHash, email: VERIFIER_EMAIL },
+    { password: operatorPasswordHash },
+    Assignment.VERIFIER,
+  );
+  await upsertUser(
+    { id: 'e2e-admin', name: 'E2E Admin', password: operatorPasswordHash, email: ADMIN_EMAIL },
+    { password: operatorPasswordHash },
+    Assignment.ADMIN,
+  );
 
-  await prisma.partnerOrganisation.upsert({
-    where: { id: 'e2e-org' },
-    update: {},
-    create: {
+  await db
+    .insert(partnerOrganisation)
+    .values({
       id: 'e2e-org',
       name: 'E2E Penghimpun',
       fundraiserId: 'e2e-org-owner',
       registeredById: 'e2e-registrar',
       acceptsIndividualCampaigns: true,
-    },
-  });
+      registeredAt: new Date(),
+    })
+    .onConflictDoNothing({ target: partnerOrganisation.id });
 
   // A permit valid now for the DONATION kind: without it the Active
   // campaign below refuses donations (collectingEntityBlock) and the
   // donate page shows a refusal instead of the form.
-  await prisma.fundraisingPermit.upsert({
-    where: { id: 'e2e-permit' },
-    update: {},
-    create: {
+  await db
+    .insert(fundraisingPermit)
+    .values({
       id: 'e2e-permit',
       partnerOrganisationId: 'e2e-org',
       number: 'E2E/001',
@@ -155,20 +155,19 @@ async function main() {
       validFrom: new Date('2020-01-01T00:00:00.000Z'),
       validTo: new Date('2030-01-01T00:00:00.000Z'),
       recordedById: 'e2e-registrar',
-    },
-  });
+      recordedAt: new Date(),
+    })
+    .onConflictDoNothing({ target: fundraisingPermit.id });
 
   // The Category /explore/<slug> answers 200 for (explore-category.spec.ts).
-  await prisma.category.upsert({
-    where: { slug: CATEGORY_SLUG },
-    update: {},
-    create: { id: 'e2e-kategori', name: 'E2E Bencana', slug: CATEGORY_SLUG, icon: 'heart', order: 99 },
-  });
+  await db
+    .insert(category)
+    .values({ id: 'e2e-kategori', name: 'E2E Bencana', slug: CATEGORY_SLUG, icon: 'heart', order: 99 })
+    .onConflictDoNothing({ target: category.slug });
 
-  await prisma.campaign.upsert({
-    where: { slug: ACTIVE_SLUG },
-    update: {},
-    create: {
+  await db
+    .insert(campaign)
+    .values({
       id: ACTIVE_CAMPAIGN_ID,
       slug: ACTIVE_SLUG,
       title: 'E2E Air Bersih Desa',
@@ -182,15 +181,15 @@ async function main() {
       deadline: new Date('2030-06-01T00:00:00.000Z'),
       creatorId: 'e2e-fundraiser',
       collectingEntityId: 'e2e-org',
-    },
-  });
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: campaign.slug });
 
   // Unapproved: the cached page 404s for everyone; only the Fundraiser,
   // Verifiers and Admins get it back from the session-aware API.
-  await prisma.campaign.upsert({
-    where: { slug: DRAFT_SLUG },
-    update: {},
-    create: {
+  await db
+    .insert(campaign)
+    .values({
       id: 'e2e-campaign-draft',
       slug: DRAFT_SLUG,
       title: 'E2E Sumur Draf',
@@ -202,8 +201,9 @@ async function main() {
       kind: Kind.DONATION,
       lifecycleStatus: CampaignStatus.DRAFT,
       creatorId: 'e2e-fundraiser',
-    },
-  });
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: campaign.slug });
 
   // Ticket 64: a submitted Campaign whose open request needs the KTP paper
   // (the migration marks "identitas-fundraiser" as a document item), its
@@ -214,16 +214,11 @@ async function main() {
     ['e2e-edit-fundraiser', 'E2E Edit Fundraiser', EDIT_FUNDRAISER_EMAIL],
     ['e2e-kabar-fundraiser', 'E2E Kabar Fundraiser', KABAR_FUNDRAISER_EMAIL],
   ] as const) {
-    await prisma.user.upsert({
-      where: { id },
-      update: { password: operatorPasswordHash },
-      create: { id, name, password: operatorPasswordHash, ...sealUserEmail(email) },
-    });
+    await upsertUser({ id, name, password: operatorPasswordHash, email }, { password: operatorPasswordHash });
   }
-  await prisma.campaign.upsert({
-    where: { slug: DOCUMENT_SLUG },
-    update: {},
-    create: {
+  await db
+    .insert(campaign)
+    .values({
       id: DOCUMENT_CAMPAIGN_ID,
       slug: DOCUMENT_SLUG,
       title: 'E2E Dokumen Diajukan',
@@ -237,13 +232,13 @@ async function main() {
       deadline: new Date('2030-06-01T00:00:00.000Z'),
       creatorId: 'e2e-doc-fundraiser',
       collectingEntityId: 'e2e-org',
-    },
-  });
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: campaign.slug });
   // Tickets 72, 65: a Draft its Fundraiser edits from the manage screen.
-  await prisma.campaign.upsert({
-    where: { slug: EDIT_SLUG },
-    update: {},
-    create: {
+  await db
+    .insert(campaign)
+    .values({
       id: 'e2e-campaign-draft-edit',
       slug: EDIT_SLUG,
       title: 'E2E Draft Untuk Diedit',
@@ -258,12 +253,12 @@ async function main() {
       deadline: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
       creatorId: 'e2e-edit-fundraiser',
       collectingEntityId: 'e2e-org',
-    },
-  });
-  await prisma.campaign.upsert({
-    where: { slug: KABAR_SLUG },
-    update: {},
-    create: {
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: campaign.slug });
+  await db
+    .insert(campaign)
+    .values({
       id: 'e2e-campaign-kabar',
       slug: KABAR_SLUG,
       title: 'E2E Kabar Aktif',
@@ -277,12 +272,12 @@ async function main() {
       deadline: new Date('2030-06-01T00:00:00.000Z'),
       creatorId: 'e2e-kabar-fundraiser',
       collectingEntityId: 'e2e-org',
-    },
-  });
-  await prisma.verificationRequest.upsert({
-    where: { id: 'e2e-vr-dokumen' },
-    update: {},
-    create: {
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: campaign.slug });
+  await db
+    .insert(verificationRequest)
+    .values({
       id: 'e2e-vr-dokumen',
       campaignId: DOCUMENT_CAMPAIGN_ID,
       submittedById: 'e2e-doc-fundraiser',
@@ -298,39 +293,39 @@ async function main() {
           requiresDocument: true,
         },
       ],
-    },
-  });
+      submittedAt: new Date(),
+    })
+    .onConflictDoNothing({ target: verificationRequest.id });
 
   // A settled QRIS donation: the receipt is created at settle time, so the
   // fixture writes both rows the way settlement would leave them.
-  await prisma.donation.upsert({
-    where: { id: 'e2e-donation-settled' },
-    update: {},
-    create: {
+  const settled = await db.select({ id: donation.id }).from(donation).where(eq(donation.id, 'e2e-donation-settled'));
+  if (settled.length === 0) {
+    await insertWithContact(db, 'donation', {
       id: 'e2e-donation-settled',
       amount: RECEIPT_AMOUNT,
       paymentMethod: 'qris',
       paymentStatus: 'confirmed',
       campaignId: ACTIVE_CAMPAIGN_ID,
-      ...sealDonationGuestEmail('e2e-donor@example.org'),
-    },
-  });
-  await prisma.receipt.upsert({
-    where: { donationId: 'e2e-donation-settled' },
-    update: {},
-    create: {
+      guestEmail: 'e2e-donor@example.org',
+      createdAt: new Date(),
+    });
+  }
+  await db
+    .insert(receipt)
+    .values({
       id: 'e2e-receipt',
       donationId: 'e2e-donation-settled',
       token: RECEIPT_TOKEN,
-    },
-  });
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: receipt.donationId });
 
   // Tim CSR (E9/01 tahap 2): a Program, and two companies whose verified
   // members each have one Inquiry.
-  const csrProgram = await prisma.program.upsert({
-    where: { slug: CSR_PROGRAM_SLUG },
-    update: {},
-    create: {
+  await db
+    .insert(program)
+    .values({
       slug: CSR_PROGRAM_SLUG,
       title: 'E2E Program CSR',
       sector: 'HEALTH',
@@ -341,58 +336,57 @@ async function main() {
       budget: 10_000_000,
       timeline: '2027',
       kpis: [],
-    },
-  });
+      createdAt: new Date(),
+    })
+    .onConflictDoNothing({ target: program.slug });
+  const [csrProgram] = await db.select({ id: program.id }).from(program).where(eq(program.slug, CSR_PROGRAM_SLUG));
   // On Alpha's domain, never verified, no membership (tim-csr.spec.ts).
-  await prisma.user.upsert({
-    where: { id: 'e2e-csr-unverified' },
-    update: { password: operatorPasswordHash, emailVerifiedAt: null },
-    create: {
+  await upsertUser(
+    {
       id: 'e2e-csr-unverified',
       name: 'Orang Baru',
       password: operatorPasswordHash,
       emailVerifiedAt: null,
-      ...sealUserEmail(CSR_ALPHA_UNVERIFIED_EMAIL),
+      email: CSR_ALPHA_UNVERIFIED_EMAIL,
     },
-  });
+    { password: operatorPasswordHash, emailVerifiedAt: null },
+  );
   for (const [key, domain, email, needs, name] of [
     ['alpha', CSR_ALPHA_DOMAIN, CSR_ALPHA_EMAIL, CSR_ALPHA_NEEDS, 'E2E Alpha'],
     ['beta', 'e2e-beta.example', CSR_BETA_EMAIL, CSR_BETA_NEEDS, 'E2E Beta'],
   ] as const) {
-    await prisma.company.upsert({
-      where: { emailDomain: domain },
-      update: {},
-      create: { id: `e2e-company-${key}`, name, emailDomain: domain },
-    });
-    await prisma.user.upsert({
-      where: { id: `e2e-csr-${key}` },
-      update: { password: operatorPasswordHash },
-      create: {
+    await db
+      .insert(company)
+      .values({ id: `e2e-company-${key}`, name, emailDomain: domain, createdAt: new Date() })
+      .onConflictDoNothing({ target: company.emailDomain });
+    await upsertUser(
+      {
         id: `e2e-csr-${key}`,
         name: `${name} Member`,
         password: operatorPasswordHash,
         emailVerifiedAt: new Date('2026-10-01T00:00:00Z'),
-        ...sealUserEmail(email),
+        email,
       },
-    });
-    await prisma.companyMembership.upsert({
-      where: { userId: `e2e-csr-${key}` },
-      update: {},
-      create: { id: `e2e-membership-${key}`, companyId: `e2e-company-${key}`, userId: `e2e-csr-${key}` },
-    });
-    await prisma.partnershipInquiry.upsert({
-      where: { id: `e2e-inquiry-${key}` },
-      update: {},
-      create: {
-        id: `e2e-inquiry-${key}`,
-        programId: csrProgram.id,
+      { password: operatorPasswordHash },
+    );
+    await db
+      .insert(companyMembership)
+      .values({ id: `e2e-membership-${key}`, companyId: `e2e-company-${key}`, userId: `e2e-csr-${key}`, createdAt: new Date() })
+      .onConflictDoNothing({ target: companyMembership.userId });
+    const inquiryId = `e2e-inquiry-${key}`;
+    const inquiry = await db.select({ id: partnershipInquiry.id }).from(partnershipInquiry).where(eq(partnershipInquiry.id, inquiryId));
+    if (inquiry.length === 0) {
+      await insertWithContact(db, 'partnershipInquiry', {
+        id: inquiryId,
+        programId: csrProgram!.id,
         companyName: name,
         companyId: `e2e-company-${key}`,
         contactName: `${name} Member`,
         needs,
-        ...sealInquiryContactEmail(email),
-      },
-    });
+        contactEmail: email,
+        createdAt: new Date(),
+      });
+    }
   }
 }
 
@@ -401,15 +395,15 @@ async function main() {
  * so the consent gate does not divert e2e journeys to /akun/persetujuan.
  */
 async function consentAll() {
-  const users = await prisma.user.findMany({ select: { id: true } });
-  for (const user of users) await recordConsent(prisma, user.id);
+  const users = await db.select({ id: user.id }).from(user);
+  for (const { id } of users) await recordConsentDrizzle(db, id);
 }
 
 main()
   .then(() => consentAll())
-  .then(() => prisma.$disconnect())
+  .then(() => getPool().end())
   .catch(async (error: unknown) => {
     console.error(error);
-    await prisma.$disconnect();
+    if (!isBuildTime) await getPool().end();
     process.exit(1);
   });

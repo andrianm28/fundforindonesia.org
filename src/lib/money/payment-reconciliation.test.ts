@@ -1,10 +1,10 @@
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
   WEBHOOK_OUTCOME,
   WEBHOOK_OUTCOMES_NEEDING_REVIEW,
   lateSettlementOutcome,
-  listReconciliationQueue,
   recordChargeWriteFailure,
   sanitizeError,
 } from './payment-reconciliation';
@@ -15,6 +15,19 @@ describe('sanitizeError', () => {
   it('keeps the error name and code, and drops everything else for a message-less error', () => {
     const err = Object.assign(new Error(''), { name: 'PrismaClientKnownRequestError', code: 'P2002' });
     expect(sanitizeError(err)).toBe('PrismaClientKnownRequestError [P2002]');
+  });
+
+  it('reads the SQLSTATE, message and constraint of a failed Drizzle query from its cause, never the SQL or its values', () => {
+    const cause = Object.assign(new Error('duplicate key value for donor@example.com'), {
+      code: '23505',
+      constraint: 'Payment_donationId_paid_key',
+    });
+    const out = sanitizeError(new DrizzleQueryError('update "Payment" set "status" = $1', ['PAID-value'], cause));
+    expect(out).toBe('Error [23505]: duplicate key value for [email] (constraint Payment_donationId_paid_key)');
+  });
+
+  it('says nothing of the statement when a failed Drizzle query has no cause', () => {
+    expect(sanitizeError(new DrizzleQueryError('select "name" from "User"', ['x']))).toBe('Error');
   });
 
   it('masks emails, bearer tokens, key=value secrets, URL query strings and long opaque strings', () => {
@@ -58,7 +71,9 @@ describe('recordChargeWriteFailure', () => {
     const create = vi.fn().mockResolvedValue({});
     const error = new Error('insert failed for donor@example.com token=s3cr3t-value');
 
-    await recordChargeWriteFailure({ chargeWriteFailure: { create } } as never, { ...params, error });
+    const db = { insert: () => ({ values: (data: unknown) => create({ data }) }) };
+
+    await recordChargeWriteFailure(db as never, { ...params, error });
 
     const stored = create.mock.calls[0][0].data.errorMessage as string;
     expect(stored).toContain('Error:');
@@ -96,45 +111,5 @@ describe('lateSettlementOutcome and the review list', () => {
 
   it('puts a failed late-settlement refund in front of an Admin', () => {
     expect(WEBHOOK_OUTCOMES_NEEDING_REVIEW).toContain(WEBHOOK_OUTCOME.LATE_SETTLEMENT_REFUND_FAILED);
-  });
-});
-
-describe('listReconciliationQueue', () => {
-  it('lists only webhook events that need an Admin (by outcome, or unfinished for 15 minutes), oldest first, without their payload', async () => {
-    const receivedAt = new Date('2026-10-20T03:00:00.000Z');
-    const webhookEvent = {
-      findMany: vi.fn().mockResolvedValue([
-        { id: 'w1', provider: 'sumopod', providerEventId: 'evt-1', outcome: 'AMOUNT_MISMATCH', receivedAt, processedAt: receivedAt },
-      ]),
-    };
-    const chargeWriteFailure = { findMany: vi.fn().mockResolvedValue([]) };
-
-    const queue = await listReconciliationQueue({ webhookEvent, chargeWriteFailure } as never, new Date('2026-10-20T04:00:00.000Z'));
-
-    const query = webhookEvent.findMany.mock.calls[0][0];
-    expect(query.where).toEqual({
-      resolvedAt: null,
-      OR: [
-        { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] } },
-        { processedAt: null, receivedAt: { lt: new Date('2026-10-20T03:45:00.000Z') } },
-      ],
-    });
-    expect(query.orderBy).toEqual({ receivedAt: 'asc' });
-    expect(query.select.payload).toBeUndefined();
-    expect(queue.webhookEvents).toEqual([
-      { id: 'w1', provider: 'sumopod', providerEventId: 'evt-1', outcome: 'AMOUNT_MISMATCH', receivedAt, processedAt: receivedAt },
-    ]);
-  });
-
-  it('lists only unresolved charge write failures', async () => {
-    const createdAt = new Date('2026-10-21T03:00:00.000Z');
-    const row = { id: 'c1', provider: 'sumopod', providerRef: 'don-1', subjectType: 'donation', amount: 50_000, createdAt };
-    const webhookEvent = { findMany: vi.fn().mockResolvedValue([]) };
-    const chargeWriteFailure = { findMany: vi.fn().mockResolvedValue([row]) };
-
-    const queue = await listReconciliationQueue({ webhookEvent, chargeWriteFailure } as never);
-
-    expect(chargeWriteFailure.findMany.mock.calls[0][0].where).toEqual({ resolvedAt: null });
-    expect(queue.chargeWriteFailures).toEqual([row]);
   });
 });

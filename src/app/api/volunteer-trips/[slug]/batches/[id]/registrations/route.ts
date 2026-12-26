@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { payment, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { PaymentProviderNotConfiguredError } from '@/lib/payments';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
@@ -70,7 +72,7 @@ export async function POST(
   }
 
   // The Admin's switch (src/lib/operations.ts): the same second lock as Donation.
-  if (await donationsSwitchedOff(prisma)) {
+  if (await donationsSwitchedOff(db)) {
     return NextResponse.json({ error: DONATIONS_DISABLED_MESSAGE }, { status: 503 });
   }
 
@@ -99,7 +101,7 @@ export async function POST(
 
     // Only which Trip the URL names; whether it and the Batch take
     // Registrations is judged by `holdRegistration`, under their locks.
-    const trip = await prisma.volunteerTrip.findUnique({ where: { slug }, select: { id: true } });
+    const [trip] = await db.select({ id: volunteerTrip.id }).from(volunteerTrip).where(eq(volunteerTrip.slug, slug));
     if (!trip) {
       return NextResponse.json({ error: 'Volunteer batch tidak ditemukan' }, { status: 404 });
     }
@@ -121,7 +123,7 @@ export async function POST(
     let provider;
     let enabledMethods;
     try {
-      ({ provider, enabledMethods } = await resolveActivePaymentProvider(prisma, merchantEntity));
+      ({ provider, enabledMethods } = await resolveActivePaymentProvider(db, merchantEntity));
     } catch (err) {
       if (err instanceof PaymentProviderNotConfiguredError) {
         console.error(`[registrations] payment refused for merchant ${merchantEntity}: ${err.message}`);
@@ -157,7 +159,7 @@ export async function POST(
 
     let held;
     try {
-      held = await holdRegistration(prisma, {
+      held = await holdRegistration(db, {
         tripId: trip.id,
         batchId,
         volunteerId: session.user.id as string,
@@ -218,42 +220,40 @@ export async function POST(
     const redirectUrl = charge.method === 'qris_redirect' ? safePaymentLink(charge.redirectUrl) : null;
 
     // Frozen onto the Payment below (ticket 90).
-    const escrowHoldDays = await resolveEscrowHoldDays(prisma);
+    const escrowHoldDays = await resolveEscrowHoldDays(db);
 
     // The charge now exists at the provider. A Payment write that fails here
     // leaves money a Volunteer can still pay with no row expecting it, so it is
     // recorded for reconciliation (ticket 52) before the 503.
     try {
-      await prisma.payment.create({
-        data: {
-          donationId: undefined,
-          registrationId: registration.id,
-          provider: providerName,
-          merchantEntity,
-          method: charge.method,
-          providerRef: registration.id,
-          amount: tripFeeAmount,
-          // Which mode created it (ticket rilis-1-benda/92), frozen here the
-          // same way chargeDonation freezes it on a Donation Payment.
-          sandbox: currentPaymentSandboxStamp(),
-          // Trip Fee takes the same Escrow Hold as a Campaign Donation, minus
-          // the Platform Fee and the Kind (CONTEXT.md, Trip Fee; ADR 0014), so
-          // it freezes the Admin's default length here as chargeDonation does
-          // on the donation path (a Trip has no Category to override it).
-          // Resolved and named in code at creation, never left to the
-          // `escrowHoldDays Int @default(7)` schema default, so the frozen
-          // value is the one in force when THIS Payment was created.
-          escrowHoldDays,
-          status: PaymentStatus.PENDING,
-          expiresAt: charge.expiresAt,
-          // Kept so a Volunteer who closed the payment page can open it again
-          // ("Lanjutkan pembayaran", ticket 37): the provider is not asked twice.
-          redirectUrl,
-          vaNumber: charge.method === 'bank_transfer_va' ? charge.vaNumber : null,
-        },
+      await db.insert(payment).values({
+        registrationId: registration.id,
+        provider: providerName,
+        merchantEntity,
+        method: charge.method,
+        providerRef: registration.id,
+        amount: tripFeeAmount,
+        // Which mode created it (ticket rilis-1-benda/92), frozen here the
+        // same way chargeDonation freezes it on a Donation Payment.
+        sandbox: currentPaymentSandboxStamp(),
+        // Trip Fee takes the same Escrow Hold as a Campaign Donation, minus
+        // the Platform Fee and the Kind (CONTEXT.md, Trip Fee; ADR 0014), so
+        // it freezes the Admin's default length here as chargeDonation does
+        // on the donation path (a Trip has no Category to override it).
+        // Resolved and named in code at creation, never left to the
+        // `escrowHoldDays Int @default(7)` schema default, so the frozen
+        // value is the one in force when THIS Payment was created.
+        escrowHoldDays,
+        status: PaymentStatus.PENDING,
+        expiresAt: charge.expiresAt,
+        // Kept so a Volunteer who closed the payment page can open it again
+        // ("Lanjutkan pembayaran", ticket 37): the provider is not asked twice.
+        redirectUrl,
+        vaNumber: charge.method === 'bank_transfer_va' ? charge.vaNumber : null,
+        createdAt: new Date(),
       });
     } catch (err) {
-      await recordChargeWriteFailure(prisma, {
+      await recordChargeWriteFailure(db, {
         provider: providerName,
         providerRef: registration.id,
         subjectType: 'registration',

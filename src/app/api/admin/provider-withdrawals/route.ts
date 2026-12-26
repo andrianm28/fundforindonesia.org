@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { recordProviderWithdrawal } from '@/lib/money/provider-withdrawals';
 
@@ -46,7 +46,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   const body = parsed as Record<string, unknown>;
 
   try {
-    const withdrawal = await recordProviderWithdrawal(prisma, {
+    const withdrawal = await recordProviderWithdrawal(db, {
       provider: body.provider as string,
       merchantEntity: body.merchantEntity as string | undefined,
       reference: body.reference as string,

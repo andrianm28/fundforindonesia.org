@@ -2,12 +2,36 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import {
   notifyDonationConfirmed,
   notifyCampaignUpdate,
-  notifyPayout,
   notifyRegistrationConfirmed,
   notifyPaymentLapsed,
   notifyRefundCompleted,
   notifyPayoutRevision,
 } from './notifications';
+
+// The Settlement's notifications write through Drizzle; hand them to the same
+// mocks, one row as `create` and a list as `createMany`, without the createdAt
+// stamp (the columns are proven on a real Postgres in the webhook tests).
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  const db: Record<string, unknown> = {
+    // notifyCampaignUpdate reads its donors, then writes their rows in one transaction.
+    ...(payoutDb(prisma) as object),
+    transaction: async (run: (tx: unknown) => unknown) => run(db),
+    insert: () => ({
+      values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
+        const strip = ({ createdAt, ...row }: Record<string, unknown>) => {
+          expect(createdAt).toBeInstanceOf(Date);
+          return row;
+        };
+        await (Array.isArray(values)
+          ? prisma.notification.createMany({ data: values.map(strip) as never })
+          : prisma.notification.create({ data: strip(values) as never }));
+      },
+    }),
+  };
+  return { db };
+});
 
 // Mock prisma
 vi.mock('@/lib/prisma', () => ({
@@ -23,6 +47,7 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 import { prisma } from '@/lib/prisma';
+import { payoutDb } from '../../tests/support/payout-db-mock';
 
 const mockNotificationCreateMany = prisma.notification.createMany as unknown as Mock;
 const mockNotificationCreate = prisma.notification.create as unknown as Mock;
@@ -202,74 +227,6 @@ describe('notifications', () => {
     });
   });
 
-  describe('notifyPayout', () => {
-    it('should notify all unique donors of the campaign', async () => {
-      mockDonationFindMany.mockResolvedValue([
-        { donorId: 'donor-1' },
-        { donorId: 'donor-2' },
-      ]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 5000000,
-      });
-
-      expect(mockDonationFindMany).toHaveBeenCalledWith({
-        where: { campaignId: 'campaign-1', paymentStatus: 'confirmed', donorId: { not: null } },
-        select: { donorId: true },
-        distinct: ['donorId'],
-      });
-
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp5.000.000 dari campaign "Test Campaign"',
-            userId: 'donor-1',
-            link: '/campaign/campaign-1',
-          },
-          {
-            type: 'disbursement',
-            title: 'Pencairan Dana',
-            message: 'Pencairan dana sebesar Rp5.000.000 dari campaign "Test Campaign"',
-            userId: 'donor-2',
-            link: '/campaign/campaign-1',
-          },
-        ],
-      });
-    });
-
-    it('should not create notifications when there are no donors', async () => {
-      mockDonationFindMany.mockResolvedValue([]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 1000000,
-      });
-
-      expect(mockNotificationCreateMany).not.toHaveBeenCalled();
-    });
-
-    it('should filter out null donorIds', async () => {
-      mockDonationFindMany.mockResolvedValue([
-        { donorId: null },
-        { donorId: 'donor-1' },
-      ]);
-
-      await notifyPayout({
-        campaignId: 'campaign-1',
-        campaignTitle: 'Test Campaign',
-        amount: 500000,
-      });
-
-      const callData = mockNotificationCreateMany.mock.calls[0][0].data;
-      expect(callData).toHaveLength(1);
-      expect(callData[0].userId).toBe('donor-1');
-    });
-  });
   describe('notifyPaymentLapsed', () => {
     it('tells a registered donor their payment expired, linking back to the campaign', async () => {
       await notifyPaymentLapsed({
@@ -322,7 +279,7 @@ describe('notifications', () => {
     it('tells a registered donor their refund has been transferred, using the client it is given', async () => {
       const create = vi.fn().mockResolvedValue({});
 
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: 'donor-1',
         campaignId: 'campaign-1',
         amount: 50_000,
@@ -337,7 +294,7 @@ describe('notifications', () => {
 
     it('creates nothing for a guest or anonymised donor', async () => {
       const create = vi.fn();
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: null,
         campaignId: 'campaign-1',
         amount: 50_000,
@@ -355,7 +312,7 @@ describe('notifications', () => {
         volunteerTrip: { findUnique: vi.fn() },
       };
 
-      await notifyPayoutRevision(client as never, { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'Lampirkan RAB' });
+      await notifyPayoutRevision(payoutDb(client), { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'Lampirkan RAB' });
 
       const data = create.mock.calls[0][0].data;
       expect(data).toMatchObject({ type: 'payout_revision', userId: 'fundraiser-1', link: '/akun/kampanye-saya/sumur-desa/pencairan' });
@@ -370,7 +327,7 @@ describe('notifications', () => {
         volunteerTrip: { findUnique: vi.fn().mockResolvedValue({ slug: 'trip-lombok' }) },
       };
 
-      await notifyPayoutRevision(client as never, { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'x' });
+      await notifyPayoutRevision(payoutDb(client), { payoutId: 'p-1', userId: 'fundraiser-1', reason: 'x' });
 
       expect(create.mock.calls[0][0].data.link).toBe('/akun/volunteer-trip/trip-lombok');
     });

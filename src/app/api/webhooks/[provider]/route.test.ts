@@ -20,6 +20,17 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+// The handler reaches the database through Drizzle; hand each statement to the
+// mocks above.
+const webhookDbs = vi.hoisted(() => ({ current: undefined as undefined | { on: (tx: object) => unknown } }));
+vi.mock('@/db', async () => {
+  const { prisma } = await import('@/lib/prisma');
+  const { webhookDb } = await import('../../../../../tests/support/webhook-db');
+  const made = webhookDb(prisma as never);
+  webhookDbs.current = made;
+  return { db: made.db };
+});
+
 // Mock the payment provider the same way the donations route tests do: the
 // real MockPaymentProvider's signature verification is exercised in
 // src/lib/payments/mock-provider.test.ts, so this route only needs
@@ -69,6 +80,7 @@ vi.mock('@/lib/status-emails', () => ({
 
 import { sealDonationGuestEmail, sealUserEmail } from '@/lib/contact-fields';
 import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import {
   getPaymentProvider,
   PaymentProviderNotConfiguredError,
@@ -1554,7 +1566,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(response.status).toBe(200);
     expect(data.received).toBe(true);
 
-    expect(mockConfirmRegistration).toHaveBeenCalledWith(tx, { registrationId: 'registration-1' });
+    expect(mockConfirmRegistration).toHaveBeenCalledWith(webhookDbs.current!.on(tx), { registrationId: 'registration-1' });
 
     // Campaign/Donation tables are never written for a Trip Fee settlement.
     expect(tx.donation.update).not.toHaveBeenCalled();
@@ -1585,7 +1597,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockRefundLateSettlement).not.toHaveBeenCalled();
 
     // The Volunteer is emailed once the settlement has committed (ticket 84).
-    expect(emailRegistrationConfirmed).toHaveBeenCalledWith(prisma, { registrationId: 'registration-1' });
+    expect(emailRegistrationConfirmed).toHaveBeenCalledWith(db, { registrationId: 'registration-1' });
 
     expect(tx.webhookEvent.update).toHaveBeenCalledWith({
       where: { id: 'we-1' },
@@ -1627,7 +1639,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockNotificationCreate).not.toHaveBeenCalled();
     expect(emailRegistrationConfirmed).not.toHaveBeenCalled();
     expect(mockRefundLateSettlement).toHaveBeenCalledTimes(1);
-    expect(mockRefundLateSettlement).toHaveBeenCalledWith(prisma, { registrationId: 'registration-1' });
+    expect(mockRefundLateSettlement).toHaveBeenCalledWith(db, { registrationId: 'registration-1' });
     expect(order).toEqual(['settlement committed', 'late-settlement refund']);
     expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('auto-refunding'));
 
@@ -1671,7 +1683,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockNotificationCreate).not.toHaveBeenCalled();
     // In its own transaction, after the settlement's, never nested in it.
     expect(mockRefundLateSettlement).toHaveBeenCalledTimes(1);
-    expect(mockRefundLateSettlement).toHaveBeenCalledWith(prisma, { registrationId: 'registration-1' });
+    expect(mockRefundLateSettlement).toHaveBeenCalledWith(db, { registrationId: 'registration-1' });
     expect(order).toEqual(['settlement committed', 'late-settlement refund']);
     consoleErrorSpy.mockRestore();
   });
@@ -1731,7 +1743,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
       where: { id: 'payment-1', status: 'PENDING' },
       data: expect.objectContaining({ status: 'EXPIRED' }),
     });
-    expect(mockExpireRegistrationHold).toHaveBeenCalledWith(tx, { registrationId: 'registration-1' });
+    expect(mockExpireRegistrationHold).toHaveBeenCalledWith(webhookDbs.current!.on(tx), { registrationId: 'registration-1' });
     expect(mockConfirmRegistration).not.toHaveBeenCalled();
     expect(tx.donation.update).not.toHaveBeenCalled();
     expect(tx.campaign.updateMany).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
-import { and, eq, inArray, notExists } from 'drizzle-orm';
-import { isDrizzle, type DrizzleReader } from '@/db/reader';
-import { donation, payment } from '@/db/schema';
-import type { Prisma } from '@/generated/prisma/client';
+import { and, eq, inArray, isNull, notExists, or, type SQL } from 'drizzle-orm';
+import { anyOf, noneOf } from '@/db/any-of';
+import type { DrizzleReader } from '@/db/reader';
+import { donation, ledgerEntry, payment, refund } from '@/db/schema';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 
 /**
@@ -19,8 +19,7 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
  * "Donasi uji" line (`testDonationAmountForCampaign`).
  *
  * This is the ONE definition. A caller that needs "the Payments that count"
- * spreads `countedPaymentWhere()` into its Payment query (or puts
- * `countedPaymentCondition()` in a Drizzle one), or filters rows with
+ * puts `countedPaymentCondition()` in its Payment query, or filters rows with
  * `isCountedPayment`; nobody writes `sandbox: false` themselves.
  *
  * Deliberately not applied to the Ledger paths that read money by account
@@ -28,12 +27,7 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
  * those by mode.
  */
 
-/** A Prisma `where` fragment for Payment rows that count. */
-export function countedPaymentWhere(): Prisma.PaymentWhereInput {
-  return { sandbox: false };
-}
-
-/** The same rule as a Drizzle condition on `payment`. */
+/** A condition on `payment`: only the Payments that count. */
 export function countedPaymentCondition() {
   return eq(payment.sandbox, false);
 }
@@ -75,9 +69,9 @@ export function currentPaymentSandboxStamp(): boolean {
 }
 
 /**
- * A Ledger `where` fragment that leaves out every entry belonging to a Payment
- * that does not count, or to a Refund of one, among the Payments in
- * `paymentScope`. `{}` when there are none.
+ * A `LedgerEntry` condition that leaves out every entry belonging to a Payment
+ * that does not count, or to a Refund of one, among the Payments matching
+ * `paymentScope` (a condition on `Payment`). `undefined` when there are none.
  *
  * For readers that sum a pool by Campaign (Impact's six lines) and so cannot
  * filter by Payment: they must drop the sandbox Payments' settlement and
@@ -87,50 +81,32 @@ export function currentPaymentSandboxStamp(): boolean {
  * because a REJECTED one is already netted to zero by its own mirror entries
  * and leaving half of that pair in would not be.
  */
-export async function ledgerWhereWithoutUncountedPayments(
-  db: Pick<Prisma.TransactionClient, 'payment' | 'refund'>,
-  paymentScope: Prisma.PaymentWhereInput,
-): Promise<Prisma.LedgerEntryWhereInput> {
-  const payments = await db.payment.findMany({
-    where: { AND: [paymentScope, { sandbox: true }] },
-    select: { id: true },
-  });
-  if (payments.length === 0) return {};
+export async function ledgerWithoutUncountedPayments(
+  db: DrizzleReader,
+  paymentScope: SQL | undefined,
+): Promise<SQL | undefined> {
+  const payments = await db
+    .select({ id: payment.id })
+    .from(payment)
+    .where(and(paymentScope, eq(payment.sandbox, true)));
+  if (payments.length === 0) return undefined;
   const paymentIds = payments.map((p) => p.id);
-  const refunds = await db.refund.findMany({
-    where: { paymentId: { in: paymentIds } },
-    select: { id: true },
-  });
+  const refunds = await db
+    .select({ id: refund.id })
+    .from(refund)
+    .where(anyOf(refund.paymentId, paymentIds));
   // Written as "no reference, or a reference outside the set" rather than as
   // NOT(... IN ...): SQL's NOT over a NULL comparison is NULL, which would drop
   // every entry with no paymentId or no refundId at all (Payout legs, Manual
   // Contributions, Settlement legs) -- the opposite of leaving them alone.
-  return {
-    AND: [
-      { OR: [{ paymentId: null }, { paymentId: { notIn: paymentIds } }] },
-      { OR: [{ refundId: null }, { refundId: { notIn: refunds.map((r) => r.id) } }] },
-    ],
-  };
+  return and(
+    or(isNull(ledgerEntry.paymentId), noneOf(ledgerEntry.paymentId, paymentIds)),
+    or(isNull(ledgerEntry.refundId), noneOf(ledgerEntry.refundId, refunds.map((r) => r.id))),
+  );
 }
 
-/** Drizzle for the public readers; Prisma for the money and Admin readers tickets 05-07 still move. */
-type PaymentReader = Pick<Prisma.TransactionClient, 'payment'> | DrizzleReader;
-
 /** The sandbox Payments that settled on these Campaigns, one row each. */
-async function settledSandboxPayments(
-  db: PaymentReader,
-  campaignIds: string[],
-): Promise<Array<{ amount: number; donation: { campaignId: string } | null }>> {
-  if (!isDrizzle(db)) {
-    return db.payment.findMany({
-      where: {
-        status: { in: ['PAID', 'REFUNDED'] },
-        sandbox: true,
-        donation: { campaignId: { in: campaignIds } },
-      },
-      select: { amount: true, donation: { select: { campaignId: true } } },
-    });
-  }
+function settledSandboxPayments(db: DrizzleReader, campaignIds: string[]) {
   return db
     .select({ amount: payment.amount, donation: { campaignId: donation.campaignId } })
     .from(payment)
@@ -139,7 +115,7 @@ async function settledSandboxPayments(
       and(
         inArray(payment.status, ['PAID', 'REFUNDED']),
         eq(payment.sandbox, true),
-        inArray(donation.campaignId, campaignIds),
+        anyOf(donation.campaignId, campaignIds),
       ),
     );
 }
@@ -156,7 +132,7 @@ async function settledSandboxPayments(
  * full is still inside it.
  */
 export async function uncountedGrossByCampaign(
-  db: PaymentReader,
+  db: DrizzleReader,
   campaignIds: string[],
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
@@ -177,7 +153,7 @@ export async function uncountedGrossByCampaign(
  * Campaign's progress goes through here.
  */
 export async function withCountedCollectedAmount<T extends { id: string; collectedAmount: number }>(
-  db: PaymentReader,
+  db: DrizzleReader,
   campaigns: T[],
 ): Promise<T[]> {
   const uncounted = await uncountedGrossByCampaign(
@@ -198,7 +174,7 @@ export async function withCountedCollectedAmount<T extends { id: string; collect
  * and makes no query for it.
  */
 export async function testDonationAmountForCampaign(
-  db: PaymentReader,
+  db: DrizzleReader,
   campaignId: string,
 ): Promise<number | null> {
   if (!isBetaSandbox()) return null;

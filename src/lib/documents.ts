@@ -13,7 +13,7 @@ import {
   verificationChecklistItem,
   verificationRequest,
 } from "@/db/schema";
-import { Assignment, type Kind, type PrismaClient } from "@/generated/prisma/client";
+import { Assignment, type Kind } from "@/generated/prisma/client";
 import { hasAssignment } from "./assignment";
 import { sniffImageType } from "./uploads";
 import { DOCUMENT_UPLOADABLE_STATUSES } from "./document-uploadable-statuses";
@@ -216,16 +216,7 @@ export type DocumentSummary = {
   uploadedAt: Date;
 };
 
-const SUMMARY = {
-  id: true,
-  label: true,
-  checklistItemId: true,
-  contentType: true,
-  sizeBytes: true,
-  uploadedAt: true,
-} as const;
-
-/** SUMMARY as Drizzle columns. */
+/** The columns of a DocumentSummary. */
 const SUMMARY_COLUMNS = {
   id: documentTable.id,
   label: documentTable.label,
@@ -244,14 +235,6 @@ export async function listCampaignDocuments(db: DrizzleReader, campaignId: strin
     .orderBy(asc(documentTable.uploadedAt));
 }
 
-/**
- * `listCampaignDocuments` for the moderation page, which still reads through
- * Prisma. Removed by drizzle-migration 05.
- */
-export async function campaignDocuments(prisma: PrismaClient, campaignId: string): Promise<DocumentSummary[]> {
-  return prisma.document.findMany({ where: { campaignId }, select: SUMMARY, orderBy: { uploadedAt: "asc" } });
-}
-
 /** The supporting papers of a Payout, oldest first (the ACL is the route's, not this list's). */
 export async function payoutDocuments(db: DrizzleReader, payoutId: string): Promise<DocumentSummary[]> {
   return db
@@ -261,16 +244,16 @@ export async function payoutDocuments(db: DrizzleReader, payoutId: string): Prom
     .orderBy(asc(documentTable.uploadedAt));
 }
 
-/** Read by the moderation page only, still through Prisma; moves with drizzle-migration 05. */
+/** A Partner Organisation's legal documents, oldest first. */
 export async function partnerOrganisationDocuments(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   partnerOrganisationId: string
 ): Promise<DocumentSummary[]> {
-  return prisma.document.findMany({
-    where: { partnerOrganisationId },
-    select: SUMMARY,
-    orderBy: { uploadedAt: "asc" },
-  });
+  return db
+    .select(SUMMARY_COLUMNS)
+    .from(documentTable)
+    .where(eq(documentTable.partnerOrganisationId, partnerOrganisationId))
+    .orderBy(asc(documentTable.uploadedAt));
 }
 
 /**
@@ -279,7 +262,7 @@ export async function partnerOrganisationDocuments(
  * on one, and only those for this Fundraiser's applicant type (pks-pemenuhan/08).
  */
 export async function documentChecklistItems(db: DrizzleReader, kind: Kind, creatorId: string) {
-  // `organisationOf` (collecting-entity-guard.ts), which only asks whether there is one.
+  // `organisationOfDrizzle` (collecting-entity-guard.ts), which only asks whether there is one.
   const [organisation] = await db
     .select({ id: partnerOrganisation.id })
     .from(partnerOrganisation)

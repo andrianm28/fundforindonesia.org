@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiser } from '@/lib/refusal-response';
 import { requestPayout } from '@/lib/money/payouts';
@@ -40,10 +43,10 @@ export async function POST(request: NextRequest, context: any) {
   }
   const { bankAccountId, amount, description, note } = parsed.data;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true, creatorId: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id, creatorId: campaignTable.creatorId })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
@@ -65,7 +68,8 @@ export async function POST(request: NextRequest, context: any) {
     // that fails for one payment cannot roll back the request.
     await releaseMaturedEscrow({ type: 'campaign', id: campaign.id });
 
-    const payout = await prisma.$transaction((tx) =>
+    // Prisma's defaults for an interactive transaction.
+    const payout = await transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, (tx) =>
       requestPayout(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         requestedById: userId,

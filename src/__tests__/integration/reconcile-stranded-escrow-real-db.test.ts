@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * The reconciliation report's strandedEscrow and mismatches checks, on the
@@ -59,6 +61,8 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
 
   const databaseName = `reconcile_stranded_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report reads with, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
@@ -87,6 +91,8 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     // The route is ADMIN-only; the session is the one thing about it that is
     // not under test here.
     vi.doMock('@/lib/auth', () => ({
@@ -101,6 +107,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -209,7 +216,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
       subjectId = trip.id;
     }
 
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({
@@ -225,7 +232,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
   }
 
   function request(seeded: Seeded, requestedById: string) {
-    return prisma.$transaction((tx) =>
+    return reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: seeded.subject,
         paymentId: seeded.paymentId,
@@ -313,7 +320,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
       name: 'rejected before the sweep',
       run: async (seeded) => {
         const refund = await request(seeded, await makeUser());
-        await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+        await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
         await sweep(seeded);
       },
     },
@@ -326,16 +333,16 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
         // a later rilis), so it is set the way that rilis would.
         await prisma.refund.update({ where: { id: refund.id }, data: { status: 'AWAITING_DONOR_DETAILS' } });
         await sweep(seeded);
-        await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+        await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
       },
     },
     {
       name: 'failed after the sweep',
       run: async (seeded) => {
         const refund = await request(seeded, await makeUser());
-        await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: await makeUser(), ...destination });
+        await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: await makeUser(), ...destination });
         await sweep(seeded);
-        await refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening Donor ditutup' });
+        await refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening Donor ditutup' });
       },
     },
   ];
@@ -373,7 +380,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
     it('still reports a collectedAmount that really is off, by exactly how far, with a rejected Refund on the Campaign', async () => {
       const seeded = await seed('campaign');
       const refund = await request(seeded, await makeUser());
-      await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+      await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
       // 10_000 more than the 300_000 the Payment settled.
       await prisma.campaign.update({ where: { id: seeded.subjectId }, data: { collectedAmount: 310_000 } });
 
@@ -398,7 +405,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
     // the net less that freeze, a smaller stranding than the one there is.
     const seeded = await seed('campaign');
     const refund = await request(seeded, await makeUser());
-    await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+    await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
     await prisma.payment.update({ where: { id: seeded.paymentId }, data: { escrowReleasedAt: new Date() } });
 
     const reported = await reportedFor(seeded.paymentId);

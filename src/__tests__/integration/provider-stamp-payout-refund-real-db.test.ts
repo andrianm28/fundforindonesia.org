@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Provider stamp on the Payout and Refund legs (ticket 69) against a REAL
@@ -31,6 +33,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
 
   const databaseName = `provider_stamp_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the Provider Balance readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let payouts: typeof import('@/lib/money/payouts');
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
@@ -59,6 +63,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
     payouts = await import('@/lib/money/payouts');
     refunds = await import('@/lib/money/refunds');
     ledger = await import('@/lib/money/ledger');
@@ -68,6 +73,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -129,7 +135,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
       },
     });
     const subject = { type: 'campaign' as const, campaignId };
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({ subject, grossAmount: GROSS, providerFee: PROVIDER_FEE, platformFee: PLATFORM_FEE }),
@@ -167,7 +173,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
   const destination = { donorBankCode: 'BCA', donorAccountName: 'Budi Santoso', donorAccountNumber: '1234567890' };
 
   async function pots() {
-    const rows = await prisma.$transaction((tx) => ledger.providerBalances(tx));
+    const rows = await ledger.providerBalances(reads.db);
     return Object.fromEntries(rows.map((r) => [r.provider ?? 'UNNAMED', r.balance]));
   }
 
@@ -178,13 +184,13 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const payout = await draftPayout(campaign, NET);
     const before = await pots();
 
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: payout.id,
       approvedById: await makeUser(),
       provider: 'sumopod',
       providerBalance: 10_000_000,
     });
-    await payouts.completePayout(prisma, { payoutId: payout.id, completedById: await makeUser(), ...proof });
+    await payouts.completePayout(reads.db, { payoutId: payout.id, completedById: await makeUser(), ...proof });
 
     const after = await pots();
     expect((after.sumopod ?? 0) - (before.sumopod ?? 0)).toBe(-NET);
@@ -200,9 +206,9 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     await seedPayment(campaign.id, 'mock');
     const payout = await draftPayout(campaign, NET);
     const approver = await makeUser();
-    await payouts.approvePayout(prisma, { payoutId: payout.id, approvedById: approver, provider: 'mock', providerBalance: 10_000_000 });
+    await payouts.approvePayout(reads.db, { payoutId: payout.id, approvedById: approver, provider: 'mock', providerBalance: 10_000_000 });
 
-    await payouts.failPayout(prisma, { payoutId: payout.id, failedById: await makeUser(), reason: 'Transfer ditolak' });
+    await payouts.failPayout(reads.db, { payoutId: payout.id, failedById: await makeUser(), reason: 'Transfer ditolak' });
 
     const legs = await prisma.ledgerEntry.findMany({ where: { payoutId: payout.id } });
     expect(legs.length).toBe(4);
@@ -216,7 +222,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const before = await pots();
 
     const requestedById = await makeUser();
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         paymentId: payment.id,
@@ -225,8 +231,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
         requestedById,
       }),
     );
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: await makeUser(), ...destination });
-    await refunds.completeRefund(prisma, {
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: await makeUser(), ...destination });
+    await refunds.completeRefund(reads.db, {
       refundId: refund.id,
       completedById: await makeUser(),
       ...proof,
@@ -246,7 +252,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const campaign = await makeCampaign();
     const payment = await seedPayment(campaign.id, 'sumopod');
     const requestedById = await makeUser();
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         paymentId: payment.id,
@@ -256,8 +262,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
       }),
     );
     const approver = await makeUser();
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: approver, ...destination });
-    await refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening ditutup' });
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: approver, ...destination });
+    await refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening ditutup' });
 
     const legs = await prisma.ledgerEntry.findMany({ where: { refundId: refund.id } });
     expect(legs.length).toBeGreaterThan(0);
@@ -268,7 +274,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const campaign = await makeCampaign();
     const payment = await seedPayment(campaign.id, 'sumopod');
     const requestedById = await makeUser();
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         paymentId: payment.id,
@@ -277,7 +283,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
         requestedById,
       }),
     );
-    await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+    await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
 
     const reversal = await prisma.ledgerEntry.findMany({ where: { transactionId: `refund-rejected-${refund.id}` } });
     expect(reversal.length).toBeGreaterThan(0);
@@ -296,10 +302,10 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     // Payout of 277_500 completes through sumopod; a full Refund of the first
     // sumopod Payment (300_000) completes through sumopod's Payment too.
     const payout = await draftPayout(campaign, 277_500);
-    await payouts.approvePayout(prisma, { payoutId: payout.id, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 10_000_000 });
-    await payouts.completePayout(prisma, { payoutId: payout.id, completedById: await makeUser(), ...proof });
+    await payouts.approvePayout(reads.db, { payoutId: payout.id, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 10_000_000 });
+    await payouts.completePayout(reads.db, { payoutId: payout.id, completedById: await makeUser(), ...proof });
     const requestedById = await makeUser();
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId: campaign.id },
         paymentId: sumopodPayment.id,
@@ -308,8 +314,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
         requestedById,
       }),
     );
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: await makeUser(), ...destination });
-    await refunds.completeRefund(prisma, {
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: await makeUser(), ...destination });
+    await refunds.completeRefund(reads.db, {
       refundId: refund.id,
       completedById: await makeUser(),
       ...proof,
@@ -332,10 +338,10 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     expect(pot).toEqual({ mock: 285_000, sumopod: 2 * 285_000 - 277_500 - 300_000 });
     expect(pot.UNNAMED).toBeUndefined();
 
-    const report = await prisma.$transaction((tx) => withdrawals.reconcileProviderBalances(tx));
+    const report = await withdrawals.reconcileProviderBalances(reads.db);
     expect(report.map((r) => [r.provider, r.pot.balance])).toEqual([['mock', 285_000]]);
     // perProviderIsExact in the reconcile route is exactly "unnamed bucket balance === 0".
-    const unnamed = (await prisma.$transaction((tx) => ledger.providerBalances(tx))).find((p) => p.provider === null);
+    const unnamed = (await ledger.providerBalances(reads.db)).find((p) => p.provider === null);
     expect((unnamed?.balance ?? 0) === 0).toBe(true);
   }, 60_000);
 
@@ -345,7 +351,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const draft = await draftPayout(campaign, NET);
     // Approved before approvedProvider existed: no reading on the row.
     await prisma.payout.update({ where: { id: draft.id }, data: { status: 'APPROVED', approvedById: await makeUser(), approvedAt: new Date() } });
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId: campaign.id }, amount: NET }), { merchantEntity: 'YAYASAN',
         payoutId: draft.id,
         transactionId: `payout-instructed-${draft.id}`,
@@ -353,7 +359,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     );
     const before = await pots();
 
-    await payouts.completePayout(prisma, { payoutId: draft.id, completedById: await makeUser(), ...proof });
+    await payouts.completePayout(reads.db, { payoutId: draft.id, completedById: await makeUser(), ...proof });
 
     const after = await pots();
     expect((after.UNNAMED ?? 0) - (before.UNNAMED ?? 0)).toBe(-NET);

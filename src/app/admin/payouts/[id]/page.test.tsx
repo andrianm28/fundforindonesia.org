@@ -1,13 +1,10 @@
 import { render, screen, cleanup, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    payout: { findUnique: vi.fn() },
-    campaign: { findUnique: vi.fn() },
-    volunteerTrip: { findUnique: vi.fn() },
-  },
-}));
+const { findPayout, findSubject } = vi.hoisted(() => ({ findPayout: vi.fn(), findSubject: vi.fn() }));
+vi.mock('@/db', () => ({ db: { query: { payout: { findFirst: findPayout } } } }));
+// Which Campaign or Trip is read is pinned on a real database (pages.real-db.test.tsx).
+vi.mock('@/lib/payout-subject-lookup', () => ({ loadPayoutSubject: findSubject }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -20,7 +17,6 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import AdminPayoutDetailPage from './page';
 
@@ -61,10 +57,36 @@ const DRAFT_PAYOUT = {
   documents: [] as Array<{ id: string; label: string; contentType: string; sizeBytes: number; uploadedAt: Date }>,
 };
 
+type Named = { name: string };
+type Fixture = typeof DRAFT_PAYOUT & {
+  approvedBy?: Named;
+  completedBy?: Named;
+  usageReport?: Record<string, unknown> | null;
+  revisionReason: string | null;
+};
+
+/** The fixture in the shape the relational query answers. */
+function serve(row: Record<string, unknown> | null) {
+  if (!row) return findPayout.mockResolvedValue(undefined);
+  const { requestedBy, approvedBy, completedBy, usageReport, balanceChecks, accountReveals, ...columns } =
+    row as unknown as Fixture;
+  findPayout.mockResolvedValue({
+    ...columns,
+    user_requestedById: requestedBy,
+    user_approvedById: approvedBy ?? null,
+    user_completedById: completedBy ?? null,
+    usageReports: usageReport ? [usageReport] : [],
+    payoutBalanceChecks: balanceChecks.map(({ checkedBy, ...check }) => ({ ...check, user: checkedBy })),
+    payoutAccountReveals: accountReveals.map(({ revealedBy, ...reveal }) => ({ ...reveal, user: revealedBy })),
+  });
+}
+
+const CAMPAIGN = { type: 'campaign', slug: 'sumur-desa', title: 'Sumur untuk Desa' };
+
 describe('AdminPayoutDetailPage', () => {
   it('404s when the Payout does not exist', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue(null);
+    serve(null);
 
     await expect(AdminPayoutDetailPage({ params: Promise.resolve({ id: 'nope' }) })).rejects.toThrow(
       'NEXT_NOT_FOUND',
@@ -73,12 +95,8 @@ describe('AdminPayoutDetailPage', () => {
 
   it('shows a DRAFT Campaign Payout with its Campaign, requester and bank account, and the approve form', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue(DRAFT_PAYOUT as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    serve(DRAFT_PAYOUT);
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -93,30 +111,23 @@ describe('AdminPayoutDetailPage', () => {
 
   it("shows the Fundraiser's note and supporting papers as links through the ACL route, never a storage path (PKS Pasal 4.5)", async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       supportingNote: 'RAB terlampir',
       documents: [{ id: 'doc-1', label: 'Nota pembelian', contentType: 'application/pdf', sizeBytes: 10, uploadedAt: new Date('2026-09-21T00:00:00.000Z') }],
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ id: 'campaign-1', slug: 'sumur-desa', title: 'Sumur untuk Desa' } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
     expect(screen.getByText('RAB terlampir')).toBeDefined();
     expect(screen.getByRole('link', { name: 'Nota pembelian' }).getAttribute('href')).toBe('/api/documents/doc-1');
-    expect(prisma.payout.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          documents: expect.objectContaining({ select: expect.not.objectContaining({ storagePath: true }) }),
-        }),
-      }),
-    );
   });
 
   it('offers "Minta revisi" on a DRAFT Payout to a different Admin', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue(DRAFT_PAYOUT as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ id: 'campaign-1', slug: 'sumur-desa', title: 'Sumur untuk Desa' } as never);
+    serve(DRAFT_PAYOUT);
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -125,13 +136,13 @@ describe('AdminPayoutDetailPage', () => {
 
   it('says a REVISION_REQUESTED Payout waits for the Fundraiser, with the reason, and offers no approval', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'REVISION_REQUESTED',
       revisionReason: 'Lampirkan RAB yang terbaru',
       revisionRequestedAt: new Date('2026-09-22T00:00:00.000Z'),
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({ id: 'campaign-1', slug: 'sumur-desa', title: 'Sumur untuk Desa' } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -141,50 +152,35 @@ describe('AdminPayoutDetailPage', () => {
     expect(screen.queryByLabelText(/^penyedia pembayaran$/i)).toBeNull();
   });
 
-  it('never selects the Bank Account number into the page payload (ticket 89: it is opened only by the explicit reveal action)', async () => {
+  it('never selects the Bank Account number or a storage path into the page payload (ticket 89: the number is opened only by the explicit reveal action)', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue(DRAFT_PAYOUT as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    serve(DRAFT_PAYOUT);
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
-    expect(prisma.payout.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({
-        include: expect.objectContaining({
-          bankAccount: expect.objectContaining({
-            select: expect.not.objectContaining({ accountNumberCiphertext: true }),
-          }),
-        }),
-      }),
-    );
+    const [query] = findPayout.mock.calls[0]!;
+    expect(query.with.bankAccount).toEqual({ columns: { bankCode: true, accountName: true } });
+    expect(query.with.documents.columns).toEqual({ id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true });
   });
 
   it('resolves a Volunteer Trip Payout through the Trip lookup, not the Campaign one', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       campaignId: null,
       volunteerTripId: 'trip-1',
-    } as never);
-    vi.mocked(prisma.volunteerTrip.findUnique).mockResolvedValue({
-      id: 'trip-1',
-      slug: 'trip-lombok',
-      title: 'Trip ke Lombok',
-    } as never);
+    });
+    findSubject.mockResolvedValue({ type: 'trip', slug: 'trip-lombok', title: 'Trip ke Lombok' });
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
     expect(screen.getByText('Trip ke Lombok')).toBeDefined();
-    expect(prisma.campaign.findUnique).not.toHaveBeenCalled();
   });
 
   it('shows the complete form, with the approving Admin, for an APPROVED Payout', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-3', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'APPROVED',
       approvedById: 'admin-2',
@@ -192,12 +188,8 @@ describe('AdminPayoutDetailPage', () => {
       approvedProvider: 'sumopod',
       approvedProviderBalance: 8_000_000,
       approvedBy: { name: 'Admin Dua' },
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -207,7 +199,7 @@ describe('AdminPayoutDetailPage', () => {
 
   it('shows a read-only summary, no form, for a COMPLETED Payout', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-4', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'COMPLETED',
       approvedById: 'admin-2',
@@ -217,12 +209,8 @@ describe('AdminPayoutDetailPage', () => {
       proofImage: 'TRX-001 — Ditransfer via BCA',
       approvedBy: { name: 'Admin Dua' },
       completedBy: { name: 'Admin Tiga' },
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -232,7 +220,7 @@ describe('AdminPayoutDetailPage', () => {
 
   it('says the Usage Report has not been sent yet, for a COMPLETED Campaign Payout with none', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-4', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'COMPLETED',
       approvedById: 'admin-2',
@@ -241,12 +229,8 @@ describe('AdminPayoutDetailPage', () => {
       approvedBy: { name: 'Admin Dua' },
       completedBy: { name: 'Admin Tiga' },
       usageReport: null,
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -255,7 +239,7 @@ describe('AdminPayoutDetailPage', () => {
 
   it('shows the Usage Report and a way to mark it dipertanyakan, for a COMPLETED Campaign Payout that has one', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-4', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'COMPLETED',
       approvedById: 'admin-2',
@@ -272,12 +256,8 @@ describe('AdminPayoutDetailPage', () => {
         disputedAt: null,
         disputedReason: null,
       },
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -287,7 +267,7 @@ describe('AdminPayoutDetailPage', () => {
 
   it('shows the dispute reason for an already-disputed Usage Report, with no button to dispute it again', async () => {
     vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-4', assignments: ['ADMIN'] } } as never);
-    vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+    serve({
       ...DRAFT_PAYOUT,
       status: 'COMPLETED',
       approvedById: 'admin-2',
@@ -304,12 +284,8 @@ describe('AdminPayoutDetailPage', () => {
         disputedAt: new Date('2026-09-25T00:00:00.000Z'),
         disputedReason: 'Foto tidak sesuai narasi.',
       },
-    } as never);
-    vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-      id: 'campaign-1',
-      slug: 'sumur-desa',
-      title: 'Sumur untuk Desa',
-    } as never);
+    });
+    findSubject.mockResolvedValue(CAMPAIGN);
 
     render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -320,7 +296,7 @@ describe('AdminPayoutDetailPage', () => {
   describe('balance check history (ticket 30)', () => {
     it('shows the "menunggu saldo penyedia" marker and the check history for a DRAFT Payout with an unresolved short check', async () => {
       vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-      vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+      serve({
         ...DRAFT_PAYOUT,
         balanceChecks: [
           {
@@ -338,12 +314,8 @@ describe('AdminPayoutDetailPage', () => {
             checkedBy: { name: 'Admin Dua' },
           },
         ],
-      } as never);
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-        id: 'campaign-1',
-        slug: 'sumur-desa',
-        title: 'Sumur untuk Desa',
-      } as never);
+      });
+      findSubject.mockResolvedValue(CAMPAIGN);
 
       render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -354,12 +326,8 @@ describe('AdminPayoutDetailPage', () => {
 
     it('shows no marker or history for a Payout that has never been checked', async () => {
       vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-      vi.mocked(prisma.payout.findUnique).mockResolvedValue(DRAFT_PAYOUT as never);
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-        id: 'campaign-1',
-        slug: 'sumur-desa',
-        title: 'Sumur untuk Desa',
-      } as never);
+      serve(DRAFT_PAYOUT);
+      findSubject.mockResolvedValue(CAMPAIGN);
 
       render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -369,7 +337,7 @@ describe('AdminPayoutDetailPage', () => {
 
     it('keeps the history visible once the Payout is APPROVED, but drops the "menunggu" marker -- resolution is read off the status', async () => {
       vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-3', assignments: ['ADMIN'] } } as never);
-      vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+      serve({
         ...DRAFT_PAYOUT,
         status: 'APPROVED',
         approvedById: 'admin-2',
@@ -386,12 +354,8 @@ describe('AdminPayoutDetailPage', () => {
             checkedBy: { name: 'Admin Dua' },
           },
         ],
-      } as never);
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-        id: 'campaign-1',
-        slug: 'sumur-desa',
-        title: 'Sumur untuk Desa',
-      } as never);
+      });
+      findSubject.mockResolvedValue(CAMPAIGN);
 
       render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -403,18 +367,14 @@ describe('AdminPayoutDetailPage', () => {
   describe('account number reveal history (M2 drill: reveal tercatat without SQL)', () => {
     it('lists every reveal of the account number with who and when, newest first as loaded', async () => {
       vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-      vi.mocked(prisma.payout.findUnique).mockResolvedValue({
+      serve({
         ...DRAFT_PAYOUT,
         accountReveals: [
           { id: 'rev-2', revealedAt: new Date('2026-10-29T03:15:00.000Z'), revealedBy: { name: 'Admin Dua' } },
           { id: 'rev-1', revealedAt: new Date('2026-10-28T02:00:00.000Z'), revealedBy: { name: 'Admin Satu' } },
         ],
-      } as never);
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-        id: 'campaign-1',
-        slug: 'sumur-desa',
-        title: 'Sumur untuk Desa',
-      } as never);
+      });
+      findSubject.mockResolvedValue(CAMPAIGN);
 
       render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 
@@ -425,22 +385,12 @@ describe('AdminPayoutDetailPage', () => {
       expect(items[0].textContent).toContain('29 Oktober 2026');
       expect(items[0].textContent).toContain('10.15 WIB');
       expect(items[1].textContent).toContain('Admin Satu');
-
-      const query = vi.mocked(prisma.payout.findUnique).mock.calls[0][0] as { include: Record<string, unknown> };
-      expect(query.include.accountReveals).toEqual({
-        orderBy: { revealedAt: 'desc' },
-        select: { id: true, revealedAt: true, revealedBy: { select: { name: true } } },
-      });
     });
 
     it('says the number has never been opened when there is no reveal', async () => {
       vi.mocked(getServerSession).mockResolvedValue({ user: { id: 'admin-2', assignments: ['ADMIN'] } } as never);
-      vi.mocked(prisma.payout.findUnique).mockResolvedValue(DRAFT_PAYOUT as never);
-      vi.mocked(prisma.campaign.findUnique).mockResolvedValue({
-        id: 'campaign-1',
-        slug: 'sumur-desa',
-        title: 'Sumur untuk Desa',
-      } as never);
+      serve(DRAFT_PAYOUT);
+      findSubject.mockResolvedValue(CAMPAIGN);
 
       render(await AdminPayoutDetailPage({ params: Promise.resolve({ id: 'payout-1' }) }));
 

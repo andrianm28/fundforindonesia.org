@@ -6,6 +6,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Real money and beta (sandbox) money in ONE ledger, against a REAL Postgres
@@ -51,6 +53,8 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
 
   const databaseName = `beta_ledger_mode_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let payouts: typeof import('@/lib/money/payouts');
   let refunds: typeof import('@/lib/money/refunds');
@@ -84,6 +88,8 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     vi.doMock('@/lib/auth', () => ({
       getServerSession: async () => ({ user: { id: 'admin-reconcile', assignments: ['ADMIN'] } }),
     }));
@@ -108,6 +114,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -190,7 +197,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
           escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
         },
       });
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.paymentSettledLegs({
@@ -216,7 +223,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
   }
 
   const balances = (campaignId: string) =>
-    prisma.$transaction(async (tx) => ({
+    reads.db.transaction(async (tx) => ({
       live: await ledger.campaignBalance(tx, campaignId, false),
       test: await ledger.campaignBalance(tx, campaignId, true),
       liveEscrow: await ledger.escrowBalance(tx, campaignId, false),
@@ -256,7 +263,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     await sweep(world, 2);
     const bankAccountId = await makeBankAccount(world.ownerId);
     const request = (amount: number) =>
-      prisma.$transaction((tx) =>
+      reads.db.transaction((tx) =>
         payouts.requestPayout(tx, {
           subject: world.subject,
           requestedById: world.ownerId,
@@ -289,7 +296,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const payoutAmount = 400_000;
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const requested = await prisma.$transaction((tx) =>
+    const requested = await reads.db.transaction((tx) =>
       payouts.requestPayout(tx, {
         subject: world.subject,
         requestedById: world.ownerId,
@@ -298,7 +305,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
         description: 'Simulasi pencairan',
       }),
     );
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: requested.id,
       approvedById: approver,
       provider: 'sumopod',
@@ -308,7 +315,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     // and real money can no longer be recorded against it (PAY-01).
     vi.stubEnv('BETA_SANDBOX', '');
     await expect(
-      payouts.completePayout(prisma, {
+      payouts.completePayout(reads.db, {
         payoutId: requested.id,
         completedById: completer,
         proofReference: 'SIM-0001',
@@ -316,7 +323,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
       }),
     ).rejects.toThrow(payouts.SandboxRowInLiveModeError);
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const completed = await payouts.completePayout(prisma, {
+    const completed = await payouts.completePayout(reads.db, {
       payoutId: requested.id,
       completedById: completer,
       proofReference: 'SIM-0001',
@@ -325,7 +332,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     expect(completed.status).toBe('COMPLETED');
     expect(completed.sandbox).toBe(true);
 
-    const report = await usageReports.submitUsageReport(prisma, {
+    const report = await usageReports.submitUsageReport(reads.db, {
       payoutId: requested.id,
       submittedById: world.ownerId,
       narrative: 'Simulasi laporan pemakaian dana',
@@ -345,7 +352,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const refundApprover = await makeUser();
     const refundCompleter = await makeUser();
     const refundAmount = 100_000;
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: world.subject,
         paymentId: world.beta,
@@ -355,14 +362,14 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
       }),
     );
     expect(refund.sandbox).toBe(true);
-    await refunds.approveRefund(prisma, {
+    await refunds.approveRefund(reads.db, {
       refundId: refund.id,
       approvedById: refundApprover,
       donorBankCode: 'BCA',
       donorAccountName: 'Donor Uji',
       donorAccountNumber: '1234567890',
     });
-    await refunds.completeRefund(prisma, {
+    await refunds.completeRefund(reads.db, {
       refundId: refund.id,
       completedById: refundCompleter,
       proofReference: 'SIM-REFUND-1',
@@ -387,7 +394,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     // The provider pots are platform-wide and this database is shared by the
     // tests above, so the claim is stated as what THIS world adds to each pot.
     const pot = async (sandbox: boolean) =>
-      (await prisma.$transaction((tx) => ledger.providerBalances(tx, sandbox))).find((r) => r.provider === 'sumopod')
+      (await ledger.providerBalances(reads.db, sandbox)).find((r) => r.provider === 'sumopod')
         ?.balance ?? 0;
     const [liveBefore, testBefore] = [await pot(false), await pot(true)];
 
@@ -403,12 +410,12 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
       where: { id: world.campaignId },
       data: { deadline: new Date(Date.now() - 400 * MS_PER_DAY) },
     });
-    const dormantRows = await dormant.dormantBalanceReport(prisma, new Date(), 0);
+    const dormantRows = await dormant.dormantBalanceReport(reads.db, new Date(), 0);
     const row = dormantRows.find((r) => r.campaignId === world.campaignId);
     expect(row?.balance).toBe(LIVE.net);
 
     // Impact counts the real Payment alone.
-    const breakdown = await impact.impactBreakdown(prisma, {});
+    const breakdown = await impact.impactBreakdown(reads.db, {});
     expect(breakdown.collected).toBeGreaterThanOrEqual(LIVE.gross);
   });
 
@@ -422,7 +429,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const counterBefore = (await prisma.campaign.findUniqueOrThrow({ where: { id: world.campaignId } })).collectedAmount;
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { campaignId: world.campaignId },
         amount: 50_000,
@@ -430,7 +437,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
         recordedById: recorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: approver });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: approver });
 
     let after = await balances(world.campaignId);
     expect(after.test).toBe(before.test + 50_000);
@@ -439,7 +446,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     expect((await prisma.campaign.findUniqueOrThrow({ where: { id: world.campaignId } })).collectedAmount).toBe(counterBefore);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    await manual.reverseManualContribution(prisma, {
+    await manual.reverseManualContribution(reads.db, {
       manualContributionId: contribution.id,
       reversedById: reverser,
       reason: 'uji',
@@ -456,7 +463,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     // A simulated Payout leaves the test pool short of the Payments: must not alarm.
     const bankAccountId = await makeBankAccount(world.ownerId);
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const draft = await prisma.$transaction((tx) =>
+    const draft = await reads.db.transaction((tx) =>
       payouts.requestPayout(tx, {
         subject: world.subject,
         requestedById: world.ownerId,
@@ -465,7 +472,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
         description: 'uji',
       }),
     );
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: draft.id,
       approvedById: await makeUser(),
       provider: 'sumopod',

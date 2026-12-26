@@ -1,8 +1,13 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
+import { endPool } from '../../../tests/support/end-pool';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { InsufficientBalanceError } from '@/lib/money/errors';
@@ -36,6 +41,9 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
 
   const databaseName = `trip_payout_completion_${process.pid}`;
   let prisma: PrismaClient;
+  // The Batch completion runs through Drizzle.
+  let db: Database;
+  let pool: Pool;
   let requestPayout: typeof import('@/lib/money/payouts').requestPayout;
   let approvePayout: typeof import('@/lib/money/payouts').approvePayout;
   let completeBatch: typeof import('@/lib/volunteer/trip').completeBatch;
@@ -66,6 +74,8 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ requestPayout, approvePayout, completePayout } = await import('@/lib/money/payouts'));
     ({ tripBalance } = await import('@/lib/money/ledger'));
     ({ completeBatch, cancelBatch } = await import('@/lib/volunteer/trip'));
@@ -75,6 +85,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -175,7 +186,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   }
 
   const request = (t: { tripId: string; fundraiserId: string; bankAccountId: string }, amount: number) =>
-    prisma.$transaction((tx) =>
+    db.transaction((tx) =>
       requestPayout(tx, {
         subject: { type: 'trip', tripId: t.tripId },
         requestedById: t.fundraiserId,
@@ -186,13 +197,13 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     );
 
   const finish = (t: { tripId: string; fundraiserId: string }, batchId: string) =>
-    completeBatch(prisma, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] }, attendedRegistrationIds: [] });
+    completeBatch(db, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] }, attendedRegistrationIds: [] });
 
   const approve = async (payoutId: string) =>
-    approvePayout(prisma, { payoutId, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 5_000_000 });
+    approvePayout(db, { payoutId, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 5_000_000 });
 
   const complete = async (payoutId: string) =>
-    completePayout(prisma, {
+    completePayout(db, {
       payoutId,
       completedById: await makeUser(),
       proofReference: 'TRX-49',
@@ -213,10 +224,10 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   }
 
   const cancel = (t: { tripId: string; fundraiserId: string }, batchId: string) =>
-    cancelBatch(prisma, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] } });
+    cancelBatch(db, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] } });
 
-  const balanceOf = (tripId: string) => prisma.$transaction((tx) => tripBalance(tx, tripId));
-  const withdrawableOf = (tripId: string) => prisma.$transaction((tx) => tripWithdrawableBalance(tx, tripId));
+  const balanceOf = (tripId: string) => db.transaction((tx) => tripBalance(tx, tripId));
+  const withdrawableOf = (tripId: string) => db.transaction((tx) => tripWithdrawableBalance(tx, tripId));
 
   it('refuses a Payout before the Batch is COMPLETED and allows it after, for the same amount', async () => {
     const t = await makeTrip();
@@ -236,7 +247,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     await makeBatchWithMoney(t.tripId, { ended: false, fee: 300_000 });
     await finish(t, done.batchId);
 
-    expect(await prisma.$transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(400_000);
+    expect(await db.transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(400_000);
     await expect(request(t, 400_001)).rejects.toMatchObject({ code: 'TRIP_PAYOUT_FUNDS_NOT_COMPLETED', withdrawable: 400_000 });
     await expect(request(t, 400_000)).resolves.toMatchObject({ amount: 400_000 });
   });
@@ -255,7 +266,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     });
 
     // Balance is 250k, and all of it belongs to a Batch that has not completed.
-    expect(await prisma.$transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(0);
+    expect(await db.transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(0);
     await expect(request(t, 1)).rejects.toBeInstanceOf(TripPayoutFundsNotCompletedError);
   });
 
@@ -417,7 +428,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     const admin = await makeUser();
 
     const results = await Promise.allSettled(
-      [a, b].map((p) => approvePayout(prisma, { payoutId: p.id, approvedById: admin, provider: 'sumopod', providerBalance: 5_000_000 })),
+      [a, b].map((p) => approvePayout(db, { payoutId: p.id, approvedById: admin, provider: 'sumopod', providerBalance: 5_000_000 })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);

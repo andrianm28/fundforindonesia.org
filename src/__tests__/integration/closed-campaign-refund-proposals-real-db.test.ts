@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Refund proposals for a closed Campaign, against a REAL Postgres
@@ -35,6 +37,8 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
 
   const databaseName = `closed_refunds_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the escrow sweep runs on, over the same database. */
+  let drizzle: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
   let proposals: typeof import('@/lib/money/campaign-refund-proposals');
@@ -62,6 +66,8 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    drizzle = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: drizzle.db }));
     ledger = await import('@/lib/money/ledger');
     escrow = await import('@/lib/money/escrow');
     proposals = await import('@/lib/money/campaign-refund-proposals');
@@ -70,6 +76,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(drizzle?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -173,7 +180,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       },
     });
     if (status === 'PAID') {
-      await prisma.$transaction((tx) =>
+      await drizzle.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.paymentSettledLegs({ subject: { type: 'campaign', campaignId }, grossAmount: gross, ...fees }),
@@ -212,14 +219,14 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       });
 
       // A Payout instructed the oldest money out: only the newer Payment's net is left.
-      await prisma.$transaction((tx) =>
+      await drizzle.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId }, amount: netOf(200_000) }), { merchantEntity: 'YAYASAN' },
         ),
       );
 
-      const first = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const first = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
 
       expect(first.created.map((c) => c.paymentId).sort()).toEqual([held, newReleased].sort());
       expect(first.created.every((c) => c.amount === (c.paymentId === held ? 100_000 : 300_000))).toBe(true);
@@ -238,10 +245,10 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       expect(await standing(beta)).toHaveLength(0);
 
       // The frozen money no longer counts as available: nothing was over-promised.
-      const balance = await prisma.$transaction((tx) => ledger.campaignBalance(tx, campaignId, false));
+      const balance = await drizzle.db.transaction((tx) => ledger.campaignBalance(tx, campaignId, false));
       expect(balance).toBe(0);
 
-      const second = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const second = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
       expect(second.created).toEqual([]);
       expect(second.alreadyProposed).toBe(2);
       expect(await prisma.refund.count({ where: { payment: { donation: { campaignId } } } })).toBe(2);
@@ -251,7 +258,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const campaignId = await seedCampaign({ status: 'ACTIVE' });
       await settle(campaignId, 100_000, { settledDaysAgo: 1 });
       await expect(
-        proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: await makeUser() }),
+        proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: await makeUser() }),
       ).rejects.toMatchObject({ code: 'CAMPAIGN_NOT_CLOSED_FOR_REFUND_PROPOSAL' });
       expect(await prisma.refund.count({ where: { payment: { donation: { campaignId } } } })).toBe(0);
     });
@@ -260,11 +267,11 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const campaignId = await seedCampaign({ status: 'CANCELLED', closedAt: new Date(Date.now() - DAY) });
       const admin = await makeUser();
       const paymentId = await settle(campaignId, 100_000, { settledDaysAgo: 3 });
-      await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
       const [refund] = await standing(paymentId);
       await prisma.refund.update({ where: { id: refund.id }, data: { status: 'REJECTED' } });
 
-      const again = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const again = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
       expect(again.created.map((c) => c.paymentId)).toEqual([paymentId]);
     });
 
@@ -278,7 +285,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const before = await settle(campaignId, 100_000, { settledDaysAgo: 8 });
       const after = await settle(campaignId, 120_000, { settledDaysAgo: 1 });
 
-      const result = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const result = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
 
       expect(result.created.map((c) => c.paymentId)).toEqual([after]);
       expect(result.skipped).toContainEqual({ paymentId: before, amount: 100_000, reason: 'kindTerbatas' });
@@ -298,8 +305,8 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       ];
 
       const [a, b] = await Promise.all([
-        proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin }),
-        proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: other }),
+        proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin }),
+        proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: other }),
       ]);
 
       expect(a.created.length + b.created.length).toBe(3);
@@ -331,7 +338,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
           decidedAt: new Date(),
         },
       });
-      await prisma.$transaction((tx) =>
+      await drizzle.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId }, amount: netOf(200_000) }), { merchantEntity: 'YAYASAN' },
@@ -339,7 +346,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       );
       await prisma.campaign.update({ where: { id: campaignId }, data: { lifecycleStatus: 'SUSPENDED' } });
 
-      const result = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const result = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
 
       expect(result.created).toEqual([]);
       expect(result.skipped).toContainEqual({ paymentId: anonymised, amount: 100_000, reason: 'anonim' });
@@ -365,7 +372,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
           decidedAt: new Date(Date.now() - 30 * DAY),
         },
       });
-      await prisma.$transaction((tx) =>
+      await drizzle.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId }, amount: netOf(200_000) }), { merchantEntity: 'YAYASAN' },
@@ -373,7 +380,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       );
       await prisma.campaign.update({ where: { id: campaignId }, data: { lifecycleStatus: 'SUSPENDED' } });
 
-      const result = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: admin });
+      const result = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: admin });
 
       expect(result.skipped).toEqual([{ paymentId: paid, amount: 200_000, reason: 'sudahKeluar' }]);
       expect(result.paidOut).toEqual({ count: 1, amount: 200_000 });
@@ -388,7 +395,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const a = await settle(campaignId, 100_000, { settledDaysAgo: 3 });
       const b = await settle(campaignId, 110_000, { settledDaysAgo: 3 });
 
-      const result = await proposals.proposeCampaignRefunds(prisma, { campaignId, actorAdminId: creatorId });
+      const result = await proposals.proposeCampaignRefunds(drizzle.db, { campaignId, actorAdminId: creatorId });
 
       expect(result.created).toEqual([]);
       expect(result.gagal.map((g) => g.paymentId).sort()).toEqual([a, b].sort());
@@ -428,7 +435,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
         await prisma.refund.create({ data: { paymentId, amount: 1, reason: 'x', status, requestedById: admin } });
       }
 
-      const rows = await proposals.lateSettlementWorklist(prisma);
+      const rows = await proposals.lateSettlementWorklist(drizzle.db);
       const ids = rows.map((r) => r.paymentId);
 
       for (const id of [lateSuspended, lateCompleted, lateCancelled, lateExpired, rejected]) expect(ids).toContain(id);
@@ -443,7 +450,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const campaignId = await seedCampaign({ status: 'COMPLETED', closedAt: new Date(Date.now() - 5 * DAY) });
       const paymentId = await settle(campaignId, 100_000, { settledDaysAgo: 1 });
 
-      const refund = await proposals.proposeLateSettlementRefund(prisma, { paymentId, actorAdminId: admin });
+      const refund = await proposals.proposeLateSettlementRefund(drizzle.db, { paymentId, actorAdminId: admin });
       expect(refund).toMatchObject({
         amount: 100_000,
         status: 'REQUESTED',
@@ -451,31 +458,31 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
         reason: 'dana masuk setelah Campaign ditutup',
       });
       await expect(
-        proposals.proposeLateSettlementRefund(prisma, { paymentId, actorAdminId: admin }),
+        proposals.proposeLateSettlementRefund(drizzle.db, { paymentId, actorAdminId: admin }),
       ).rejects.toMatchObject({
         code: 'LATE_SETTLEMENT_NOT_PROPOSABLE',
       });
 
       const racing = await settle(campaignId, 90_000, { settledDaysAgo: 1 });
       const settled = await Promise.allSettled([
-        proposals.proposeLateSettlementRefund(prisma, { paymentId: racing, actorAdminId: admin }),
-        proposals.proposeLateSettlementRefund(prisma, { paymentId: racing, actorAdminId: admin }),
+        proposals.proposeLateSettlementRefund(drizzle.db, { paymentId: racing, actorAdminId: admin }),
+        proposals.proposeLateSettlementRefund(drizzle.db, { paymentId: racing, actorAdminId: admin }),
       ]);
       expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(1);
       expect(await standing(racing)).toHaveLength(1);
       // Gone from the list once proposed.
-      expect((await proposals.lateSettlementWorklist(prisma)).map((r) => r.paymentId)).not.toContain(racing);
+      expect((await proposals.lateSettlementWorklist(drizzle.db)).map((r) => r.paymentId)).not.toContain(racing);
     });
 
     it('says so when the worklist is cut at its limit', async () => {
       const campaignId = await seedCampaign({ status: 'SUSPENDED', closedAt: new Date(Date.now() - 5 * DAY) });
       for (let i = 0; i < 3; i++) await settle(campaignId, 100_000 + i, { settledDaysAgo: 1 });
 
-      const cut = await proposals.lateSettlementWorklistPage(prisma, { limit: 2 });
+      const cut = await proposals.lateSettlementWorklistPage(drizzle.db, { limit: 2 });
       expect(cut.rows).toHaveLength(2);
       expect(cut.truncated).toBe(true);
 
-      const whole = await proposals.lateSettlementWorklistPage(prisma, { limit: 1000 });
+      const whole = await proposals.lateSettlementWorklistPage(drizzle.db, { limit: 1000 });
       expect(whole.truncated).toBe(false);
     });
 
@@ -483,7 +490,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       const campaignId = await seedCampaign({ status: 'SUSPENDED', closedAt: new Date(Date.now() - 5 * DAY) });
       const early = await settle(campaignId, 100_000, { settledDaysAgo: 9 });
       await expect(
-        proposals.proposeLateSettlementRefund(prisma, { paymentId: early, actorAdminId: await makeUser() }),
+        proposals.proposeLateSettlementRefund(drizzle.db, { paymentId: early, actorAdminId: await makeUser() }),
       ).rejects.toMatchObject({ code: 'LATE_SETTLEMENT_NOT_PROPOSABLE' });
     });
   });

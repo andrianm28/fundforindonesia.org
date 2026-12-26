@@ -1,4 +1,7 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { desc } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader } from '@/db/reader';
+import { paymentProviderSetting } from '@/db/schema';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from './index';
 import { paymentProviderProductionRefusal } from './production-readiness';
 import {
@@ -22,7 +25,10 @@ import type { MerchantEntity } from './merchant';
  * provider whose variables are missing cannot be switched on at all.
  */
 
-type SettingDb = Pick<PrismaClient, 'paymentProviderSetting'>;
+/** The Admin's latest choice, or nothing when none was ever made. */
+function settingInForce(db: DrizzleReader) {
+  return db.query.paymentProviderSetting.findFirst({ orderBy: desc(paymentProviderSetting.setAt) });
+}
 
 /** Every PaymentMethod value, the vocabulary an Admin may switch on. */
 export const ALL_PAYMENT_METHODS: readonly PaymentMethod[] = [
@@ -52,10 +58,10 @@ export interface ActivePaymentProvider {
  * Admin's row says what was valid when it was written, not what is valid now.
  */
 export async function resolveActivePaymentProvider(
-  db: SettingDb,
+  db: DrizzleReader,
   merchant: MerchantEntity = 'YAYASAN',
 ): Promise<ActivePaymentProvider> {
-  const row = await db.paymentProviderSetting.findFirst({ orderBy: { setAt: 'desc' } });
+  const row = await settingInForce(db);
 
   const name = row ? row.provider : (process.env.PAYMENT_PROVIDER ?? 'mock');
   // The merchant's own credentials (ADR 0027): a BADAN_USAHA charge with no
@@ -73,7 +79,7 @@ export async function resolveActivePaymentProvider(
 
   // A stored method the adapter no longer supports is dropped rather than
   // trusted: the Admin's row cannot widen what the code can actually charge.
-  const enabledMethods = supported.filter((m) => row.methods.includes(m));
+  const enabledMethods = supported.filter((m) => (row.methods ?? []).includes(m));
   return { provider, enabledMethods, source: 'admin' };
 }
 
@@ -101,7 +107,7 @@ export class PaymentProviderUnavailableError extends Error {
  * may not take money in production, or when a method is one it does not support.
  */
 export async function setPaymentProviderSetting(
-  db: SettingDb,
+  db: Pick<Database, 'insert'>,
   params: { provider: unknown; methods: unknown; actorId: string },
 ) {
   if (typeof params.provider !== 'string') {
@@ -153,9 +159,11 @@ export async function setPaymentProviderSetting(
     throw new InvalidPaymentProviderSettingError(`${name} tidak mendukung metode ${unsupported.join(', ')}.`);
   }
 
-  return db.paymentProviderSetting.create({
-    data: { provider: name, methods, setById: params.actorId },
-  });
+  const [setting] = await db
+    .insert(paymentProviderSetting)
+    .values({ provider: name, methods, setById: params.actorId, setAt: new Date() })
+    .returning();
+  return setting!;
 }
 
 export function paymentProviderSettingErrorToHttp(error: unknown): { error: string; status: number } | null {

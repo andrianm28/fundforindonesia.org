@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment node
+import { asc } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { campaign, category, platformFeeRule, platformFeeThreshold, user } from '@/db/schema';
 import {
   resolvePlatformFeeBasis,
   resolvePlatformFeeBasisForCampaign,
@@ -6,68 +9,58 @@ import {
   setPlatformFeeThreshold,
   InvalidPlatformFeeRuleError,
 } from './platform-fee-config';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
+import { sealUserEmail } from '@/lib/contact-fields';
 
 /**
  * Fee resolution against Campaign/Category/Kind, and the append-only writes
- * an Admin makes (prd-compliance 17). Standalone in-memory Prisma stand-in,
- * in the style of ledger.test.ts's makeTx -- this module touches exactly two
- * tables, so a shared fixture buys nothing here.
+ * an Admin makes (prd-compliance 17), on a real Postgres.
  */
 
-type RuleRow = {
-  id: string;
-  scope: 'KIND' | 'CATEGORY' | 'CAMPAIGN';
-  kind: string | null;
-  category: string | null;
-  campaignId: string | null;
-  percentBps: number;
-  setById: string;
-  setAt: Date;
-};
+type RuleRow = typeof platformFeeRule.$inferInsert;
+type ThresholdRow = typeof platformFeeThreshold.$inferInsert;
 
-type ThresholdRow = { id: string; amount: number; setById: string; setAt: Date };
+let world: RealDrizzleDb;
 
-function makeDb(seed: { rules?: RuleRow[]; thresholds?: ThresholdRow[] } = {}) {
-  const rules: RuleRow[] = [...(seed.rules ?? [])];
-  const thresholds: ThresholdRow[] = [...(seed.thresholds ?? [])];
-  let nextId = 1;
+beforeAll(async () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[platform fee config] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+    return;
+  }
+  useFieldKeys();
+  world = await createRealDrizzleDb('platform_fee');
+  await world.db
+    .insert(user)
+    .values(['admin-1', 'admin-2'].map((id) => ({ id, name: id, ...sealUserEmail(`${id}@example.test`) })));
+  await world.db.insert(category).values({ slug: 'kesehatan', name: 'Kesehatan', icon: 'x' });
+  await world.db.insert(campaign).values(
+    ['campaign-1', 'campaign-2'].map((id) => ({
+      id, slug: id, title: id, description: 'd', story: 's', coverImage: '/uploads/a.jpg', targetAmount: 1,
+      category: 'kesehatan', creatorId: 'admin-1',
+    })),
+  );
+}, 120_000);
 
-  return {
-    rules,
-    thresholds,
-    platformFeeRule: {
-      findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
-        const matches = rules.filter((r) =>
-          Object.entries(where).every(([k, v]) => (r as never as Record<string, unknown>)[k] === v),
-        );
-        if (matches.length === 0) return null;
-        return matches.slice().sort((a, b) => b.setAt.getTime() - a.setAt.getTime())[0];
-      }),
-      create: vi.fn(async ({ data }: { data: Omit<RuleRow, 'id' | 'setAt'> & { setAt?: Date } }) => {
-        const row: RuleRow = { id: `rule-${nextId++}`, setAt: new Date(), ...data };
-        rules.push(row);
-        return row;
-      }),
-    },
-    platformFeeThreshold: {
-      findFirst: vi.fn(async () => {
-        if (thresholds.length === 0) return null;
-        return thresholds.slice().sort((a, b) => b.setAt.getTime() - a.setAt.getTime())[0];
-      }),
-      create: vi.fn(async ({ data }: { data: Omit<ThresholdRow, 'id' | 'setAt'> & { setAt?: Date } }) => {
-        const row: ThresholdRow = { id: `threshold-${nextId++}`, setAt: new Date(), ...data };
-        thresholds.push(row);
-        return row;
-      }),
-    },
-  };
+afterAll(async () => {
+  await world?.drop();
+}, 60_000);
+
+/** Both tables holding exactly `seed`. */
+async function makeDb(seed: { rules?: RuleRow[]; thresholds?: ThresholdRow[] } = {}) {
+  await world.db.delete(platformFeeRule);
+  await world.db.delete(platformFeeThreshold);
+  if (seed.rules) await world.db.insert(platformFeeRule).values(seed.rules);
+  if (seed.thresholds) await world.db.insert(platformFeeThreshold).values(seed.thresholds);
+  return world.db;
 }
 
-describe('resolvePlatformFeeBasis', () => {
-  it('reads 0 percentBps and 0 threshold when nothing has been configured', async () => {
-    const db = makeDb();
+const rules = () => world.db.select().from(platformFeeRule).orderBy(asc(platformFeeRule.setAt), asc(platformFeeRule.id));
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+describe.skipIf(!TEST_DATABASE_URL)('resolvePlatformFeeBasis', () => {
+  it('reads 0 percentBps and 0 threshold when nothing has been configured', async () => {
+    const db = await makeDb();
+
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -77,13 +70,13 @@ describe('resolvePlatformFeeBasis', () => {
   });
 
   it('falls back to the Kind default when no Category or Campaign override exists', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       rules: [
         { id: 'r1', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 250, setById: 'admin-1', setAt: new Date('2026-01-01') },
       ],
     });
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -93,14 +86,14 @@ describe('resolvePlatformFeeBasis', () => {
   });
 
   it('prefers the Category override over the Kind default', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       rules: [
         { id: 'r1', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 250, setById: 'admin-1', setAt: new Date('2026-01-01') },
         { id: 'r2', scope: 'CATEGORY', kind: null, category: 'kesehatan', campaignId: null, percentBps: 300, setById: 'admin-1', setAt: new Date('2026-01-02') },
       ],
     });
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -110,7 +103,7 @@ describe('resolvePlatformFeeBasis', () => {
   });
 
   it('prefers the Campaign override over both Category and Kind', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       rules: [
         { id: 'r1', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 250, setById: 'admin-1', setAt: new Date('2026-01-01') },
         { id: 'r2', scope: 'CATEGORY', kind: null, category: 'kesehatan', campaignId: null, percentBps: 300, setById: 'admin-1', setAt: new Date('2026-01-02') },
@@ -118,7 +111,7 @@ describe('resolvePlatformFeeBasis', () => {
       ],
     });
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -128,14 +121,14 @@ describe('resolvePlatformFeeBasis', () => {
   });
 
   it('uses the LATEST rule for a scope+key, ignoring superseded ones', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       rules: [
         { id: 'r1', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 250, setById: 'admin-1', setAt: new Date('2026-01-01') },
         { id: 'r2', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 400, setById: 'admin-2', setAt: new Date('2026-02-01') },
       ],
     });
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -149,9 +142,9 @@ describe('resolvePlatformFeeBasis', () => {
   // 0" path zakat and wakaf already fall through -- not a hibah-specific
   // case in the code.
   it('resolves 0 percentBps for a hibah Campaign with no rule set, matching zakat/wakaf', async () => {
-    const db = makeDb();
+    const db = await makeDb();
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'HIBAH' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -161,14 +154,14 @@ describe('resolvePlatformFeeBasis', () => {
   });
 
   it('reads the latest threshold', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       thresholds: [
         { id: 't1', amount: 20_000, setById: 'admin-1', setAt: new Date('2026-01-01') },
         { id: 't2', amount: 50_000, setById: 'admin-2', setAt: new Date('2026-02-01') },
       ],
     });
 
-    const basis = await resolvePlatformFeeBasis(db as never, {
+    const basis = await resolvePlatformFeeBasis(db, {
       kind: 'DONATION' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -178,15 +171,40 @@ describe('resolvePlatformFeeBasis', () => {
   });
 });
 
-describe('resolvePlatformFeeBasisForCampaign', () => {
+describe.skipIf(!TEST_DATABASE_URL)('which row a lookup may read', () => {
+  const rule = (id: string, percentBps: number, over: Partial<RuleRow>): RuleRow => ({
+    id, scope: 'KIND', percentBps, setById: 'admin-1', setAt: new Date('2026-01-01'), ...over,
+  });
+  const ask = { kind: 'DONATION', category: 'kesehatan', campaignId: 'campaign-1' } as const;
+  const newer = new Date('2026-05-01');
+
+  it.each([
+    ['CAMPAIGN', { campaignId: 'campaign-1' }, { campaignId: 'campaign-2' }],
+    ['CATEGORY', { category: 'kesehatan' }, { category: 'pendidikan' }],
+    ['KIND', { kind: 'DONATION' as const }, { kind: 'WAKAF' as const }],
+  ] as const)('a %s rule of that scope and key only, however new the others are', async (scope, key, otherKey) => {
+    const otherScope = scope === 'KIND' ? 'CATEGORY' : 'KIND';
+    const db = await makeDb({
+      rules: [
+        rule('mine', 100, { scope, ...key }),
+        rule('other-key', 200, { scope, ...otherKey, setAt: newer }),
+        rule('other-scope', 300, { scope: otherScope, ...key, setAt: newer }),
+      ],
+    });
+
+    expect((await resolvePlatformFeeBasis(db, ask)).percentBps).toBe(100);
+  });
+});
+
+describe.skipIf(!TEST_DATABASE_URL)('resolvePlatformFeeBasisForCampaign', () => {
   it('resolves the same as resolvePlatformFeeBasis, from a Campaign row', async () => {
-    const db = makeDb({
+    const db = await makeDb({
       rules: [
         { id: 'r1', scope: 'KIND', kind: 'DONATION', category: null, campaignId: null, percentBps: 250, setById: 'admin-1', setAt: new Date('2026-01-01') },
       ],
     });
 
-    const basis = await resolvePlatformFeeBasisForCampaign(db as never, {
+    const basis = await resolvePlatformFeeBasisForCampaign(db, {
       id: 'campaign-1',
       kind: 'DONATION' as never,
       category: 'kesehatan',
@@ -199,9 +217,9 @@ describe('resolvePlatformFeeBasisForCampaign', () => {
   // (src/app/api/campaigns/[slug]/route.ts, src/app/campaign/[slug]/page.tsx)
   // resolves 0 for it with no rule set, matching zakat/wakaf.
   it('resolves 0 percentBps for a hibah Campaign with no rule set', async () => {
-    const db = makeDb();
+    const db = await makeDb();
 
-    const basis = await resolvePlatformFeeBasisForCampaign(db as never, {
+    const basis = await resolvePlatformFeeBasisForCampaign(db, {
       id: 'campaign-1',
       kind: 'HIBAH' as never,
       category: 'kesehatan',
@@ -211,31 +229,32 @@ describe('resolvePlatformFeeBasisForCampaign', () => {
   });
 });
 
-describe('setPlatformFeeRule', () => {
+describe.skipIf(!TEST_DATABASE_URL)('setPlatformFeeRule', () => {
   it('records who and when by inserting a new row, never mutating an old one', async () => {
-    const db = makeDb();
+    const db = await makeDb();
 
-    await setPlatformFeeRule(db as never, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 250, actorId: 'admin-1' });
-    await setPlatformFeeRule(db as never, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 400, actorId: 'admin-2' });
+    await setPlatformFeeRule(db, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 250, actorId: 'admin-1' });
+    await setPlatformFeeRule(db, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 400, actorId: 'admin-2' });
 
-    expect(db.rules).toHaveLength(2);
-    expect(db.rules[0]).toMatchObject({ percentBps: 250, setById: 'admin-1' });
-    expect(db.rules[1]).toMatchObject({ percentBps: 400, setById: 'admin-2' });
+    const stored = await rules();
+    expect(stored).toHaveLength(2);
+    expect(stored[0]).toMatchObject({ percentBps: 250, setById: 'admin-1' });
+    expect(stored[1]).toMatchObject({ percentBps: 400, setById: 'admin-2' });
   });
 
   it('sets a KIND rule for hibah the same way as any other Kind, effective only afterwards', async () => {
-    const db = makeDb();
+    const db = await makeDb();
 
-    const before = await resolvePlatformFeeBasis(db as never, {
+    const before = await resolvePlatformFeeBasis(db, {
       kind: 'HIBAH' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
     });
     expect(before.percentBps).toBe(0);
 
-    await setPlatformFeeRule(db as never, { scope: 'KIND', kind: 'HIBAH' as never, percentBps: 150, actorId: 'admin-1' });
+    await setPlatformFeeRule(db, { scope: 'KIND', kind: 'HIBAH' as never, percentBps: 150, actorId: 'admin-1' });
 
-    const after = await resolvePlatformFeeBasis(db as never, {
+    const after = await resolvePlatformFeeBasis(db, {
       kind: 'HIBAH' as never,
       category: 'kesehatan',
       campaignId: 'campaign-1',
@@ -244,62 +263,63 @@ describe('setPlatformFeeRule', () => {
   });
 
   it('refuses scope KIND with no kind', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeRule(db as never, { scope: 'KIND', percentBps: 250, actorId: 'admin-1' }),
+      setPlatformFeeRule(db, { scope: 'KIND', percentBps: 250, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 
   it('refuses scope CATEGORY with no category', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeRule(db as never, { scope: 'CATEGORY', percentBps: 250, actorId: 'admin-1' }),
+      setPlatformFeeRule(db, { scope: 'CATEGORY', percentBps: 250, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 
   it('refuses scope CAMPAIGN with no campaignId', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeRule(db as never, { scope: 'CAMPAIGN', percentBps: 250, actorId: 'admin-1' }),
+      setPlatformFeeRule(db, { scope: 'CAMPAIGN', percentBps: 250, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 
   it('refuses a percentBps above 100% (10_000 bps)', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeRule(db as never, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 10_001, actorId: 'admin-1' }),
+      setPlatformFeeRule(db, { scope: 'KIND', kind: 'DONATION' as never, percentBps: 10_001, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 
   it('refuses a negative percentBps', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeRule(db as never, { scope: 'KIND', kind: 'DONATION' as never, percentBps: -1, actorId: 'admin-1' }),
+      setPlatformFeeRule(db, { scope: 'KIND', kind: 'DONATION' as never, percentBps: -1, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 });
 
-describe('setPlatformFeeThreshold', () => {
+describe.skipIf(!TEST_DATABASE_URL)('setPlatformFeeThreshold', () => {
   it('records who and when by inserting a new row', async () => {
-    const db = makeDb();
+    const db = await makeDb();
 
-    await setPlatformFeeThreshold(db as never, { amount: 50_000, actorId: 'admin-1' });
+    await setPlatformFeeThreshold(db, { amount: 50_000, actorId: 'admin-1' });
 
-    expect(db.thresholds).toHaveLength(1);
-    expect(db.thresholds[0]).toMatchObject({ amount: 50_000, setById: 'admin-1' });
+    const stored = await db.select().from(platformFeeThreshold);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ amount: 50_000, setById: 'admin-1' });
   });
 
   it('refuses a negative amount', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeThreshold(db as never, { amount: -1, actorId: 'admin-1' }),
+      setPlatformFeeThreshold(db, { amount: -1, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 
   it('refuses a non-integer amount', async () => {
-    const db = makeDb();
+    const db = await makeDb();
     await expect(
-      setPlatformFeeThreshold(db as never, { amount: 50_000.5, actorId: 'admin-1' }),
+      setPlatformFeeThreshold(db, { amount: 50_000.5, actorId: 'admin-1' }),
     ).rejects.toThrow(InvalidPlatformFeeRuleError);
   });
 });

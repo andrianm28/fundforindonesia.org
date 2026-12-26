@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Finance recap against a REAL Postgres (ticket 79): the recap's totals equal
@@ -42,6 +44,8 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
 
   const databaseName = `finance_recap_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let payouts: typeof import('@/lib/money/payouts');
   let refunds: typeof import('@/lib/money/refunds');
@@ -74,6 +78,8 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/payments', () => ({ getPaymentProvider: vi.fn(), getActivePaymentProvider: vi.fn() }));
     ledger = await import('@/lib/money/ledger');
@@ -88,6 +94,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -165,7 +172,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
           escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
         },
       });
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.paymentSettledLegs({
@@ -186,7 +193,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     expect(swept.releasedCount).toBe(2);
 
     const recorder = await makeUser();
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { campaignId },
         amount: MANUAL,
@@ -194,15 +201,15 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
         recordedById: recorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: await makeUser() });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: await makeUser() });
 
     for (const amount of [REFUND_APPROVED, REFUND_PENDING]) {
       const requestedById = await makeUser();
-      const refund = await prisma.$transaction((tx) =>
+      const refund = await reads.db.transaction((tx) =>
         refunds.createRefund(tx, { subject, paymentId: live, amount, reason: refunds.CLOSED_CAMPAIGN_REFUND_REASON, requestedById }),
       );
       if (amount === REFUND_APPROVED) {
-        await refunds.approveRefund(prisma, {
+        await refunds.approveRefund(reads.db, {
           refundId: refund.id,
           approvedById: await makeUser(),
           donorBankCode: 'BCA',
@@ -222,10 +229,10 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
         verifiedAt: new Date(),
       },
     });
-    const draft = await prisma.$transaction((tx) =>
+    const draft = await reads.db.transaction((tx) =>
       payouts.requestPayout(tx, { subject, requestedById: ownerId, bankAccountId: bankAccount.id, amount: PAYOUT, description: 'uji' }),
     );
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: draft.id,
       approvedById: await makeUser(),
       provider: 'sumopod',
@@ -241,7 +248,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     await moveCampaignEntriesTo(a.campaignId, new Date('2026-10-15T05:00:00Z'));
     await moveCampaignEntriesTo(b.campaignId, new Date('2026-10-20T05:00:00Z'));
 
-    const recap = await recapLib.financeRecap(prisma, { from: '2026-10', to: '2026-10' });
+    const recap = await recapLib.financeRecap(reads.db, { from: '2026-10', to: '2026-10' });
     const rowA = recap.rows.find((r) => r.campaignId === a.campaignId)!;
     const rowB = recap.rows.find((r) => r.campaignId === b.campaignId)!;
     expect(rowA).toMatchObject({ period: '2026-10', kind: 'DONATION', campaignTitle: 'Campaign A' });
@@ -292,13 +299,13 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     const payment = await prisma.payment.findFirstOrThrow({ where: { donation: { campaignId: a.campaignId }, sandbox: false } });
     const approve = async (amount: number) => {
       const requestedById = await makeUser();
-      const refund = await prisma.$transaction((tx) =>
+      const refund = await reads.db.transaction((tx) =>
         refunds.createRefund(tx, { subject, paymentId: payment.id, amount, reason: refunds.CLOSED_CAMPAIGN_REFUND_REASON, requestedById }),
       );
       return { refund, requestedById };
     };
     const approveIt = async (refundId: string) =>
-      refunds.approveRefund(prisma, {
+      refunds.approveRefund(reads.db, {
         refundId,
         approvedById: await makeUser(),
         donorBankCode: 'BCA',
@@ -309,11 +316,11 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     // Seed already holds one approved (100_000) and one pending (20_000) Refund.
     const failed = await approve(30_000);
     await approveIt(failed.refund.id);
-    await refunds.failRefund(prisma, { refundId: failed.refund.id, failedById: await makeUser(), reason: 'transfer gagal' });
+    await refunds.failRefund(reads.db, { refundId: failed.refund.id, failedById: await makeUser(), reason: 'transfer gagal' });
 
     const paid = await approve(10_000);
     await approveIt(paid.refund.id);
-    await refunds.completeRefund(prisma, {
+    await refunds.completeRefund(reads.db, {
       refundId: paid.refund.id,
       completedById: await makeUser(),
       proofReference: 'REF-1',
@@ -322,7 +329,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     });
 
     const rejected = await approve(5_000);
-    await refunds.rejectRefund(prisma, { refundId: rejected.refund.id, rejectedById: await makeUser(), reason: 'uji' });
+    await refunds.rejectRefund(reads.db, { refundId: rejected.refund.id, rejectedById: await makeUser(), reason: 'uji' });
 
     const program = await prisma.program.create({
       data: {
@@ -331,12 +338,12 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
       },
     });
     const programRecorder = await makeUser();
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { programId: program.id }, amount: 70_000, proofReference: `MCP-${program.id}`, recordedById: programRecorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: await makeUser() });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: await makeUser() });
     await moveCampaignEntriesTo(a.campaignId, new Date('2027-01-15T05:00:00Z'));
     await prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('ALTER TABLE "LedgerEntry" DISABLE TRIGGER "LedgerEntry_append_only"');
@@ -344,7 +351,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
       await tx.$executeRawUnsafe('ALTER TABLE "LedgerEntry" ENABLE TRIGGER "LedgerEntry_append_only"');
     });
 
-    const recap = await recapLib.financeRecap(prisma, { from: '2027-01', to: '2027-01' });
+    const recap = await recapLib.financeRecap(reads.db, { from: '2027-01', to: '2027-01' });
     const row = recap.rows.find((r) => r.campaignId === a.campaignId)!;
     // Approved 100_000 and paid 10_000 count; failed 30_000 does not; rejected 5_000 neither.
     expect(row.refundDisetujui).toBe(REFUND_APPROVED + 10_000);
@@ -357,15 +364,15 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
   it('reads a month as a WIB month: 16:59:59 UTC on the 30th is still September, 17:00:00 UTC is October', async () => {
     const c = await seedCampaign('DONATION', 'Campaign Batas');
     await moveCampaignEntriesTo(c.campaignId, new Date('2026-09-30T16:59:59.999Z'));
-    let recap = await recapLib.financeRecap(prisma, { from: '2026-09', to: '2026-09' });
+    let recap = await recapLib.financeRecap(reads.db, { from: '2026-09', to: '2026-09' });
     expect(recap.rows.find((r) => r.campaignId === c.campaignId)?.donasiDiterima).toBe(LIVE.gross);
-    recap = await recapLib.financeRecap(prisma, { from: '2026-10', to: '2026-10' });
+    recap = await recapLib.financeRecap(reads.db, { from: '2026-10', to: '2026-10' });
     expect(recap.rows.find((r) => r.campaignId === c.campaignId)).toBeUndefined();
 
     await moveCampaignEntriesTo(c.campaignId, new Date('2026-09-30T17:00:00.000Z'));
-    recap = await recapLib.financeRecap(prisma, { from: '2026-09', to: '2026-09' });
+    recap = await recapLib.financeRecap(reads.db, { from: '2026-09', to: '2026-09' });
     expect(recap.rows.find((r) => r.campaignId === c.campaignId)).toBeUndefined();
-    recap = await recapLib.financeRecap(prisma, { from: '2026-09', to: '2026-10' });
+    recap = await recapLib.financeRecap(reads.db, { from: '2026-09', to: '2026-10' });
     expect(recap.rows.find((r) => r.campaignId === c.campaignId)?.period).toBe('2026-10');
   }, 120_000);
 

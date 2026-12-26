@@ -1,6 +1,5 @@
 import { db } from '@/db';
 import { campaignDetail, campaignHeadline } from '@/db/campaign-detail';
-import { prisma } from '@/lib/prisma';
 import { testDonationAmountForCampaign, withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { notFound } from 'next/navigation';
 import { Metadata } from 'next';
@@ -79,13 +78,13 @@ export default async function CampaignDetailPage({ params }: CampaignDetailPageP
   // default), so what a Donor sees here is what the next Donation would
   // actually pay. This page is revalidated every 60 seconds, so a rate
   // change reaches it on the same cadence as everything else here.
-  const { percentBps: platformFeePercentBps } = await resolvePlatformFeeBasisForCampaign(prisma, campaign);
+  const { percentBps: platformFeePercentBps } = await resolvePlatformFeeBasisForCampaign(db, campaign);
 
   // The Escrow Hold length, shown next to the Platform Fee (CONTEXT.md,
   // Escrow Hold; prd-compliance 18). Resolved the way chargeDonation freezes
   // it (Category override, then the Admin default, ticket 90), so what is shown
   // here is what the next Donation's Payment would actually freeze.
-  const escrowHoldDays = await resolveEscrowHoldDays(prisma, { category: campaign.category });
+  const escrowHoldDays = await resolveEscrowHoldDays(db, { category: campaign.category });
 
   // Progress as the public may see it (counted-payment.ts): sandbox (beta)
   // Payments are taken back out of the stored counter.

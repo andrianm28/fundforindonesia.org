@@ -12,12 +12,7 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    manualContribution: { findUniqueOrThrow: vi.fn() },
-    $transaction: (fn: (client: unknown) => unknown) => fn({}),
-  },
-}));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/money/manual-contributions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/manual-contributions')>();
   return {

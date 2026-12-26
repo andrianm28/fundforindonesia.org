@@ -6,17 +6,16 @@ vi.mock("next/navigation", () => ({
     throw new Error("NEXT_NOT_FOUND");
   }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { volunteerTrip: { findMany: vi.fn() } },
-}));
+const { findMany } = vi.hoisted(() => ({ findMany: vi.fn() }));
+vi.mock("@/db", () => ({ db: { query: { volunteerTrip: { findMany } } } }));
 
 import { render, screen, cleanup } from "@testing-library/react";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { asc, eq } from "drizzle-orm";
+import { volunteerTrip } from "@/db/schema";
 import ModerasiVolunteerTripsPage, { dynamic } from "./page";
 
 const mockSession = getServerSession as unknown as Mock;
-const findMany = prisma.volunteerTrip.findMany as unknown as Mock;
 
 function trip(overrides: Record<string, unknown> = {}) {
   return {
@@ -25,7 +24,7 @@ function trip(overrides: Record<string, unknown> = {}) {
     destination: "Sumba Timur",
     tripFeeAmount: 1_500_000,
     createdAt: new Date("2026-09-20T00:00:00Z"),
-    fundraiser: { name: "Siti Fundraiser" },
+    user: { name: "Siti Fundraiser" },
     ...overrides,
   };
 }
@@ -53,14 +52,17 @@ describe("ModerasiVolunteerTripsPage", () => {
     render(await ModerasiVolunteerTripsPage());
     expect(screen.getByText(/Tidak ada Volunteer Trip yang menunggu/)).toBeDefined();
     expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { status: "SUBMITTED" }, orderBy: { createdAt: "asc" } }),
+      expect.objectContaining({
+        where: eq(volunteerTrip.status, "SUBMITTED"),
+        orderBy: asc(volunteerTrip.createdAt),
+      }),
     );
   });
 
   it("lists each Submitted Trip with its Fundraiser and a link to its detail page", async () => {
     findMany.mockResolvedValue([
       trip(),
-      trip({ id: "trip-2", title: "Menanam Mangrove", fundraiser: { name: "Budi" } }),
+      trip({ id: "trip-2", title: "Menanam Mangrove", user: { name: "Budi" } }),
     ]);
     render(await ModerasiVolunteerTripsPage());
     expect(screen.getByText(/Siti Fundraiser/)).toBeDefined();

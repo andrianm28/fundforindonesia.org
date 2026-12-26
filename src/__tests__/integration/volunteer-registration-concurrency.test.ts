@@ -1,8 +1,15 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { eq, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { DrizzleTransaction } from '@/db/reader';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import {
@@ -27,6 +34,8 @@ import {
  * replaying every migration, and a visible skip (not a green pass) when
  * TEST_DATABASE_URL is unset.
  */
+import { endPool } from '../../../tests/support/end-pool';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const MIGRATIONS_DIR = 'prisma/migrations';
@@ -47,6 +56,9 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   const databaseName = `volunteer_registration_${process.pid}`;
   let prisma: PrismaClient;
+  // The holds, edits, completions and the webhook's Settlement run through Drizzle.
+  let db: Database;
+  let pool: Pool;
   let holdRegistration: typeof import('@/lib/volunteer/trip').holdRegistration;
   let cancelRegistration: typeof import('@/lib/volunteer/trip').cancelRegistration;
   let editBatch: typeof import('@/lib/volunteer/trip').editBatch;
@@ -77,12 +89,15 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ holdRegistration, cancelRegistration, editBatch, cancelBatch, completeBatch, confirmRegistration, refundLateSettlement } = await import('@/lib/volunteer/trip'));
   }, 120_000);
 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -141,7 +156,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const volunteers = await Promise.all(Array.from({ length: 6 }, () => makeUser()));
 
     const results = await Promise.allSettled(
-      volunteers.map((volunteerId) => holdRegistration(prisma, { tripId, batchId, volunteerId })),
+      volunteers.map((volunteerId) => holdRegistration(db, { tripId, batchId, volunteerId })),
     );
 
     const won = results.filter((r) => r.status === 'fulfilled');
@@ -156,7 +171,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const { tripId, batchId } = await makeBatch({ maxQuota: 3, departsInDays: 30 });
     const volunteers = await Promise.all(Array.from({ length: 10 }, () => makeUser()));
 
-    await Promise.allSettled(volunteers.map((volunteerId) => holdRegistration(prisma, { tripId, batchId, volunteerId })));
+    await Promise.allSettled(volunteers.map((volunteerId) => holdRegistration(db, { tripId, batchId, volunteerId })));
 
     expect(await prisma.registration.count({ where: { batchId, status: { in: ['HOLD', 'CONFIRMED'] } } })).toBe(3);
   });
@@ -166,9 +181,9 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const volunteerId = await makeUser();
 
     const results = await Promise.allSettled([
-      holdRegistration(prisma, { tripId, batchId, volunteerId }),
-      holdRegistration(prisma, { tripId, batchId, volunteerId }),
-      holdRegistration(prisma, { tripId, batchId, volunteerId }),
+      holdRegistration(db, { tripId, batchId, volunteerId }),
+      holdRegistration(db, { tripId, batchId, volunteerId }),
+      holdRegistration(db, { tripId, batchId, volunteerId }),
     ]);
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -186,7 +201,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const targets = await Promise.all(Array.from({ length: MAX_LIVE_HOLDS_PER_VOLUNTEER + 4 }, () => makeBatch({ maxQuota: 5, departsInDays: 30 })));
 
     const results = await Promise.allSettled(
-      targets.map(({ tripId, batchId }) => holdRegistration(prisma, { tripId, batchId, volunteerId })),
+      targets.map(({ tripId, batchId }) => holdRegistration(db, { tripId, batchId, volunteerId })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(MAX_LIVE_HOLDS_PER_VOLUNTEER);
@@ -209,7 +224,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const fresh = await Promise.all(Array.from({ length: MAX_LIVE_HOLDS_PER_VOLUNTEER + 1 }, () => makeBatch({ maxQuota: 5, departsInDays: 30 })));
 
     const results = await Promise.allSettled(
-      fresh.map(({ tripId, batchId }) => holdRegistration(prisma, { tripId, batchId, volunteerId })),
+      fresh.map(({ tripId, batchId }) => holdRegistration(db, { tripId, batchId, volunteerId })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(MAX_LIVE_HOLDS_PER_VOLUNTEER);
@@ -221,12 +236,12 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
   it('frees the seat of a cancelled hold for the next Volunteer', async () => {
     const { tripId, batchId } = await makeBatch({ maxQuota: 1, departsInDays: 30 });
     const [a, b] = await Promise.all([makeUser(), makeUser()]);
-    const { registration } = await holdRegistration(prisma, { tripId, batchId, volunteerId: a });
-    await expect(holdRegistration(prisma, { tripId, batchId, volunteerId: b })).rejects.toBeInstanceOf(BatchFullError);
+    const { registration } = await holdRegistration(db, { tripId, batchId, volunteerId: a });
+    await expect(holdRegistration(db, { tripId, batchId, volunteerId: b })).rejects.toBeInstanceOf(BatchFullError);
 
-    await cancelRegistration(prisma, { registrationId: registration.id, actor: { userId: a } });
+    await cancelRegistration(db, { registrationId: registration.id, actor: { userId: a } });
 
-    await expect(holdRegistration(prisma, { tripId, batchId, volunteerId: b })).resolves.toBeTruthy();
+    await expect(holdRegistration(db, { tripId, batchId, volunteerId: b })).resolves.toBeTruthy();
   });
 
   async function paidRegistration(departsInDays: number) {
@@ -254,7 +269,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const { volunteerId, registrationId, paymentId } = await paidRegistration(30);
 
     const results = await Promise.allSettled(
-      Array.from({ length: 4 }, () => cancelRegistration(prisma, { registrationId, actor: { userId: volunteerId } })),
+      Array.from({ length: 4 }, () => cancelRegistration(db, { registrationId, actor: { userId: volunteerId } })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -269,11 +284,11 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   it('refunds half 5 days out, and writes no Refund inside the no-refund window', async () => {
     const half = await paidRegistration(5);
-    await cancelRegistration(prisma, { registrationId: half.registrationId, actor: { userId: half.volunteerId } });
+    await cancelRegistration(db, { registrationId: half.registrationId, actor: { userId: half.volunteerId } });
     expect((await prisma.refund.findMany({ where: { paymentId: half.paymentId } })).map((r) => r.amount)).toEqual([250_000]);
 
     const none = await paidRegistration(2);
-    await cancelRegistration(prisma, { registrationId: none.registrationId, actor: { userId: none.volunteerId } });
+    await cancelRegistration(db, { registrationId: none.registrationId, actor: { userId: none.volunteerId } });
     expect(await prisma.refund.count({ where: { paymentId: none.paymentId } })).toBe(0);
   });
 
@@ -300,19 +315,22 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   // The Settlement transaction as the webhook runs it: Payment PAID, then confirmRegistration.
   const settle = (registrationId: string, paymentId: string) =>
-    prisma.$transaction(async (tx) => {
-      await tx.payment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date(), settledAt: new Date() } });
-      return confirmRegistration(tx as never, { registrationId });
+    db.transaction(async (tx) => {
+      await tx
+        .update(schema.payment)
+        .set({ status: 'PAID', paidAt: new Date(), settledAt: new Date() })
+        .where(eq(schema.payment.id, paymentId));
+      return confirmRegistration(tx, { registrationId });
     });
 
   it('expires a HOLD when its Batch completes; a payment settling afterwards is refunded in full, not confirmed', async () => {
     const h = await heldWithPendingPayment();
-    await completeBatch(prisma, { tripId: h.tripId, batchId: h.batchId, actor: h.actor as never, attendedRegistrationIds: [] });
+    await completeBatch(db, { tripId: h.tripId, batchId: h.batchId, actor: h.actor as never, attendedRegistrationIds: [] });
     expect((await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status).toBe('EXPIRED');
 
     const { outcome } = await settle(h.registrationId, h.paymentId);
     expect(outcome).toBe('lapsed');
-    await refundLateSettlement(prisma, { registrationId: h.registrationId });
+    await refundLateSettlement(db, { registrationId: h.registrationId });
 
     expect((await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status).toBe('EXPIRED');
     const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -324,10 +342,10 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     for (let i = 0; i < 5; i++) {
       const h = await heldWithPendingPayment();
       const [, settled] = await Promise.all([
-        completeBatch(prisma, { tripId: h.tripId, batchId: h.batchId, actor: h.actor as never, attendedRegistrationIds: [] }),
+        completeBatch(db, { tripId: h.tripId, batchId: h.batchId, actor: h.actor as never, attendedRegistrationIds: [] }),
         settle(h.registrationId, h.paymentId),
       ]);
-      if (settled.outcome !== 'confirmed') await refundLateSettlement(prisma, { registrationId: h.registrationId });
+      if (settled.outcome !== 'confirmed') await refundLateSettlement(db, { registrationId: h.registrationId });
 
       const status = (await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status;
       const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -350,21 +368,21 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     let paused = false;
 
     const pausing = {
-      $transaction: <T,>(fn: (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) => Promise<T>) =>
-        prisma.$transaction((tx) =>
+      transaction: <T,>(fn: (tx: DrizzleTransaction) => Promise<T>) =>
+        db.transaction((tx) =>
           fn(
             new Proxy(tx, {
               get(target, prop) {
                 const value = Reflect.get(target, prop, target);
-                if (prop !== '$queryRaw' || typeof value !== 'function') return value;
-                return async (strings: TemplateStringsArray, ...rest: unknown[]) => {
-                  const rows = await value.call(target, strings, ...rest);
-                  if (!paused && strings.join('?').includes('FROM "Registration"')) {
+                if (prop !== 'execute' || typeof value !== 'function') return value;
+                return async (query: SQL) => {
+                  const result = await value.call(target, query);
+                  if (!paused && new PgDialect().sqlToQuery(query).sql.includes('FROM "Registration"')) {
                     paused = true;
                     reached();
                     await gate;
                   }
-                  return rows;
+                  return result;
                 };
               },
             }),
@@ -376,20 +394,15 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     await lockHeld;
     const settling = settle(h.registrationId, h.paymentId);
 
-    // Wait until the settlement is provably blocked on a row lock.
-    for (let i = 0; i < 100; i++) {
-      const [{ n }] = await prisma.$queryRaw<Array<{ n: number }>>`
-        SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-      if (n > 0) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    // Release only once the settlement is provably blocked on a row lock.
+    const waiting = await blockedStatements(pool, 1, settling);
+    expect(waiting).toEqual([expect.stringContaining('update "Registration"')]);
     release();
     await completing;
     const settled = await settling;
 
     expect(settled.outcome).toBe('lapsed');
-    await refundLateSettlement(prisma, { registrationId: h.registrationId });
+    await refundLateSettlement(db, { registrationId: h.registrationId });
     expect((await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status).toBe('EXPIRED');
     expect(await prisma.registration.count({ where: { batchId: h.batchId, status: 'CONFIRMED' } })).toBe(0);
     const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -409,13 +422,13 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       const newEnd = new Date(before.endDate.getTime() + 2 * MS_PER_DAY);
 
       const [edit, hold] = await Promise.allSettled([
-        editBatch(prisma, {
+        editBatch(db, {
           tripId,
           batchId,
           actor: { userId: fundraiserId, assignments: [] },
           edits: { startDate: newStart, endDate: newEnd },
         }),
-        holdRegistration(prisma, { tripId, batchId, volunteerId }),
+        holdRegistration(db, { tripId, batchId, volunteerId }),
       ]);
 
       const after = await prisma.volunteerBatch.findUniqueOrThrow({ where: { id: batchId } });
@@ -431,19 +444,20 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   // The loop above only shows the orders the scheduler happens to pick. This
   // one FORCES the interleaving that breaks an edit without its locks: a
-  // statement-level trigger makes the edit's own UPDATE of the Batch sleep,
-  // which is after it counted the seats (none) and before it writes. A hold
-  // started inside that gap commits first when the edit holds no lock; with
-  // the Trip -> Batch -> Registrations locks the hold waits for the edit.
+  // statement-level trigger stops the edit's own UPDATE of the Batch on an
+  // advisory lock the test holds, which is after it counted the seats (none)
+  // and before it writes. A hold started inside that gap commits first when
+  // the edit holds no lock; with the Trip -> Batch -> Registrations locks the
+  // hold waits for the edit.
   it('forces a hold into the gap between an edit\'s seat count and its write: the hold must wait and see the new date', async () => {
-    const GAP_MS = 900;
     const dba = new Client({ connectionString: databaseUrlFor(databaseName) });
     await dba.connect();
     await dba.query(`
       CREATE FUNCTION ffi_test_edit_gap() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN PERFORM pg_sleep(${GAP_MS / 1000}); RETURN NULL; END $$;
+      BEGIN PERFORM pg_advisory_xact_lock(4801); RETURN NULL; END $$;
       CREATE TRIGGER ffi_test_edit_gap BEFORE UPDATE ON "VolunteerBatch"
         FOR EACH STATEMENT EXECUTE FUNCTION ffi_test_edit_gap();
+      SELECT pg_advisory_lock(4801);
     `);
     try {
       const { tripId, batchId, fundraiserId } = await makeBatch({ maxQuota: 5, departsInDays: 30 });
@@ -452,25 +466,26 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       const newStart = new Date(before.startDate.getTime() + 2 * MS_PER_DAY);
       const newEnd = new Date(before.endDate.getTime() + 2 * MS_PER_DAY);
 
-      const edit = editBatch(prisma, {
+      const edit = editBatch(db, {
         tripId,
         batchId,
         actor: { userId: fundraiserId, assignments: [] },
         edits: { startDate: newStart, endDate: newEnd },
-      }).then((r) => ({ r, at: Date.now() }));
-      await new Promise((resolve) => setTimeout(resolve, GAP_MS / 3));
-      const hold = holdRegistration(prisma, { tripId, batchId, volunteerId }).then((r) => ({ r, at: Date.now() }));
-
-      const [editDone, holdDone] = await Promise.all([edit, hold]);
+      });
+      expect(await blockedStatements(pool, 1, edit)).toHaveLength(1);
+      const hold = holdRegistration(db, { tripId, batchId, volunteerId });
+      // Both wait: the edit on the test's lock, the hold on the edit's.
+      expect(await blockedStatements(pool, 2, hold)).toHaveLength(2);
+      await dba.query('SELECT pg_advisory_unlock(4801)');
+      await Promise.all([edit, hold]);
 
       // Invariant: a live Registration never sits on a Batch whose dates
-      // moved after it was taken, i.e. if the dates moved, the hold finished
-      // after the edit did and so saw them.
+      // moved after it was taken: the hold waited, so it saw the new dates.
       const after = await prisma.volunteerBatch.findUniqueOrThrow({ where: { id: batchId } });
       expect(await prisma.registration.count({ where: { batchId, status: { in: ['HOLD', 'CONFIRMED'] } } })).toBe(1);
       expect(after.startDate).toEqual(newStart);
-      expect(holdDone.at).toBeGreaterThanOrEqual(editDone.at);
     } finally {
+      await dba.query('SELECT pg_advisory_unlock_all()');
       await dba.query('DROP TRIGGER ffi_test_edit_gap ON "VolunteerBatch"; DROP FUNCTION ffi_test_edit_gap();');
       await dba.end();
     }
@@ -516,9 +531,9 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       const actor = { userId: fundraiserId, assignments: [] };
 
       const [edit, confirm, dateEdit] = await Promise.allSettled([
-        editBatch(prisma, { tripId, batchId, actor, edits: { maxQuota: 2 } }),
-        prisma.$transaction((tx) => confirmRegistration(tx, { registrationId })),
-        editBatch(prisma, {
+        editBatch(db, { tripId, batchId, actor, edits: { maxQuota: 2 } }),
+        db.transaction((tx) => confirmRegistration(tx, { registrationId })),
+        editBatch(db, {
           tripId,
           batchId,
           actor,
@@ -545,8 +560,8 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
         minQuota: 1,
       });
       const [edit, confirm] = await Promise.allSettled([
-        editBatch(prisma, { tripId, batchId, actor: { userId: fundraiserId, assignments: [] }, edits: { minQuota: 2 } }),
-        prisma.$transaction((tx) => confirmRegistration(tx, { registrationId })),
+        editBatch(db, { tripId, batchId, actor: { userId: fundraiserId, assignments: [] }, edits: { minQuota: 2 } }),
+        db.transaction((tx) => confirmRegistration(tx, { registrationId })),
       ]);
       expect(confirm.status).toBe('fulfilled');
       expect(edit.status).toBe('rejected');
@@ -565,8 +580,8 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       const actor = { userId: fundraiserId, assignments: [] };
 
       const [edit, cancel] = await Promise.allSettled([
-        editBatch(prisma, { tripId, batchId, actor, edits: { maxQuota: 4 } }),
-        cancelBatch(prisma, { tripId, batchId, actor }),
+        editBatch(db, { tripId, batchId, actor, edits: { maxQuota: 4 } }),
+        cancelBatch(db, { tripId, batchId, actor }),
       ]);
 
       expect(cancel.status).toBe('fulfilled');
@@ -594,8 +609,8 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       const actor = { userId: fundraiserId, assignments: [] };
 
       const [edit, complete] = await Promise.allSettled([
-        editBatch(prisma, { tripId, batchId, actor, edits: { maxQuota: 4 } }),
-        completeBatch(prisma, { tripId, batchId, actor, attendedRegistrationIds: [registrationId] }),
+        editBatch(db, { tripId, batchId, actor, edits: { maxQuota: 4 } }),
+        completeBatch(db, { tripId, batchId, actor, attendedRegistrationIds: [registrationId] }),
       ]);
 
       expect(complete.status).toBe('fulfilled');
@@ -615,19 +630,19 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const { tripId, batchId, fundraiserId } = await makeBatch({ maxQuota: 5, departsInDays: 30 });
     const actor = { userId: fundraiserId, assignments: [] };
     const past = new Date(Date.now() - MS_PER_DAY);
-    await expect(editBatch(prisma, { tripId, batchId, actor, edits: { startDate: past, registrationDeadline: past } })).rejects.toThrow(
+    await expect(editBatch(db, { tripId, batchId, actor, edits: { startDate: past, registrationDeadline: past } })).rejects.toThrow(
       /startDate harus di masa depan/,
     );
     // The message names the field that is wrong, not always startDate.
     const later = new Date(Date.now() + 90 * MS_PER_DAY);
-    await expect(editBatch(prisma, { tripId, batchId, actor, edits: { startDate: later, endDate: past } })).rejects.toThrow(
+    await expect(editBatch(db, { tripId, batchId, actor, edits: { startDate: later, endDate: past } })).rejects.toThrow(
       /endDate harus di masa depan/,
     );
-    await expect(editBatch(prisma, { tripId, batchId, actor, edits: { registrationDeadline: past } })).rejects.toThrow(
+    await expect(editBatch(db, { tripId, batchId, actor, edits: { registrationDeadline: past } })).rejects.toThrow(
       /registrationDeadline harus di masa depan/,
     );
-    await holdRegistration(prisma, { tripId, batchId, volunteerId: await makeUser() });
-    const locked = await editBatch(prisma, {
+    await holdRegistration(db, { tripId, batchId, volunteerId: await makeUser() });
+    const locked = await editBatch(db, {
       tripId,
       batchId,
       actor,
@@ -639,7 +654,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   it('refuses the Trip\'s own Fundraiser as a Volunteer', async () => {
     const { tripId, batchId, fundraiserId } = await makeBatch({ maxQuota: 5, departsInDays: 30 });
-    await expect(holdRegistration(prisma, { tripId, batchId, volunteerId: fundraiserId })).rejects.toBeInstanceOf(
+    await expect(holdRegistration(db, { tripId, batchId, volunteerId: fundraiserId })).rejects.toBeInstanceOf(
       OwnTripRegistrationError,
     );
     expect(await prisma.registration.count({ where: { batchId } })).toBe(0);

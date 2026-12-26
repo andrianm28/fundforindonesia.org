@@ -4,6 +4,12 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
+import { endPool } from '../../../tests/support/end-pool';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -40,6 +46,8 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
 
   const databaseName = `escrow_hold_setting_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
+  let db: Database;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
   let provider: import('@/lib/payments').MockPaymentProvider;
@@ -77,6 +85,9 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     prisma = new RealPrismaClient({ adapter });
 
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+    vi.doMock('@/db', () => ({ db, schema }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
       return { ...actual, sendReportingFailure: async () => true };
@@ -93,6 +104,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    if (pool) await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -139,7 +151,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
       data: { amount: 100_000, paymentMethod: 'bank_transfer_va', campaignId: campaign.id, donorId },
     });
     const result = await charge.chargeDonation({
-      db: prisma,
+      db,
       provider,
       campaign,
       donationId: donation.id,
@@ -174,9 +186,9 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const adminId = await makeUser();
     const campaign = await makeCampaign('kategori-a');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 3, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 3, actorId: adminId });
     const before = await donate(campaign);
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 20, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 20, actorId: adminId });
     const after = await donate(campaign);
 
     expect(before.escrowHoldDays).toBe(3);
@@ -189,7 +201,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const settledAfter = await settle(after.providerRef);
     expect(settledAfter.escrowReleaseAt!.getTime() - settledAfter.settledAt!.getTime()).toBe(20 * MS_PER_DAY);
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 7, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 7, actorId: adminId });
   });
 
   it('a Category override wins over the default for that Category only, and every change is a new row with its actor', async () => {
@@ -197,8 +209,8 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const disaster = await makeCampaign('bencana-uji');
     const other = await makeCampaign('lain-uji');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 10, actorId: adminId });
-    await config.setEscrowHoldSetting(prisma, { scope: 'CATEGORY', category: 'bencana-uji', days: 2, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 10, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'CATEGORY', category: 'bencana-uji', days: 2, actorId: adminId });
 
     expect((await donate(disaster)).escrowHoldDays).toBe(2);
     expect((await donate(other)).escrowHoldDays).toBe(10);
@@ -214,12 +226,12 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     const adminId = await makeUser();
     const campaign = await makeCampaign('kategori-b');
 
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 14, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 14, actorId: adminId });
     const longHold = await donate(campaign);
     const settled = await settle(longHold.providerRef);
 
     // The Admin shortens the hold while that Payment is still being held...
-    await config.setEscrowHoldSetting(prisma, { scope: 'DEFAULT', days: 1, actorId: adminId });
+    await config.setEscrowHoldSetting(db, { scope: 'DEFAULT', days: 1, actorId: adminId });
     const shortHold = await donate(campaign);
     await settle(shortHold.providerRef);
 

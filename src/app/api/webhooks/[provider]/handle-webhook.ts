@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
-import type { MerchantEntity } from '@/lib/payments/merchant';
+import { and, eq, inArray, lte, ne, notExists, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { updateWithContactReturning } from '@/db/contact-writes';
+import { isUniqueViolation } from '@/db/errors';
 import {
-  readDonationGuestEmail,
-  readUserEmail,
-  SELECT_USER_EMAIL,
-} from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
-import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
-import { PaymentStatus, type Prisma } from '@/generated/prisma/client';
+  akadWakaf,
+  campaign as campaignTable,
+  donation as donationTable,
+  payment as paymentTable,
+  receipt,
+  webhookEvent,
+} from '@/db/schema';
+import type { MerchantEntity } from '@/lib/payments/merchant';
+import { readDonationGuestEmail, readUserEmail } from '@/lib/contact-fields';
+import { PaymentStatus } from '@/generated/prisma/client';
 import {
   getPaymentProvider,
   PaymentProviderNotConfiguredError,
@@ -77,9 +83,69 @@ function webhookTransactionId(provider: string, merchant: MerchantEntity, provid
  * Thrown from inside the settlement transaction to unwind it cleanly when
  * `Payment_donationId_paid_key` (prd-compliance 18) refuses to let a second
  * Payment for the same Donation reach PAID. Never crosses the route's own
- * boundary -- caught right outside the `$transaction` call.
+ * boundary -- caught right outside the `transaction` call.
  */
 class SiblingPaymentAlreadySettledError extends Error {}
+
+/** Updates one recorded event; a row that is not there throws rather than passing silently. */
+async function updateWebhookEvent(
+  exec: Pick<typeof db, 'update'>,
+  id: string,
+  values: Partial<typeof webhookEvent.$inferInsert>,
+): Promise<void> {
+  const updated = await exec.update(webhookEvent).set(values).where(eq(webhookEvent.id, id)).returning({ id: webhookEvent.id });
+  if (updated.length === 0) throw new Error(`WebhookEvent ${id} not found`);
+}
+
+/**
+ * The Payment an event is about, with what settling it needs. Named columns
+ * only: a Donation or a User row is never read whole.
+ */
+async function paymentForEvent(providerRef: string) {
+  return db.query.payment.findFirst({
+    where: eq(paymentTable.providerRef, providerRef),
+    columns: {
+      id: true,
+      provider: true,
+      merchantEntity: true,
+      status: true,
+      amount: true,
+      donationId: true,
+      registrationId: true,
+      escrowHoldDays: true,
+      platformFee: true,
+      sandbox: true,
+    },
+    with: {
+      donation: {
+        columns: {
+          id: true,
+          donorId: true,
+          anonymisedAt: true,
+          guestName: true,
+          // Ciphertexts (ADR 0012), decrypted where the Receipt is addressed.
+          guestEmailCiphertext: true,
+          guestEmailKeyId: true,
+        },
+        with: {
+          // The Collecting Entity is who the Receipt says received the money;
+          // `user` is the Donor, when they have an account.
+          campaign: {
+            columns: { id: true, kind: true, title: true, creatorId: true, collectingEntityId: true },
+            with: { partnerOrganisation: { columns: { name: true } } },
+          },
+          user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+        },
+      },
+      registration: {
+        columns: { id: true, volunteerId: true },
+        with: {
+          volunteerBatch: { columns: { tripId: true }, with: { volunteerTrip: { columns: { slug: true, title: true } } } },
+        },
+      },
+    },
+  });
+}
 
 /**
  * The webhook handler, shared by the two routes that expose it:
@@ -170,27 +236,37 @@ export async function handleProviderWebhook(
     // no-op duplicate.
     let webhookEventId: string;
     try {
-      const created = await prisma.webhookEvent.create({
-        data: {
+      const [created] = await db
+        .insert(webhookEvent)
+        .values({
           provider: event.provider,
           merchantEntity: merchant,
           providerEventId: event.providerEventId,
-          payload: event.rawPayload as Prisma.InputJsonValue,
-        },
-      });
-      webhookEventId = created.id;
+          payload: event.rawPayload,
+          receivedAt: new Date(),
+        })
+        .returning({ id: webhookEvent.id });
+      webhookEventId = created!.id;
     } catch (err) {
-      if (!isPrismaUniqueConstraintViolation(err)) throw err;
+      if (!isUniqueViolation(err)) throw err;
 
-      const existing = await prisma.webhookEvent.findUniqueOrThrow({
-        where: {
-          provider_merchantEntity_providerEventId: {
-            provider: event.provider,
-            merchantEntity: merchant,
-            providerEventId: event.providerEventId,
-          },
-        },
-      });
+      const [existing] = await db
+        .select({
+          id: webhookEvent.id,
+          processedAt: webhookEvent.processedAt,
+          resolvedAt: webhookEvent.resolvedAt,
+          resolvedById: webhookEvent.resolvedById,
+        })
+        .from(webhookEvent)
+        .where(
+          and(
+            eq(webhookEvent.provider, event.provider),
+            eq(webhookEvent.merchantEntity, merchant),
+            eq(webhookEvent.providerEventId, event.providerEventId),
+          ),
+        );
+      // The row the insert collided with is committed; not finding it is an error.
+      if (!existing) throw err;
 
       if (existing.processedAt) {
         return NextResponse.json({ received: true }, { status: 200 });
@@ -204,35 +280,14 @@ export async function handleProviderWebhook(
         console.warn(
           `[webhooks/${providerParam}] event ${event.providerEventId} reopened by a redelivery: closed ${existing.resolvedAt.toISOString()} by ${existing.resolvedById}`,
         );
-        await prisma.webhookEvent.update({
-          where: { id: webhookEventId },
-          data: { resolvedAt: null, resolvedById: null, resolutionNote: null },
-        });
+        await updateWebhookEvent(db, webhookEventId, { resolvedAt: null, resolvedById: null, resolutionNote: null });
       }
     }
 
     // 5. Find the Payment this event is about. Payment.providerRef is the
     // donation id that M4 passed as the provider's order id -- nothing else
     // links a webhook event back to a Payment.
-    const payment = await prisma.payment.findUnique({
-      where: { providerRef: event.providerOrderId },
-      include: {
-        donation: {
-          include: {
-            // collectingEntity is who the Receipt (below) says received the
-            // money; donor is who it is addressed to when the Donor has an
-            // account. Both addresses are ciphertexts now (ADR 0012) and are
-            // decrypted where the Receipt is addressed, not stored in the clear.
-            // Donation's own scalars, guestEmailCiphertext and guestEmailKeyId
-            // among them, come with `include`; a scalar named inside an
-            // `include` is rejected by Prisma and answers every webhook 500.
-            campaign: { include: { collectingEntity: true } },
-            donor: { select: { id: true, name: true, ...SELECT_USER_EMAIL } },
-          },
-        },
-        registration: { include: { batch: { include: { trip: true } } } },
-      },
-    });
+    const payment = await paymentForEvent(event.providerOrderId);
 
     if (!payment) {
       // Retrying this forever helps nobody, so it is answered 200 -- but it
@@ -241,13 +296,10 @@ export async function handleProviderWebhook(
       console.error(
         `[webhooks/${providerParam}] event ${event.providerEventId} references unknown providerRef ${event.providerOrderId}`,
       );
-      await prisma.webhookEvent.update({
-        where: { id: webhookEventId },
-        // A `paid` here is money with no Payment (see ChargeWriteFailure).
-        data: {
-          processedAt: new Date(),
-          outcome: event.status === 'paid' ? WEBHOOK_OUTCOME.UNKNOWN_PAYMENT : WEBHOOK_OUTCOME.IGNORED_TERMINAL,
-        },
+      // A `paid` here is money with no Payment (see ChargeWriteFailure).
+      await updateWebhookEvent(db, webhookEventId, {
+        processedAt: new Date(),
+        outcome: event.status === 'paid' ? WEBHOOK_OUTCOME.UNKNOWN_PAYMENT : WEBHOOK_OUTCOME.IGNORED_TERMINAL,
       });
       return NextResponse.json({ received: true }, { status: 200 });
     }
@@ -301,16 +353,13 @@ export async function handleProviderWebhook(
       // same event replayed, this one catches a different event (e.g. a
       // stray "paid" arriving after the payment already expired) landing on
       // a Payment that has already left PENDING. This is a cheap read-based
-      // early exit for the common case; the atomic updateMany guard below is
+      // early exit for the common case; the atomic guarded UPDATE below is
       // what actually closes the race between two distinct events for the
       // same Payment arriving concurrently.
       console.error(
         `[webhooks/${providerParam}] event ${event.providerEventId} ignored: payment ${payment.id} already ${payment.status}`,
       );
-      await prisma.webhookEvent.update({
-        where: { id: webhookEventId },
-        data: { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.IGNORED_TERMINAL },
-      });
+      await updateWebhookEvent(db, webhookEventId, { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.IGNORED_TERMINAL });
       return NextResponse.json({ received: true }, { status: 200 });
     }
 
@@ -347,10 +396,7 @@ export async function handleProviderWebhook(
         console.error(
           `[webhooks/${providerParam}] AMOUNT MISMATCH: event ${event.providerEventId} for payment ${payment.id} reports gross ${event.grossAmount}, Payment.amount is ${payment.amount} -- refusing to settle`,
         );
-        await prisma.webhookEvent.update({
-          where: { id: webhookEventId },
-          data: { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.AMOUNT_MISMATCH },
-        });
+        await updateWebhookEvent(db, webhookEventId, { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.AMOUNT_MISMATCH });
         return NextResponse.json({ received: true }, { status: 200 });
       }
 
@@ -382,7 +428,7 @@ export async function handleProviderWebhook(
         akadWakafToken?: string;
       };
       try {
-        settled = await prisma.$transaction(async (tx) => {
+        settled = await db.transaction(async (tx) => {
         // The database decides who wins, once: two DISTINCT events for the
         // same Payment (different providerEventId, so both clear the
         // WebhookEvent constraint on their own) can both read PENDING
@@ -399,25 +445,29 @@ export async function handleProviderWebhook(
         // two sibling Payments commits PAID first wins, and the loser's
         // UPDATE raises a unique violation, caught below.
         const claimAs = (status: PaymentStatus) =>
-          tx.payment.updateMany({
-            where: { id: payment.id, status },
-            data: {
+          tx
+            .update(paymentTable)
+            .set({
               status: PaymentStatus.PAID,
               providerFee,
-              rawPayload: event.rawPayload as Prisma.InputJsonValue,
+              rawPayload: event.rawPayload,
               paidAt,
               settledAt: event.settledAt,
               escrowReleaseAt: releaseAt,
-            },
-          });
-        let updated: { count: number };
+            })
+            .where(and(eq(paymentTable.id, payment.id), eq(paymentTable.status, status)))
+            .returning({ id: paymentTable.id });
+        let updated: { id: string }[];
         try {
           updated = await claimAs(payment.status);
-          if (updated.count === 0) {
+          if (updated.length === 0) {
             // Losing the row does not mean the money is booked: what changed it
             // may have been an expiry or a failure committed since the read
             // above, and a paid event after either one still settles (ADR 0021).
-            const current = await tx.payment.findUnique({ where: { id: payment.id }, select: { status: true } });
+            const [current] = await tx
+              .select({ status: paymentTable.status })
+              .from(paymentTable)
+              .where(eq(paymentTable.id, payment.id));
             const late = current ? lateSettlementOutcome(current.status) : null;
             if (current && late) {
               updated = await claimAs(current.status);
@@ -425,26 +475,23 @@ export async function handleProviderWebhook(
             }
           }
         } catch (err) {
-          if (isPrismaUniqueConstraintViolation(err)) {
+          if (isUniqueViolation(err)) {
             // Postgres has already put this transaction into an aborted
             // state -- no further statement on this connection can run, not
             // even to stamp WebhookEvent.processedAt. Rethrow a distinct
-            // marker so Prisma rolls the whole transaction back cleanly, and
+            // marker so the whole transaction rolls back cleanly, and
             // finish the bookkeeping outside it, on a fresh connection.
             throw new SiblingPaymentAlreadySettledError();
           }
           throw err;
         }
 
-        if (updated.count === 0) {
+        if (updated.length === 0) {
           // Lost the race: another delivery already settled this Payment (the
           // re-read above ruled out an expiry or a failure).
           // This event is still finished -- its outcome is "do nothing" --
           // so it still gets marked processed.
-          await tx.webhookEvent.update({
-            where: { id: webhookEventId },
-            data: { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.LOST_RACE },
-          });
+          await updateWebhookEvent(tx, webhookEventId, { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.LOST_RACE });
           return { settled: false as const };
         }
 
@@ -488,7 +535,7 @@ export async function handleProviderWebhook(
           await postTransaction(
             tx,
             paymentSettledLegs({
-              subject: { type: 'trip', tripId: registration!.batch.tripId },
+              subject: { type: 'trip', tripId: registration!.volunteerBatch.tripId },
               grossAmount: payment.amount,
               providerFee,
             }),
@@ -510,21 +557,29 @@ export async function handleProviderWebhook(
           const { donation } = payment;
           const { campaign } = donation!;
 
-          await tx.donation.update({
-            where: { id: donation!.id },
-            data: { paymentStatus: 'confirmed' },
-          });
+          const confirmed = await updateWithContactReturning(
+            tx,
+            'donation',
+            eq(donationTable.id, donation!.id),
+            { paymentStatus: 'confirmed' },
+            { id: donationTable.id },
+          );
+          if (confirmed.length === 0) throw new Error(`Donation ${donation!.id} not found`);
 
           // Receipt (CONTEXT.md, Receipt; prd-compliance 21): created once,
-          // right here, riding the same updated.count > 0 win as the rest of
+          // right here, riding the same won claim as the rest of
           // this branch -- a retried delivery for an already-settled
           // Donation never reaches this line twice, so a Donation never gets
           // two Receipts. The token is generated in the app rather than read
           // back from the row, so the email below can use it without a
           // second query.
           receiptToken = generateReceiptToken();
-          await tx.receipt.create({
-            data: { donationId: donation!.id, token: receiptToken, sentAt: paidAt, lastSentAt: paidAt },
+          await tx.insert(receipt).values({
+            donationId: donation!.id,
+            token: receiptToken,
+            sentAt: paidAt,
+            lastSentAt: paidAt,
+            createdAt: new Date(),
           });
 
           // Akad Wakaf (CONTEXT.md, Akad Wakaf; ADR 0010; ticket 22), created
@@ -534,9 +589,7 @@ export async function handleProviderWebhook(
           // this line twice, so a Donation never gets two Akad Wakaf either.
           if (campaign.kind === 'WAKAF') {
             akadWakafToken = generateAkadWakafToken();
-            await tx.akadWakaf.create({
-              data: { donationId: donation!.id, token: akadWakafToken },
-            });
+            await tx.insert(akadWakaf).values({ donationId: donation!.id, token: akadWakafToken, createdAt: new Date() });
           }
 
           // The Platform Fee this Payment already froze at creation time
@@ -559,11 +612,17 @@ export async function handleProviderWebhook(
           // at the provider and in no book. The ledger is the record and this is
           // a display figure, so the counter is what stays behind, and the
           // reconciliation report shows the difference.
-          const counted = await tx.campaign.updateMany({
-            where: { id: campaign.id, collectedAmount: { lte: MAX_RUPIAH_AMOUNT - payment.amount } },
-            data: { collectedAmount: { increment: payment.amount } },
-          });
-          if (counted.count === 0) {
+          const counted = await tx
+            .update(campaignTable)
+            .set({ collectedAmount: sql`${campaignTable.collectedAmount} + ${payment.amount}` })
+            .where(
+              and(
+                eq(campaignTable.id, campaign.id),
+                lte(campaignTable.collectedAmount, MAX_RUPIAH_AMOUNT - payment.amount),
+              ),
+            )
+            .returning({ id: campaignTable.id });
+          if (counted.length === 0) {
             console.error(`[webhooks/${providerParam}] campaign ${campaign.id} counter is full, payment ${payment.id} booked without it`);
             reportError(new Error('Campaign collectedAmount is full'), {
               method: 'POST',
@@ -627,9 +686,9 @@ export async function handleProviderWebhook(
         // ledger. If anything above throws, the transaction rolls back, this
         // never runs, and the row keeps processedAt null -- so a retry
         // resumes the settlement instead of being told it already happened.
-        await tx.webhookEvent.update({
-          where: { id: webhookEventId },
-          data: { processedAt: new Date(), outcome: lateOutcome ?? WEBHOOK_OUTCOME.SETTLED },
+        await updateWebhookEvent(tx, webhookEventId, {
+          processedAt: new Date(),
+          outcome: lateOutcome ?? WEBHOOK_OUTCOME.SETTLED,
         });
 
         return { settled: true as const, registrationOutcome, receiptToken, akadWakafToken };
@@ -645,10 +704,7 @@ export async function handleProviderWebhook(
           console.error(
             `[webhooks/${providerParam}] event ${event.providerEventId} tried to settle payment ${payment.id}, but a sibling Payment for donation ${payment.donationId} had already reached PAID first -- refusing to double-settle a Donation; needs manual review for where this money landed`,
           );
-          await prisma.webhookEvent.update({
-            where: { id: webhookEventId },
-            data: { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.SIBLING_ALREADY_PAID },
-          });
+          await updateWebhookEvent(db, webhookEventId, { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.SIBLING_ALREADY_PAID });
           return NextResponse.json({ received: true }, { status: 200 });
         }
         throw err;
@@ -666,11 +722,11 @@ export async function handleProviderWebhook(
           if (settled.registrationOutcome === 'confirmed') {
             // The Volunteer's email first (ticket 84): it never throws, and a
             // failing in-app notification below must not keep it from going out.
-            await emailRegistrationConfirmed(prisma, { registrationId: registration!.id });
+            await emailRegistrationConfirmed(db, { registrationId: registration!.id });
             await notifyRegistrationConfirmed({
               volunteerId: registration!.volunteerId,
-              tripSlug: registration!.batch.trip.slug,
-              tripTitle: registration!.batch.trip.title,
+              tripSlug: registration!.volunteerBatch.volunteerTrip.slug,
+              tripTitle: registration!.volunteerBatch.volunteerTrip.title,
               amount: payment.amount,
             });
           } else if (settled.registrationOutcome === 'cancelled' || settled.registrationOutcome === 'lapsed') {
@@ -684,7 +740,7 @@ export async function handleProviderWebhook(
             // thrown: the settlement already committed and this webhook
             // must still answer 200 to the provider.
             try {
-              await refundLateSettlement(prisma, { registrationId: registration!.id });
+              await refundLateSettlement(db, { registrationId: registration!.id });
             } catch (err) {
               console.error(
                 `[webhooks/${providerParam}] event ${event.providerEventId}: failed to auto-refund payment ${payment.id} for ${settled.registrationOutcome} registration ${registration!.id}: ${sanitizeError(err)}`,
@@ -693,9 +749,8 @@ export async function handleProviderWebhook(
               // back. The stuck-refund sweep also picks this Payment up. Still
               // 200 -- the provider has nothing to retry.
               try {
-                await prisma.webhookEvent.update({
-                  where: { id: webhookEventId },
-                  data: { outcome: WEBHOOK_OUTCOME.LATE_SETTLEMENT_REFUND_FAILED },
+                await updateWebhookEvent(db, webhookEventId, {
+                  outcome: WEBHOOK_OUTCOME.LATE_SETTLEMENT_REFUND_FAILED,
                 });
               } catch (markErr) {
                 console.error(
@@ -736,20 +791,18 @@ export async function handleProviderWebhook(
           // anonymised meanwhile, so fail safe: log (ids only, no PII) and send
           // nothing rather than mail an address that may have been erased.
           try {
-            const freshDonation = settled.receiptToken
-              ? await prisma.donation.findUnique({
-                  where: { id: donation!.id },
-                  select: { anonymisedAt: true },
-                })
-              : null;
+            const [freshDonation] = settled.receiptToken
+              ? await db
+                  .select({ anonymisedAt: donationTable.anonymisedAt })
+                  .from(donationTable)
+                  .where(eq(donationTable.id, donation!.id))
+              : [];
             if (settled.receiptToken && !donation!.anonymisedAt && !freshDonation?.anonymisedAt) {
               const resolved = resolveReceiptRecipient({
-                donor: donation!.donor
-                  ? { name: donation!.donor.name, email: readUserEmail(donation!.donor) }
-                  : null,
+                donor: donation!.user ? { name: donation!.user.name, email: readUserEmail(donation!.user) } : null,
                 guestEmail: readDonationGuestEmail(donation!),
                 guestName: donation!.guestName,
-                collectingEntityName: campaign.collectingEntity?.name ?? null,
+                collectingEntityName: campaign.partnerOrganisation?.name ?? null,
               });
               if (resolved.ok) {
                 let mail = receiptEmail({
@@ -806,26 +859,24 @@ export async function handleProviderWebhook(
       // pending/confirmed/failed, so both provider outcomes map onto
       // 'failed' -- a donor who never paid should see that the attempt
       // lapsed rather than a donation stuck reading "pending" forever.
-      // Guarded by the same status-keyed updateMany as the paid path, for
+      // Guarded by the same status-keyed UPDATE as the paid path, for
       // the same reason: two distinct events for one Payment must not both
       // apply.
       // Set only by the delivery that really ended the Donation's attempt, so
       // a duplicate or losing delivery never notifies (ticket 16).
       let donationLapsed = false;
-      await prisma.$transaction(async (tx) => {
-        const updated = await tx.payment.updateMany({
-          where: { id: payment.id, status: PaymentStatus.PENDING },
-          data: {
+      await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(paymentTable)
+          .set({
             status: event.status === 'expired' ? PaymentStatus.EXPIRED : PaymentStatus.FAILED,
-            rawPayload: event.rawPayload as Prisma.InputJsonValue,
-          },
-        });
+            rawPayload: event.rawPayload,
+          })
+          .where(and(eq(paymentTable.id, payment.id), eq(paymentTable.status, PaymentStatus.PENDING)))
+          .returning({ id: paymentTable.id });
 
-        if (updated.count === 0) {
-          await tx.webhookEvent.update({
-            where: { id: webhookEventId },
-            data: { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.LOST_RACE },
-          });
+        if (updated.length === 0) {
+          await updateWebhookEvent(tx, webhookEventId, { processedAt: new Date(), outcome: WEBHOOK_OUTCOME.LOST_RACE });
           return;
         }
 
@@ -837,21 +888,31 @@ export async function handleProviderWebhook(
           // means the Donation is, or may yet be, confirmed, and a sibling's
           // expiry must not flip it back to 'failed' (PAY-04). This Payment
           // already left PENDING above, so it does not count itself.
-          const donationUpdate = await tx.donation.updateMany({
-            where: {
-              id: payment.donation!.id,
-              paymentStatus: { not: 'confirmed' },
-              payments: { none: { status: { in: [PaymentStatus.PAID, PaymentStatus.PENDING] } } },
-            },
-            data: { paymentStatus: 'failed' },
-          });
-          donationLapsed = donationUpdate.count > 0;
+          const donationUpdate = await updateWithContactReturning(
+            tx,
+            'donation',
+            and(
+              eq(donationTable.id, payment.donation!.id),
+              ne(donationTable.paymentStatus, 'confirmed'),
+              notExists(
+                tx
+                  .select({ id: paymentTable.id })
+                  .from(paymentTable)
+                  .where(
+                    and(
+                      eq(paymentTable.donationId, donationTable.id),
+                      inArray(paymentTable.status, [PaymentStatus.PAID, PaymentStatus.PENDING]),
+                    ),
+                  ),
+              ),
+            ),
+            { paymentStatus: 'failed' },
+            { id: donationTable.id },
+          );
+          donationLapsed = donationUpdate.length > 0;
         }
 
-        await tx.webhookEvent.update({
-          where: { id: webhookEventId },
-          data: { processedAt: new Date() },
-        });
+        await updateWebhookEvent(tx, webhookEventId, { processedAt: new Date() });
       });
 
       // After commit, never inside it: same rule as the other notifications

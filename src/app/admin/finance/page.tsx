@@ -1,4 +1,4 @@
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { formatRupiah } from '@/lib/utils/currency';
 import {
   financeRecap,
@@ -35,7 +35,7 @@ export default async function AdminFinancePage({ searchParams }: RouteContext) {
   let recap: FinanceRecap | null = null;
   let error: string | null = null;
   try {
-    recap = await financeRecap(prisma, { from, to });
+    recap = await financeRecap(db, { from, to });
   } catch (err) {
     if (!(err instanceof InvalidRecapPeriodError)) throw err;
     error = err.message;
