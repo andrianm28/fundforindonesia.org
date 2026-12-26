@@ -2,7 +2,7 @@ import type { CampaignLifecycleStatus } from "@/types/campaign";
 
 /**
  * Submitting a Campaign to a Verifier, and withdrawing that submission, as
- * both the server and the browser need it (verification-request 01, 03). Free of Prisma values, so pages can
+ * both the server and the browser need it (verification-request 01, 03). Free of database values, so pages can
  * import it.
  */
 

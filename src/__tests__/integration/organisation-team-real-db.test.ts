@@ -76,8 +76,8 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
     }
 
     prisma = rowsOver(url);
-    // The team and Bank Account modules read and write through Drizzle; money
-    // commands and the seeding here still go through Prisma, on the same database.
+    // The modules under test read and write through Drizzle, on the database
+    // the seeding rows go to.
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/db', () => ({ db }));

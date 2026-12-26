@@ -17,8 +17,7 @@ import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleD
  * Sign-in and account reads and writes against a real Postgres
  * (drizzle-migration 05): what a mocked client would only echo back -- the
  * assignments read fresh on every request, the shape of the account export,
- * the notification routes' filters and paging, and the helpers that still have
- * a Prisma twin agreeing with their Drizzle one.
+ * and the notification routes' filters and paging.
  */
 
 const holder = vi.hoisted(() => ({ db: undefined as unknown }));

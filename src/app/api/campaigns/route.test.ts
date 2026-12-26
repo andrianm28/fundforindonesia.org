@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server';
 // The public list (GET) is pinned in route.listing.test.ts and route.sort.test.ts,
 // against a real Postgres.
 
-// Mock Prisma
+// Mock the database
 vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {

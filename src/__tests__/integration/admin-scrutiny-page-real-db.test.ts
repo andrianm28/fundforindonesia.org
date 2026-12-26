@@ -13,7 +13,7 @@ import { rowsOver, type Rows } from '../../../tests/support/rows';
 /**
  * /admin/scrutiny (ticket rilis-1-benda/67) against a REAL Postgres.
  *
- * The page's two promises that a mocked Prisma cannot keep:
+ * The page's two promises that a mocked database cannot keep:
  *   - no beta data in what it shows (ticket 92). Whether a Penanda Donasi is
  *     listed rides on a relation filter over the Donation's Payments, and a
  *     Penanda Audit's Gross is the lifetime counter less the sandbox Gross; a

@@ -8,8 +8,7 @@ import { rowsOver, type Rows } from '../../../tests/support/rows';
 /**
  * releaseMaturedEscrow against a real Postgres: every column of the rows it
  * writes, what each of its conditions leaves alone (one decoy row per
- * condition), and its races with another sweep and with a Refund. The rows are
- * seeded through Prisma, which createRefund still runs on.
+ * condition), and its races with another sweep and with a Refund.
  */
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

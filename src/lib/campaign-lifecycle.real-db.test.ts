@@ -56,9 +56,8 @@ import { rowsOver, type Rows } from '../../tests/support/rows';
 /**
  * The lifecycle commands on a real Postgres: that every statement they build is
  * accepted by the schema, that the Campaign row lock serialises two commands,
- * and that the Drizzle twins of the reads money code still makes through Prisma
- * judge the same rows the same way. What each command decides is pinned by the
- * campaign-lifecycle.*.test.ts files.
+ * and that the reads money code makes judge the rows as the commands do. What
+ * each command decides is pinned by the campaign-lifecycle.*.test.ts files.
  */
 const NOW = new Date('2026-09-25T10:00:00Z');
 const LATER = new Date('2027-03-01T00:00:00Z');

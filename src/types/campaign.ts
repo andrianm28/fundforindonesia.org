@@ -1,4 +1,4 @@
-// Campaign entity types matching Prisma models
+// Campaign entity types matching database rows
 
 import type { CampaignStatus } from "@/db/enums";
 import type { CampaignKind } from "@/lib/campaign-kind";
@@ -8,8 +8,7 @@ import type { CollectingEntityBlock } from "@/lib/collecting-entity";
  * The Campaign Status as payloads and pages carry it, in `lifecycleStatus`
  * (the legacy `status` string is never sent). Sent effective: an Active
  * Campaign past its deadline already arrives as EXPIRED. A type-only import
- * of the Prisma enum, so the generated client never reaches a browser
- * bundle.
+ * of the database enum, so no database code reaches a browser bundle.
  */
 export type CampaignLifecycleStatus = CampaignStatus;
 

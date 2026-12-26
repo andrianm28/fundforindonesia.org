@@ -376,7 +376,7 @@ export async function lockAndLoadTripDrizzle(
  * The Campaign effective statuses a Payout may be requested or approved in.
  *
  * The list itself lives in ./payout-requestable-statuses.ts, which imports no
- * Prisma values so a browser bundle can ask the same question this guard
+ * database values so a browser bundle can ask the same question this guard
  * answers. Written against it here rather than kept as a second copy, so a
  * status a screen offers and a status the money layer accepts cannot drift
  * apart.

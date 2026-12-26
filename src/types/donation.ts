@@ -1,4 +1,4 @@
-// Donation and Prayer entity types matching Prisma models
+// Donation and Prayer entity types matching database rows
 
 export type PaymentStatus = "pending" | "confirmed" | "failed";
 

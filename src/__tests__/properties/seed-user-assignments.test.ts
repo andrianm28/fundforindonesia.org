@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
  * ADMIN gains both VERIFIER and ADMIN, MODERATOR gains VERIFIER only.
  *
  * seed.ts cannot be executed in this test process -- it opens a real
- * Postgres connection at module scope via PrismaPg -- so, matching the
+ * Postgres connection at module scope through src/db -- so, matching the
  * existing precedent for this file
  * (src/__tests__/campaign-status-readers.test.ts's
  * "gives every seeded Campaign an explicit lifecycleStatus" case), this asserts against the source

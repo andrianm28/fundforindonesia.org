@@ -1,4 +1,4 @@
-// Notification entity types matching Prisma models
+// Notification entity types matching database rows
 
 export type NotificationType =
   | "donation_confirmed"

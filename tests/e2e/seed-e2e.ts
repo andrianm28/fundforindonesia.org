@@ -1,7 +1,7 @@
 /**
  * Fixtures for the Playwright e2e specs (tests/e2e/*.spec.ts).
  *
- * Run once per CI e2e job after `prisma migrate deploy`, against the job's
+ * Run once per CI e2e job after `node scripts/migrate.mjs`, against the job's
  * throwaway Postgres (the job sets the last two; export them yourself
  * against a local throwaway database, with any password of 16+ characters):
  *

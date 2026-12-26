@@ -6,7 +6,7 @@ import { isProvinceCode } from '@/lib/indonesia-provinces';
 /**
  * The parts of the Campaign form that the creation wizard and the Draft or
  * Rejected edit screen share (ticket 72), so a rule such as "story at least
- * 50 characters" is written once. Browser-safe: no Prisma values.
+ * 50 characters" is written once. Browser-safe: no database values.
  */
 
 export const TITLE_MAX = 200;

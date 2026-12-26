@@ -138,7 +138,7 @@ type SealedEmail<L extends string, LK extends string, C extends string, K extend
 /**
  * The same two lookup columns, for a filter rather than a write: one pair per
  * configured HMAC key (current first), so a row hashed before a rotation is
- * still found. Spread into or used as a Prisma `where`.
+ * still found. Turned into a Drizzle condition by whereLookup.
  */
 type Lookup<L extends string, LK extends string> = { OR: Array<{ [P in L | LK]: string }> };
 

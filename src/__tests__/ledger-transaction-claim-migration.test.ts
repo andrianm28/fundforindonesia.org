@@ -413,7 +413,7 @@ describe.skipIf(!DATABASE_URL)("the ledger transaction claim migration, applied 
       await client.query(CLAIM_SQL);
       const afterFirst = await claimRows(client);
 
-      // There is no BEGIN/COMMIT in the file and `prisma migrate deploy` does
+      // There is no BEGIN/COMMIT in the file and scripts/migrate.mjs does
       // not add one, so a failure part-way leaves the earlier statements
       // applied and the migration unrecorded. Every statement is therefore
       // re-runnable: this second pass is what an operator gets after a partial

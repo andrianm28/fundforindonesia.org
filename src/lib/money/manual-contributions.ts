@@ -146,7 +146,7 @@ export type ManualContributionTarget = {
 /**
  * Exactly one target, narrowed to the subject the ledger can post to.
  *
- * Prisma cannot say "one of these two nullable columns must be set", so this is
+ * The database cannot say "one of these two nullable columns must be set", so this is
  * the check that does, and it runs before anything is written rather than
  * after. A contribution with no target would be money belonging to nobody;
  * one with two targets would be a single amount in two balances.
