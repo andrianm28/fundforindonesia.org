@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { payment as paymentTable } from '@/db/schema';
 import { zakatTransactions, zakatTransactionsCsv, type ZakatTransactionRow } from './zakat-report';
 
 /**
@@ -69,8 +70,32 @@ describe('zakatTransactionsCsv', () => {
   });
 });
 
+type Fixture = {
+  id: string;
+  donor: { name: string } | null;
+  campaign: { title: string; collectingEntity: { name: string } | null };
+  payments: { sandbox: boolean; paidAt: Date | null }[];
+};
+
+/**
+ * Answers the report's two statements from one fixture per Donation. Their
+ * conditions are proven on Postgres, in money/read-reports.real-db.test.ts.
+ */
+function reader(fixtures: Fixture[]) {
+  const donations = fixtures.map(({ donor, campaign, ...columns }) => ({
+    ...columns,
+    donorName: donor?.name ?? null,
+    campaignTitle: campaign.title,
+    recipientName: campaign.collectingEntity?.name ?? null,
+  }));
+  const payments = fixtures.flatMap((d) => d.payments.map((p) => ({ donationId: d.id, ...p })));
+  const joined = { innerJoin: () => joined, leftJoin: () => joined, where: async () => donations };
+  const paid = { where: () => ({ orderBy: async () => payments }) };
+  return { select: () => ({ from: (table: unknown) => (table === paymentTable ? paid : joined) }) } as never;
+}
+
 describe('zakatTransactions', () => {
-  it('reads only Donations on zakat Campaigns inside the WIB months asked for, oldest first', async () => {
+  it('hides the name of an anonymous muzaki and leaves a missing entity blank, oldest first', async () => {
     const findMany = vi.fn(async () => [
       {
         id: 'don-1',
@@ -100,19 +125,8 @@ describe('zakatTransactions', () => {
       },
     ]);
 
-    const rows = await zakatTransactions({ donation: { findMany } } as never, { from: '2026-11', to: '2026-11' });
+    const rows = await zakatTransactions(reader(await findMany()), { from: '2026-11', to: '2026-11' });
 
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          campaign: { kind: 'ZAKAT' },
-          OR: [
-            { createdAt: { gte: new Date('2026-10-31T17:00:00.000Z'), lt: new Date('2026-11-30T17:00:00.000Z') } },
-            { payments: { some: { paidAt: { gte: new Date('2026-10-31T17:00:00.000Z'), lt: new Date('2026-11-30T17:00:00.000Z') } } } },
-          ],
-        },
-      }),
-    );
     expect(rows).toEqual([
       expect.objectContaining({ donationId: 'don-1', donorName: 'Sari', recipientName: 'Yayasan Contoh Peduli', sandbox: false }),
       // Anonymous on the Campaign page means anonymous here too; a missing entity is blank, not a crash.
@@ -140,7 +154,7 @@ describe('zakatTransactions', () => {
       { ...base, id: 'unpaid', createdAt: new Date('2026-11-01T01:00:00.000Z'), payments: [] },
     ]);
 
-    const rows = await zakatTransactions({ donation: { findMany } } as never, { from: '2026-11', to: '2026-11' });
+    const rows = await zakatTransactions(reader(await findMany()), { from: '2026-11', to: '2026-11' });
 
     expect(rows.map((r) => r.donationId)).toEqual(['unpaid', 'early']);
   });
@@ -161,7 +175,7 @@ describe('zakatTransactions', () => {
       { ...base, anonymisedAt: new Date(), guestName: null },
       { ...base, guestName: 'Tamu', anonymisedAt: null },
     ]);
-    const rows = await zakatTransactions({ donation: { findMany } } as never, { from: '2026-11', to: '2026-11' });
+    const rows = await zakatTransactions(reader(await findMany()), { from: '2026-11', to: '2026-11' });
     expect(rows.map((r) => r.donorName)).toEqual([null, 'Tamu']);
   });
 });

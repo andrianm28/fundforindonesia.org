@@ -1,6 +1,9 @@
+import { and, desc, eq, exists, inArray, sum } from "drizzle-orm";
+import { isDrizzle, type DrizzleReader } from "@/db/reader";
+import { campaign, donation, payment, refund, user, zakatDistribution } from "@/db/schema";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { resolveOperations } from "@/lib/operations";
-import { countedPaymentWhere } from "@/lib/money/counted-payment";
+import { countedPaymentCondition, countedPaymentWhere } from "@/lib/money/counted-payment";
 import { formatRupiah } from "@/lib/utils/currency";
 import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue } from "@/lib/zakat-asnaf";
 
@@ -52,35 +55,71 @@ export class ZakatDistributionExceedsReceivedError extends Error {
 
 type Db = Pick<PrismaClient, "donation" | "refund" | "zakatDistribution">;
 
+/**
+ * The three sums of zakatPosition: received, refunded and distributed. A Refund
+ * hands money back to the muzaki, and Donation.paymentStatus stays "confirmed"
+ * through any Refund (the Payment turns REFUNDED only on a full one), so Refund
+ * rows that are approved or paid are subtracted.
+ */
+async function zakatSums(db: Db | DrizzleReader, organisationId: string): Promise<[number, number, number]> {
+  if (!isDrizzle(db)) {
+    const zakatOf = { kind: "ZAKAT", collectingEntityId: organisationId } as const;
+    const [received, refunded, distributed] = await Promise.all([
+      db.donation.aggregate({
+        where: { paymentStatus: "confirmed", payments: { some: countedPaymentWhere() }, campaign: zakatOf },
+        _sum: { amount: true },
+      }),
+      db.refund.aggregate({
+        where: {
+          status: { in: ["APPROVED", "PROCESSING", "COMPLETED"] },
+          payment: { ...countedPaymentWhere(), donation: { campaign: zakatOf } },
+        },
+        _sum: { amount: true },
+      }),
+      db.zakatDistribution.aggregate({ where: { organisationId }, _sum: { amount: true } }),
+    ]);
+    return [received._sum.amount ?? 0, refunded._sum.amount ?? 0, distributed._sum.amount ?? 0];
+  }
+  const zakatOf = and(eq(campaign.kind, "ZAKAT"), eq(campaign.collectingEntityId, organisationId));
+  const sums = await Promise.all([
+    db
+      .select({ total: sum(donation.amount) })
+      .from(donation)
+      .innerJoin(campaign, eq(campaign.id, donation.campaignId))
+      .where(
+        and(
+          eq(donation.paymentStatus, "confirmed"),
+          exists(
+            db
+              .select({ id: payment.id })
+              .from(payment)
+              .where(and(eq(payment.donationId, donation.id), countedPaymentCondition())),
+          ),
+          zakatOf,
+        ),
+      ),
+    db
+      .select({ total: sum(refund.amount) })
+      .from(refund)
+      .innerJoin(payment, eq(payment.id, refund.paymentId))
+      .innerJoin(donation, eq(donation.id, payment.donationId))
+      .innerJoin(campaign, eq(campaign.id, donation.campaignId))
+      .where(and(inArray(refund.status, ["APPROVED", "PROCESSING", "COMPLETED"]), countedPaymentCondition(), zakatOf)),
+    db
+      .select({ total: sum(zakatDistribution.amount) })
+      .from(zakatDistribution)
+      .where(eq(zakatDistribution.organisationId, organisationId)),
+  ]);
+  return sums.map(([row]) => Number(row?.total ?? 0)) as [number, number, number];
+}
+
 /** What the institution received as zakat, what has been recorded as distributed, and the difference. */
 export async function zakatPosition(
-  db: Db,
+  db: Db | DrizzleReader,
   organisationId: string,
 ): Promise<{ received: number; distributed: number; remaining: number }> {
-  const zakatOf = { kind: "ZAKAT", collectingEntityId: organisationId } as const;
-  const [received, refunded, distributed] = await Promise.all([
-    db.donation.aggregate({
-      where: {
-        paymentStatus: "confirmed",
-        payments: { some: countedPaymentWhere() },
-        campaign: zakatOf,
-      },
-      _sum: { amount: true },
-    }),
-    // A Refund hands money back to the muzaki. Donation.paymentStatus stays
-    // "confirmed" through any Refund (the Payment turns REFUNDED only on a full
-    // one), so Refund rows that are approved or paid are subtracted.
-    db.refund.aggregate({
-      where: {
-        status: { in: ["APPROVED", "PROCESSING", "COMPLETED"] },
-        payment: { ...countedPaymentWhere(), donation: { campaign: zakatOf } },
-      },
-      _sum: { amount: true },
-    }),
-    db.zakatDistribution.aggregate({ where: { organisationId }, _sum: { amount: true } }),
-  ]);
-  const r = Math.max(0, (received._sum.amount ?? 0) - (refunded._sum.amount ?? 0));
-  const d = distributed._sum.amount ?? 0;
+  const [received, refunded, d] = await zakatSums(db, organisationId);
+  const r = Math.max(0, received - refunded);
   return { received: r, distributed: d, remaining: r - d };
 }
 
@@ -155,21 +194,22 @@ export async function recordZakatDistribution(
   });
 }
 
-export function listZakatDistributions(db: Pick<PrismaClient, "zakatDistribution">, organisationId: string) {
-  return db.zakatDistribution.findMany({
-    where: { organisationId },
-    orderBy: [{ distributedAt: "desc" }, { recordedAt: "desc" }],
-    select: {
-      id: true,
-      amount: true,
-      asnaf: true,
-      distributedAt: true,
-      recipientSummary: true,
-      note: true,
-      recordedAt: true,
-      recordedBy: { select: { name: true } },
-    },
-  });
+export function listZakatDistributions(db: DrizzleReader, organisationId: string) {
+  return db
+    .select({
+      id: zakatDistribution.id,
+      amount: zakatDistribution.amount,
+      asnaf: zakatDistribution.asnaf,
+      distributedAt: zakatDistribution.distributedAt,
+      recipientSummary: zakatDistribution.recipientSummary,
+      note: zakatDistribution.note,
+      recordedAt: zakatDistribution.recordedAt,
+      recordedBy: { name: user.name },
+    })
+    .from(zakatDistribution)
+    .innerJoin(user, eq(user.id, zakatDistribution.recordedById))
+    .where(eq(zakatDistribution.organisationId, organisationId))
+    .orderBy(desc(zakatDistribution.distributedAt), desc(zakatDistribution.recordedAt));
 }
 
 export function zakatDistributionErrorToHttp(error: unknown): { status: number; error: string } | null {

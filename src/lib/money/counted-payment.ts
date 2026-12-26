@@ -1,6 +1,7 @@
-import { and, eq, inArray, notExists } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or, type SQL } from 'drizzle-orm';
+import { noneOf } from '@/db/any-of';
 import { isDrizzle, type DrizzleReader } from '@/db/reader';
-import { donation, payment } from '@/db/schema';
+import { donation, ledgerEntry, payment, refund } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 
@@ -111,6 +112,31 @@ export async function ledgerWhereWithoutUncountedPayments(
       { OR: [{ refundId: null }, { refundId: { notIn: refunds.map((r) => r.id) } }] },
     ],
   };
+}
+
+/**
+ * ledgerWhereWithoutUncountedPayments as a Drizzle condition on `LedgerEntry`:
+ * `paymentScope` is a condition on `Payment`, and `undefined` comes back when
+ * there is nothing to leave out.
+ */
+export async function ledgerWithoutUncountedPayments(
+  db: DrizzleReader,
+  paymentScope: SQL | undefined,
+): Promise<SQL | undefined> {
+  const payments = await db
+    .select({ id: payment.id })
+    .from(payment)
+    .where(and(paymentScope, eq(payment.sandbox, true)));
+  if (payments.length === 0) return undefined;
+  const paymentIds = payments.map((p) => p.id);
+  const refunds = await db
+    .select({ id: refund.id })
+    .from(refund)
+    .where(inArray(refund.paymentId, paymentIds));
+  return and(
+    or(isNull(ledgerEntry.paymentId), noneOf(ledgerEntry.paymentId, paymentIds)),
+    or(isNull(ledgerEntry.refundId), noneOf(ledgerEntry.refundId, refunds.map((r) => r.id))),
+  );
 }
 
 /** Drizzle for the public readers; Prisma for the money and Admin readers tickets 05-07 still move. */

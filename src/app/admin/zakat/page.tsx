@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { formatRupiah } from '@/lib/utils/currency';
 import { resolveOperationsOrDefaults } from '@/lib/operations';
 import {
@@ -28,7 +28,7 @@ type RouteContext = { searchParams: Promise<{ from?: string; to?: string }> };
  */
 export default async function AdminZakatPage({ searchParams }: RouteContext) {
   await requireAssignmentPage(Assignment.ADMIN);
-  const { zakat } = await resolveOperationsOrDefaults(prisma);
+  const { zakat } = await resolveOperationsOrDefaults(db);
   if (!zakat.enabled) notFound();
 
   const params = await searchParams;
@@ -40,12 +40,12 @@ export default async function AdminZakatPage({ searchParams }: RouteContext) {
   const [position, distributions] =
     organisationId === null
       ? [{ received: 0, distributed: 0, remaining: 0 }, []]
-      : await Promise.all([zakatPosition(prisma, organisationId), listZakatDistributions(prisma, organisationId)]);
+      : await Promise.all([zakatPosition(db, organisationId), listZakatDistributions(db, organisationId)]);
 
   let recap: FinanceRecap | null = null;
   let error: string | null = null;
   try {
-    recap = await financeRecap(prisma, { from, to });
+    recap = await financeRecap(db, { from, to });
   } catch (err) {
     if (!(err instanceof InvalidRecapPeriodError)) throw err;
     error = err.message;

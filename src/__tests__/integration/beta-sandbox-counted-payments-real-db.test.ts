@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * "Payment yang dihitung" (ticket rilis-1-benda/92) against a REAL Postgres.
@@ -36,6 +38,8 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
 
   const databaseName = `beta_sandbox_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let impact: typeof import('@/lib/money/impact');
   let counted: typeof import('@/lib/money/counted-payment');
@@ -63,6 +67,8 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     ledger = await import('@/lib/money/ledger');
     impact = await import('@/lib/money/impact');
     counted = await import('@/lib/money/counted-payment');
@@ -71,6 +77,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -152,7 +159,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
   }
 
   async function impactFor(location: string) {
-    const breakdown = await impact.impactBreakdown(prisma, { location });
+    const breakdown = await impact.impactBreakdown(reads.db, { location });
     return {
       collected: breakdown.collected,
       lines: Object.fromEntries(breakdown.lines.map((l) => [l.key, l.amount])),
