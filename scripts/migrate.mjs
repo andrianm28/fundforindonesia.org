@@ -66,9 +66,11 @@ function scan(sql) {
       let level = 1;
       let j = i + 2;
       while (j < sql.length && level > 0) {
-        if (sql.startsWith("/*", j)) (level++, (j += 2));
-        else if (sql.startsWith("*/", j)) (level--, (j += 2));
-        else j++;
+        const open = sql.startsWith("/*", j);
+        if (open || sql.startsWith("*/", j)) {
+          level += open ? 1 : -1;
+          j += 2;
+        } else j++;
       }
       skipTo(j);
     } else if (c === "'" || c === '"') {
@@ -155,7 +157,10 @@ export function connectionSettings(url) {
     sslmode,
     ssl: sslmode === "disable" ? false : { rejectUnauthorized: strict },
     // Only the SSL parameters are taken out: `pg` would let them override `ssl`.
-    connectionString: url.replace(/([?&])(sslmode|sslaccept)=[^&]*(&|$)/g, "$1").replace(/[?&]+$/, ""),
+    connectionString: url
+      .replace(/([?&])(?:sslmode|sslaccept)=[^&]*(?=&|$)/g, "$1")
+      .replace(/([?&])&+/g, "$1")
+      .replace(/[?&]+$/, ""),
   };
 }
 

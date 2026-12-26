@@ -54,6 +54,9 @@ async function readCatalog(client: Client): Promise<Catalog> {
   const columns = await client.query<{ line: string }>(
     `SELECT c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
             || CASE WHEN a.attnotnull THEN ' not null' ELSE '' END
+            -- A generated or identity column is not a column with a default.
+            || CASE WHEN a.attidentity <> '' THEN ' identity ' || a.attidentity::text ELSE '' END
+            || CASE WHEN a.attgenerated <> '' THEN ' generated' ELSE '' END
             || COALESCE(' default ' || pg_get_expr(d.adbin, d.adrelid), '') AS line
        FROM pg_attribute a
        JOIN pg_class c ON c.oid = a.attrelid

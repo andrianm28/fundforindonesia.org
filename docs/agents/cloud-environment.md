@@ -98,7 +98,7 @@ To try a migration:
 
 ```sh
 service postgresql start
-DATABASE_URL='postgresql://ffi:ffi@localhost:5432/ffi?schema=public' npx prisma migrate deploy
+DATABASE_URL='postgresql://ffi:ffi@localhost:5432/ffi?schema=public' node scripts/migrate.mjs
 ```
 
 To run the whole app against that database (migrate, demo seed, `next dev`

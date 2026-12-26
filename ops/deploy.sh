@@ -25,7 +25,7 @@
 #   1. validate the arguments; take a lock, so two deploys never overlap
 #   2. pull both images by digest, tag them :<sha> and :<sha>-migrate locally
 #   3. start the database if needed, and pg_dump it into backups/, keeping 7
-#   4. run `prisma migrate deploy` from the migrate image; if it fails, stop:
+#   4. run scripts/migrate.mjs from the migrate image; if it fails, stop:
 #      the running app was never touched. The contact-field backfill (ADR 0012)
 #      is NOT part of this: it is run by hand beforehand, and the migration that
 #      drops the plaintext refuses to run without it. See the note at step 4.

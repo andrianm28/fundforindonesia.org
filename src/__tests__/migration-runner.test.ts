@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, connect as tcp, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -80,6 +81,11 @@ describe('the URL', () => {
     expect(url('?sslmode=require').ssl).toEqual({ rejectUnauthorized: false });
     expect(url('?sslmode=verify-full').ssl).toEqual({ rejectUnauthorized: true });
     expect(url('?sslmode=require&sslaccept=strict').ssl).toEqual({ rejectUnauthorized: true });
+    // Neither SSL parameter is left for `pg` to act on, in either order.
+    for (const query of ['?sslmode=require&sslaccept=strict', '?sslaccept=strict&sslmode=require']) {
+      expect(url(query).connectionString).toBe('postgresql://localhost:5432/db');
+    }
+    expect(url('?schema=x&sslmode=require&a=1').connectionString).toBe('postgresql://localhost:5432/db?schema=x&a=1');
   });
 });
 
@@ -333,6 +339,34 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
     mkdirSync(join(dir, '2_b'));
     await expect(migrate({ url: db.url, dir })).rejects.toThrow(/2_b has no migration.sql/);
     expect(readdirSync(dir)).toHaveLength(2);
+  });
+
+  // Production's Postgres has no SSL: "prefer" must fall back, "require" must not.
+  it('connects without SSL to a server that has none, unless SSL is required', async () => {
+    const db = await database();
+    const target = new URL(db.url);
+    const [host, port] = [target.hostname, Number(target.port || 5432)];
+    const server = createServer((socket) => {
+      socket.once('data', (first: Buffer) => {
+        const upstream = tcp(port, host);
+        // Answer the SSLRequest as such a server does; pass everything else on.
+        if (first.readInt32BE(4) === 80877103) socket.write('N');
+        else upstream.write(first);
+        socket.pipe(upstream).pipe(socket);
+        upstream.on('error', () => socket.destroy());
+      });
+      socket.on('error', () => {});
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    target.hostname = '127.0.0.1';
+    target.port = String((server.address() as AddressInfo).port);
+    try {
+      const dir = directory({ '1_a': 'CREATE TABLE a (i int);' });
+      await expect(migrate({ url: `${target}?sslmode=require`, dir })).rejects.toThrow(/Could not connect/);
+      expect(await migrate({ url: target.toString(), dir })).toEqual(['1_a']);
+    } finally {
+      server.close();
+    }
   });
 
   it('works in the schema the URL names, creating it', async () => {

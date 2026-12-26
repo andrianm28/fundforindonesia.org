@@ -142,7 +142,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Apply every migration to an empty Postgres
-        run: npx prisma migrate deploy
+        run: node scripts/migrate.mjs
       - name: The migrated database must match schema.prisma exactly
         run: |
           diff_sql="$(npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script)"
@@ -276,7 +276,7 @@ jobs:
       - name: Install Playwright's chromium
         run: npx playwright install --with-deps chromium
       - name: Migrate the throwaway database
-        run: npx prisma migrate deploy
+        run: node scripts/migrate.mjs
       - name: Draw a throwaway password for the e2e operators
         # Never in the repository: the seed's Admin and Verifier sign in with
         # a password drawn here, masked in the log, and gone with the job.

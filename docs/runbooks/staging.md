@@ -28,7 +28,7 @@ terpisah total** dari produksi. Uang di staging selalu sandbox.
    tiap 5 menit sebagai user `deploy`. Bila `:staging` tidak berubah dan app
    sehat, skrip langsung keluar tanpa menulis apa pun.
 3. Bila berubah: tarik image migrate commit yang sama, dump DB staging
-   (simpan 3), `prisma migrate deploy`, recreate app, cek `/api/health` 60
+   (simpan 3), `scripts/migrate.mjs` (image migrate), recreate app, cek `/api/health` 60
    detik. Gagal sehat: kembali ke rilis sebelumnya (exit 3).
 4. Build yang alamatnya bukan domain kanonik otomatis `noindex`
    (`isCanonicalSite()` di `src/lib/public-url.ts`).

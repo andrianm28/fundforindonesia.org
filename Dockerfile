@@ -91,40 +91,34 @@ RUN cp -r public .next/standalone/public \
     && chmod 700 .next/standalone/private-documents
 
 # Stage: migrate (`docker build --target migrate`). A small one-off image that
-# runs `prisma migrate deploy` against $DATABASE_URL and exits. The app image
-# cannot: its standalone output carries neither the prisma CLI nor
-# prisma.config.ts. Rather than ship the whole dependency tree (the deps stage
-# is most of a gigabyte), it installs just the two packages the CLI and
-# prisma.config.ts need, at the exact versions package-lock.json pins, so it
-# migrates with the same Prisma the app was built and CI-tested with.
+# runs scripts/migrate.mjs (ADR 0029) against $DATABASE_URL and exits: the
+# migrations in prisma/migrations, recorded in `_prisma_migrations` as
+# `prisma migrate deploy` recorded them. The runner has one dependency, `pg`,
+# installed here alone at the exact version package-lock.json pins, so it
+# migrates with the same driver the app was built and CI-tested with.
 FROM node:26.13.1-alpine AS migrate
 WORKDIR /app
 
 COPY package-lock.json /tmp/package-lock.json
-COPY package.json /tmp/package.json
-# package.json's "overrides" (e.g. effect, which @prisma/config pins to a
-# version with a known advisory) apply here too: npm reads them from the
-# project's own package.json, so one with only the overrides is written first.
 # ALPINE_PATCH_DATE: see the runner stage.
 ARG ALPINE_PATCH_DATE=""
-RUN node -e 'const o = require("/tmp/package.json").overrides || {}; require("fs").writeFileSync("package.json", JSON.stringify({ private: true, overrides: Object.fromEntries(Object.entries(o).filter(([, v]) => !v.startsWith("$"))) }))' \
-    && versions="$(node -e 'const p = require("/tmp/package-lock.json").packages; console.log(["prisma", "dotenv"].map((n) => n + "@" + p["node_modules/" + n].version).join(" "))')" \
-    && npm install --no-save --no-package-lock --no-audit --no-fund $versions \
+RUN version="$(node -p 'require("/tmp/package-lock.json").packages["node_modules/pg"].version')" \
+    && npm install --no-save --no-package-lock --no-audit --no-fund pg@$version \
     && npm cache clean --force \
     && apk upgrade --no-cache \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-    && rm /tmp/package-lock.json /tmp/package.json
+    && rm /tmp/package-lock.json
 
 # --chown for the same reason the runner chowns public/: COPY keeps the build
 # context's modes, and a checkout that is drwxrwx--- would leave the
 # migrations unreadable to `node`, the base image's stock unprivileged user.
-COPY --chown=node:node prisma ./prisma
-COPY --chown=node:node prisma.config.ts ./
+COPY --chown=node:node scripts/migrate.mjs ./scripts/
+COPY --chown=node:node prisma/migrations ./prisma/migrations
 
 USER node
 
-CMD ["node_modules/.bin/prisma", "migrate", "deploy"]
+CMD ["node", "scripts/migrate.mjs"]
 
 # Stage: sharp. next/image needs sharp to optimize at all in a standalone
 # build. It was found missing in production logs, not in testing: 37

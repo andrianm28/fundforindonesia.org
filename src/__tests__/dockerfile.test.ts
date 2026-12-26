@@ -9,8 +9,8 @@ import { CANONICAL_PUBLIC_URL } from "@/lib/public-url";
  *
  * The image is built once in Actions and deployed as-is, so everything Next
  * inlines at build time must be a build arg that cd.yml can set, not a value
- * hardcoded here. The migrate target must be able to run `prisma migrate
- * deploy` on its own, and neither image may run as root.
+ * hardcoded here. The migrate target must be able to run the migration runner
+ * on its own, and neither image may run as root.
  */
 const dockerfile = readFileSync(resolve("Dockerfile"), "utf8");
 
@@ -64,12 +64,16 @@ describe("Dockerfile", () => {
     expect(hardcoded).toEqual([]);
   });
 
-  it("has a migrate target that runs prisma migrate deploy as a non-root user", () => {
+  it("has a migrate target that runs the migration runner as a non-root user, with only pg at the locked version", () => {
     const migrate = stage("migrate");
-    expect(migrate).toContain("COPY --chown=node:node prisma ./prisma");
-    expect(migrate).toContain("COPY --chown=node:node prisma.config.ts ./");
+    expect(migrate).toContain("COPY --chown=node:node scripts/migrate.mjs ./scripts/");
+    expect(migrate).toContain("COPY --chown=node:node prisma/migrations ./prisma/migrations");
     expect(migrate).toContain("USER node");
-    expect(migrate).toContain('CMD ["node_modules/.bin/prisma", "migrate", "deploy"]');
+    expect(migrate).toContain('CMD ["node", "scripts/migrate.mjs"]');
+    const install = migrate.filter((l) => /npm install/.test(l)).join("\n");
+    expect(install).toContain('packages["node_modules/pg"].version');
+    // Flags, then pg and nothing else.
+    expect(install).toMatch(/npm install(\s+--[\w-]+)*\s+pg@\$version\s+&&/);
   });
 
   // Ticket 14: an `npm install` in the runner reifies the whole dependency
