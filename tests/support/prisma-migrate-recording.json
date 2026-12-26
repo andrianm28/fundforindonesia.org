@@ -1,0 +1,386 @@
+{
+  "comment": "Recorded from `prisma migrate deploy` 7.10.1 on the wire and in _prisma_migrations: per migration, the sha256 it stores and the number of queries it sends the file as.",
+  "createTable": "CREATE TABLE _prisma_migrations (\n    id                      VARCHAR(36) PRIMARY KEY NOT NULL,\n    checksum                VARCHAR(64) NOT NULL,\n    finished_at             TIMESTAMPTZ,\n    migration_name          VARCHAR(255) NOT NULL,\n    logs                    TEXT,\n    rolled_back_at          TIMESTAMPTZ,\n    started_at              TIMESTAMPTZ NOT NULL DEFAULT now(),\n    applied_steps_count     INTEGER NOT NULL DEFAULT 0\n);\n",
+  "migrations": {
+    "20260708074625_init": {
+      "checksum": "c008610ed081a517dc430065446b0c50b396a0636bf45e9655ecaf1887dcda42",
+      "queries": 51
+    },
+    "20260708143952_add_user_roles": {
+      "checksum": "31e74ea8c2f072d67ebe0c2ee7109a64092400b237f2c233f62ee1ec8374957a",
+      "queries": 2
+    },
+    "20260708172128_add_topup_model": {
+      "checksum": "a67dc2203ff5fa4a91d6d3b2b4a7ff153b1cb28499431d3d6f5c123ddcfdaace",
+      "queries": 4
+    },
+    "20260708214733_upgrade_verified_users_role": {
+      "checksum": "38a29786a008af53aa0f74ee6baf043a2f644ebc93a5a5a1da29d4886d93f409",
+      "queries": 1
+    },
+    "20260917050529_money_layer": {
+      "checksum": "d1b95c372e97ca8ad80a10cc4ef8d6c22b1cc388c9253f19b969e7db2b31142e",
+      "queries": 43
+    },
+    "20260917163016_mark_demo_campaigns": {
+      "checksum": "4419978266aa73a732c07a795261bdb45960bf9c99750d26536f8022c0eb6f1a",
+      "queries": 2
+    },
+    "20260920101043_drop_topup_model": {
+      "checksum": "c0571672e1e4b5f27d291577a095d87aec5f3e7ce034f50d468e705f249898a4",
+      "queries": 2
+    },
+    "20260920133450_add_campaign_lifecycle": {
+      "checksum": "ff7e4bd22e9e74de2a6b72373521f690207b03a5d6a7ba90f80ed1f6fc844382",
+      "queries": 9
+    },
+    "20260920155350_add_user_assignments": {
+      "checksum": "59424f4835ae492fd41256af817aded80db35c147c439222e39dc4735a16909e",
+      "queries": 4
+    },
+    "20260920160016_backfill_user_assignments": {
+      "checksum": "c53c84435b48dd57314747029c1772a0895d69523d5a62be22c52e28775a7fb5",
+      "queries": 3
+    },
+    "20260922151810_add_assignment_audit_entry": {
+      "checksum": "b0f5f7322a188dc05edea6a8ca03a5c3807d650e41d8da23fa55ac66580faf3b",
+      "queries": 6
+    },
+    "20260922152000_generalize_money_layer_subject": {
+      "checksum": "1582faf6add12efbb6eba36d1ee757fa764c2ff532016a708e95ee5dd6aaa629",
+      "queries": 9
+    },
+    "20260923100000_add_volunteer_trip_and_batch": {
+      "checksum": "4cd9d7ad39fad41198addd15e23c4bc93d48c12d6f19fcb2b51931c8232eb8ac",
+      "queries": 12
+    },
+    "20260923100001_add_registration": {
+      "checksum": "d2f07cb18e094afa0e60409ae184033ad26371cf240e800af69d2f33429ef3c1",
+      "queries": 9
+    },
+    "20260923120000_add_refund_ledger_accounts": {
+      "checksum": "4e2e517456b05d6602ef8108da1365d5933aedfc78d303ac5c42c563968d853c",
+      "queries": 7
+    },
+    "20260925100000_add_campaign_status_change": {
+      "checksum": "001b06227997cd74f75be6d88b695247a9f45a1b78d4433107fcc7492c20d258",
+      "queries": 6
+    },
+    "20260925110000_add_cancellation_request": {
+      "checksum": "d45da8e86798069cb8ff589abac12a29bb42cd1f8d1a5802c0008b29e87bb27a",
+      "queries": 6
+    },
+    "20260925120000_add_campaign_flag": {
+      "checksum": "322b1f01174e2bb3314317047e500ba2fdd48a98bbc371ab931239b16e8d74a1",
+      "queries": 6
+    },
+    "20260926100000_make_campaign_status_nullable": {
+      "checksum": "b366f048edc721f4f26609857aeaed41ae94f6d3eb93eb408650b0c5d9585061",
+      "queries": 1
+    },
+    "20260926130000_add_volunteer_trip_status_change": {
+      "checksum": "af376e5b3b04288795fda72397187af0be70c5956a10c6569e869160a6d158cf",
+      "queries": 5
+    },
+    "20260926150000_make_user_role_and_verification_nullable": {
+      "checksum": "ac14d130cc910c7990f14c4cf778361e25b024b15690bfc516623597ff4b6710",
+      "queries": 1
+    },
+    "20260926170000_add_verification_request": {
+      "checksum": "2ff65a3b6bfc044de3ac56ff8f5ab70051737025ae00d5d62f58c987c797a09d",
+      "queries": 17
+    },
+    "20260926190000_add_verification_checklist_audit": {
+      "checksum": "dcadff03d9eee6a95cad155d83e9f3ec0fb7b4376214f6771cfe7b954d83d683",
+      "queries": 5
+    },
+    "20260926210000_add_submission_withdrawn_action": {
+      "checksum": "f44a994e4928d78d0ac76d309cc58d458bb0a24b015d2ea877c46419f075c804",
+      "queries": 1
+    },
+    "20260926230000_add_campaign_kind": {
+      "checksum": "99e190e79ce12c8b4047d358101d389cd8f4a7dcb473d6995d936afd02cda14e",
+      "queries": 3
+    },
+    "20260927010000_add_contact_field_encryption": {
+      "checksum": "7be3de01cf0006ecccd505e1e7ed6aa4cc1cbb32aad6c48a828d17275bcaa895",
+      "queries": 3
+    },
+    "20260927010000_add_partner_organisation_collecting_entity": {
+      "checksum": "6175605e1ccee20e50ba349459fe26796d93f67d52ab6b22da6cc9513584fd24",
+      "queries": 20
+    },
+    "20260927020000_add_kind_authorisation": {
+      "checksum": "31195d28b2ccafd409b484f2afd7d6918495a0ac5cb54c4ac7447123a1de8643",
+      "queries": 8
+    },
+    "20260927030000_add_platform_fee": {
+      "checksum": "c9b9f1e70198a97481f6914ad7a7b280dc053003a4d344b1d8d39539d1934a93",
+      "queries": 11
+    },
+    "20260927040000_donation_retry_guest_contact": {
+      "checksum": "5aaac078c04ad0825f98363c7e17694df136afdf36676928ec40a6f0f1db46ef",
+      "queries": 14
+    },
+    "20260927050000_add_payment_settled_at": {
+      "checksum": "65a99198d1d9a949ffd36e82f88cb7510a568f776022dd8576194337dacd5433",
+      "queries": 1
+    },
+    "20260927055000_add_receipt": {
+      "checksum": "06cbe5b93f96b32438bb1da483bda0110c2ddd633617a3f6629b72922462b02a",
+      "queries": 4
+    },
+    "20260927060000_add_akad_wakaf": {
+      "checksum": "d285e5c084a152583040e91307bc546ee75f104b40545262ef668ac8a06f86fa",
+      "queries": 5
+    },
+    "20260927070000_scheduled_job_reminders": {
+      "checksum": "696ac5ee0bb2e6226dbb719d2d461c70dda3df3c6bba9609c9c537c4912a9cda",
+      "queries": 4
+    },
+    "20260927080000_add_donation_traffic_source": {
+      "checksum": "800205b496d3c4684dadc4455000db28949fbc2e92dea5b6c2380028264309d6",
+      "queries": 1
+    },
+    "20260927100000_add_campaign_location": {
+      "checksum": "733b0cfdcc804d7dff3b6f9ebbd50fa2ef6a14c8420a866ec465d42896638743",
+      "queries": 2
+    },
+    "20260927120000_verification_request_per_kind_and_change_requests": {
+      "checksum": "d6217c3b0eec15b4a6812e5ad9646725e181073434feeebee9130a0c2f305770",
+      "queries": 4
+    },
+    "20260928010000_add_program_sector": {
+      "checksum": "800f6a1502677a2187c773633f762a9fc673987560662d0df3015f995cb1087b",
+      "queries": 4
+    },
+    "20260928020000_add_partnership_inquiry": {
+      "checksum": "87b3ffc3f0a631842e208226a8a7fe8557b42fa76bb3f94e5001683f56c2289b",
+      "queries": 5
+    },
+    "20260928020000_duplicate_campaign_hints": {
+      "checksum": "f904ee1056e56e2b76e84d6e021810dfe9e0efd35a0dd66cc5d7e915ecc499f8",
+      "queries": 8
+    },
+    "20260928030000_add_manual_contribution": {
+      "checksum": "392506c9428382656f0425bd172f0fde46fb1797202234f08bf6579f9cbec130",
+      "queries": 16
+    },
+    "20260928030000_protect_partnership_inquiry_contact": {
+      "checksum": "7d4c6e38245fb12eaadcecc07cb0c8f9d31ceba499f57987e8835c1295712826",
+      "queries": 2
+    },
+    "20260928040000_add_partnership_inquiry_follow_up_trail": {
+      "checksum": "e098fb90e335db4e7ed4c4b6733dbf1f354f4a7876b80245b6a21beb1cb843d4",
+      "queries": 4
+    },
+    "20260928040000_hibah_kind_authorisation_label": {
+      "checksum": "51dcb6384e6821eb7ebb102c5183e5e1e8a3a4364f084e1c90db33ab6e97703b",
+      "queries": 1
+    },
+    "20260928040000_ledger_transaction_claim": {
+      "checksum": "6739ad07da8f743ac5681a6f71c150f6a1291201f216029dd42db7930c4dbb45",
+      "queries": 4
+    },
+    "20260928050000_hibah_without_akad_wakaf": {
+      "checksum": "7fec9283b4ebcc0645e536d48b73ed9309684c8b8dc39b7aca4f60d3995d2536",
+      "queries": 1
+    },
+    "20260928100000_abuse_thresholds": {
+      "checksum": "6873cf0fe020c12ff8b4261583fdff15af257a6306c47dd6d3ede64cf7e0d049",
+      "queries": 15
+    },
+    "20260928120000_add_payout_completed_by": {
+      "checksum": "a97356650c02d90fbddc2664e22151c116fa470d4f4b20972df95b421e9e8e94",
+      "queries": 2
+    },
+    "20260930010000_drop_contact_plaintext": {
+      "checksum": "08849cf9d1566c52b1d963708337a96a0ac7e672cd77a443be8681c861302711",
+      "queries": 1
+    },
+    "20260930020000_provider_withdrawal_collection_account": {
+      "checksum": "6bffa983a55545cf6a8f9ef987b027df388d6231f40d6e43ac0ded1d5aa7203e",
+      "queries": 1
+    },
+    "20260930030000_bank_account_verification_request": {
+      "checksum": "5cc68a934a8713e8902eb333aca4a69ee380d5e1401ec8a0fe0225d979068c6e",
+      "queries": 7
+    },
+    "20260930040000_assignment_grant_requests": {
+      "checksum": "222f7a5b6c7484038055290834579a9412b824b7359592500a8cd79167f39e8d",
+      "queries": 10
+    },
+    "20260930050000_usage_report": {
+      "checksum": "30667ee4e807cbcece5cd870cef0e3d60bd1013ab21cecc71b96de3b9fcd83db",
+      "queries": 5
+    },
+    "20260930060000_payout_balance_check": {
+      "checksum": "3ae6f4495302809693f832bd9f47aa35b648e4b0d1642ec2a1d3da5b85dc73c1",
+      "queries": 4
+    },
+    "20260930070000_refund_completion_with_proof": {
+      "checksum": "f7ecd8a8a9485f6d1d0d50531294b777fe0e0bb86120d2cb3be68989f7a12964",
+      "queries": 2
+    },
+    "20260930080000_bank_account_verification_revocation": {
+      "checksum": "792932e3c76a2c9042fa6059c4680ae9f4ef44214fa0fe254f7b750efa59c819",
+      "queries": 5
+    },
+    "20260930090000_escrow_sweep_cursor": {
+      "checksum": "cf94d33a2ea2caa98f26c4ff4392e0c77e377c3b803d8fea60884e14fd22d7e7",
+      "queries": 2
+    },
+    "20260930100000_registration_attended": {
+      "checksum": "e2ba341145c1cba813df79cfd387a397cf892bf707e0482d9e7399c861555c0b",
+      "queries": 1
+    },
+    "20260930120000_trip_suspension_actions": {
+      "checksum": "954f2581038bb723bf72f4fc60c268948fa04bc4bcc652a6c22671dd6b103ace",
+      "queries": 2
+    },
+    "20260930130000_refund_sweep_failed_at": {
+      "checksum": "6c09ac4a33c2bd15b63670bcf89ed6310cc99cde8b0357fe496e30554ac4041d",
+      "queries": 1
+    },
+    "20261002150000_email_verification": {
+      "checksum": "809f3f72b004ac6e6a5586855ac53aaedf92e8a4da15c0f8225fd552e6b5db27",
+      "queries": 5
+    },
+    "20261002170000_ticket_52_payment_reconciliation": {
+      "checksum": "07589b131ffa6aeb769f720f35e4c9193be9ca62085aa3f46f764ac31bbdac20",
+      "queries": 5
+    },
+    "20261002180000_volunteer_certificate": {
+      "checksum": "c5c9ed98973e4cb9d247fdf22194361ffd77a2ef3c640af327c3511c4379f4cc",
+      "queries": 5
+    },
+    "20261002190000_donation_anonymised_at": {
+      "checksum": "fd84eeccbe01028e0743742ddfc85474d43c5c832226028c439491e3732dc9eb",
+      "queries": 1
+    },
+    "20261002200000_rate_limit_bucket": {
+      "checksum": "899152c5d992bb84f54b2713b6c05b63b2a3c2e1f35dd888db68c6b3e8d36b3f",
+      "queries": 2
+    },
+    "20261003010000_payment_provider_setting": {
+      "checksum": "6fb63479610b6b5c7495811da538f3e3fcd6ec9c2884622ee05f0937716e1768",
+      "queries": 3
+    },
+    "20261003020000_add_campaign_transfer": {
+      "checksum": "c6833ad9bd9bc1bc2d9043ae35d5171cdda7e130bcc1a1f93ac4cd6d7670ba65",
+      "queries": 12
+    },
+    "20261003030000_refund_reject_and_fail": {
+      "checksum": "63a50e924a6231dd25203b75274c4e41ee60df84aa19a9a2ea622232a3ac3648",
+      "queries": 3
+    },
+    "20261005010000_sandbox_mode_columns": {
+      "checksum": "3a6e06cf2a015388b36646fa61c8a830090cd22452084b5e65faa24724ca0fe8",
+      "queries": 5
+    },
+    "20261006010000_payout_account_reveal": {
+      "checksum": "ee2a5557481b25c6f7bdd84dc40c2ea4bf6e19ae6cbc49bf7108ec7cbbde9195",
+      "queries": 4
+    },
+    "20261010010000_drop_campaign_status": {
+      "checksum": "cac1344f6707a53e6b94c881e613f611052f7e7118a951971e9f888a04c32c9e",
+      "queries": 3
+    },
+    "20261010020000_drop_user_role_columns": {
+      "checksum": "db5c2dd4f27e6a85daf97cf631f2fb366eb4487a2c85c1b90acf9a6679da990a",
+      "queries": 2
+    },
+    "20261014010000_add_escrow_hold_setting": {
+      "checksum": "b280bd2b9f9686157f98d860d90aded808a2601ab43e0ea95dad5d7b5cc6a642",
+      "queries": 6
+    },
+    "20261016063653_drop_zakat_category": {
+      "checksum": "525adb83350e529c927c9912e133402a3a85f273e8e7bc6dd3101d416908b665",
+      "queries": 1
+    },
+    "20261016080000_site_settings": {
+      "checksum": "f7fdba91789be08fcfdffc337de310e779058eb182e68ab5e30d730fc383fedf",
+      "queries": 2
+    },
+    "20261016090000_ledger_integrity": {
+      "checksum": "3fe25112f2bbcf61157f22bc3c8cffa1244aa1598897de69fe93c97a77c324b7",
+      "queries": 22
+    },
+    "20261029180000_private_documents": {
+      "checksum": "ff3afa9fb9f8758b5d316771ece977312e1e3668315c53ecc58eda1f1b045b15",
+      "queries": 12
+    },
+    "20261030090000_short_links": {
+      "checksum": "c0c6b7b9df71565525870263b8bea4d74a193e68ec149d091d9ba8f6037d0a32",
+      "queries": 4
+    },
+    "20261031000000_campaign_location_beneficiaries": {
+      "checksum": "277bf0896ce658a1cf40e8bad7b7e8fa81c45164fef99c793b908f245787133e",
+      "queries": 2
+    },
+    "20261102090000_tim_csr_accounts": {
+      "checksum": "04d28ddf2b178fb2fee97c661aae9bfa063d7328caa96003ff7de78347c19c01",
+      "queries": 10
+    },
+    "20261102120000_organisation_team_members": {
+      "checksum": "961f856162eff4bb582fb95becd6289201d4d14371ebbff1968f5d1216c0003c",
+      "queries": 13
+    },
+    "20261102150000_login_code": {
+      "checksum": "c9f59869fe705201dd8901ae32c46df3b21457f98853fd6d169406daa30f05c9",
+      "queries": 3
+    },
+    "20261110090000_merchant_entity_ledger": {
+      "checksum": "bdfe0bfc016c56f003d2d12e256c0354a20b90321749764df5f67331f38318bf",
+      "queries": 17
+    },
+    "20261110100000_failed_notification_queue": {
+      "checksum": "5ba6f4bf13796e628cd4296afbad1cb2abc0bb095d89df33e81a635fee5df05f",
+      "queries": 9
+    },
+    "20261111070000_registrasi_profil_persetujuan": {
+      "checksum": "3e9e3bd682623b07e4e19f8abefd9f648a7091695dc99d66a87ac0e110fa76f5",
+      "queries": 7
+    },
+    "20261111080000_data_verifikasi_penggalang": {
+      "checksum": "465d2ec36f53d2e0d4e501f59a555b9a3c7d3e228c18a96e73e5e70a40b2c06b",
+      "queries": 5
+    },
+    "20261111090000_kampanye_galeri_pernyataan_penolakan_final": {
+      "checksum": "292ce7e9d46803576199cb557c5cb5896377fb1fb6025facbbd3217e44929ae1",
+      "queries": 4
+    },
+    "20261111100000_moderasi_doa": {
+      "checksum": "a116d1b11e4967039e49406dfca8bfdc1a42a50c3105d8f50c22430f4bb2a935",
+      "queries": 1
+    },
+    "20261111100500_moderasi_doa_jejak": {
+      "checksum": "7f0f8f179db9f0849815d7b30f14db937414b935bc700cf4314d128023b13343",
+      "queries": 1
+    },
+    "20261111120000_penyaluran_revisi_dokumen_catatan": {
+      "checksum": "cfe28d5bdd85da983c3217246d5ae5d51b4f787458e084f9827c3c0d6e867175",
+      "queries": 8
+    },
+    "20261111150000_aamiin_anti_ganda_kurasi_beranda": {
+      "checksum": "a9cc3352aff079616501e87577fedb556f4539210da59d12677f801021b3cd9a",
+      "queries": 12
+    },
+    "20261111170000_csr_pipeline_lengkap": {
+      "checksum": "532faeae07195bdf6478309e29e82158794bdac510f612ba51205f69f9bc4fa1",
+      "queries": 20
+    },
+    "20261111180000_donasi_rutin": {
+      "checksum": "49ba53341a4c2b6dbd8a69799295f3af13f1512d8b9df3a79ee38fd8f672113d",
+      "queries": 15
+    },
+    "20261111190000_modul_zakat_penyaluran": {
+      "checksum": "abacfc60dd478437c521546db399c0755899d571c7947f69dc4013f3ea171bdf",
+      "queries": 5
+    },
+    "20261225100000_merchant_entity_rollback_default": {
+      "checksum": "9c31340dc6f6443005146feec9a3009ee1999aeb8eb9692fa12a4b44aa851d1a",
+      "queries": 2
+    }
+  }
+}
