@@ -5,9 +5,9 @@ import {
   InvalidSiteSettingError,
   resolveSiteSettings,
   resolveSiteSettingsOrDefaults,
-  setSiteSetting,
   socialHandle,
 } from './site-settings';
+import { setSiteSetting } from './site-setting-write';
 
 type Row = { key: string; value: unknown };
 
@@ -15,11 +15,13 @@ function makeDb(rows: Row[] = []) {
   const upserts: unknown[] = [];
   const db = {
     query: { siteSetting: { findMany: async () => rows } },
-    siteSetting: {
-      upsert: async (args: unknown) => {
-        upserts.push(args);
-      },
-    },
+    insert: () => ({
+      values: (values: unknown) => ({
+        onConflictDoUpdate: async ({ set }: { set: unknown }) => {
+          upserts.push({ values, set });
+        },
+      }),
+    }),
   };
   return { db, upserts };
 }
@@ -59,9 +61,8 @@ describe('setSiteSetting', () => {
     await setSiteSetting(db as never, { key: 'social', value, actorId: 'admin-1' });
     expect(upserts).toEqual([
       {
-        where: { key: 'social' },
-        create: { key: 'social', value, updatedById: 'admin-1' },
-        update: { value, updatedById: 'admin-1' },
+        values: { key: 'social', value, updatedById: 'admin-1', updatedAt: expect.any(Date) },
+        set: { value, updatedById: 'admin-1', updatedAt: expect.any(Date) },
       },
     ]);
   });

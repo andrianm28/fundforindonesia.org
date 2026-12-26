@@ -7,11 +7,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * exactly what it needs to render.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    akadWakaf: { findUnique: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -27,27 +23,19 @@ vi.mock('@/components/akad-wakaf/AkadWakafView', () => ({
   },
 }));
 
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../tests/support/db-double';
 import AkadWakafPage from './page';
 
-const mockFindUnique = prisma.akadWakaf.findUnique as unknown as ReturnType<typeof vi.fn>;
-
-function makeAkadWakaf(overrides: Record<string, unknown> = {}) {
+/** What the page's one read answers: the pledge with its Donation, Campaign, nazhir and donor. */
+function pledge(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'akad-1',
-    token: 'tok-1',
     createdAt: new Date('2026-09-26T10:00:00.000Z'),
-    donation: {
-      id: 'donation-1',
-      amount: 500_000,
-      donorId: 'donor-1',
-      guestName: null,
-      donor: { id: 'donor-1', name: 'Sari' },
-      campaign: {
-        title: 'Wakaf Pembangunan Masjid Al-Ikhlas',
-        collectingEntity: { name: 'Yayasan Contoh' },
-      },
-    },
+    amount: 500_000,
+    anonymisedAt: null,
+    guestName: null,
+    donorName: 'Sari',
+    campaignTitle: 'Wakaf Pembangunan Masjid Al-Ikhlas',
+    nazhirName: 'Yayasan Contoh',
     ...overrides,
   };
 }
@@ -60,7 +48,7 @@ afterEach(() => {
 
 describe('AkadWakafPage', () => {
   it('renders the Akad Wakaf for a valid token, naming the Wakif, purpose and nazhir', async () => {
-    mockFindUnique.mockResolvedValue(makeAkadWakaf());
+    statements.select.mockResolvedValue([pledge()]);
 
     render(await AkadWakafPage({ params: Promise.resolve({ token: 'tok-1' }) }));
 
@@ -73,9 +61,7 @@ describe('AkadWakafPage', () => {
   });
 
   it('falls back to the Guest Donor name when there is no account', async () => {
-    mockFindUnique.mockResolvedValue(
-      makeAkadWakaf({ donation: { ...makeAkadWakaf().donation, donorId: null, donor: null, guestName: 'Budi' } }),
-    );
+    statements.select.mockResolvedValue([pledge({ donorName: null, guestName: 'Budi' })]);
 
     render(await AkadWakafPage({ params: Promise.resolve({ token: 'tok-1' }) }));
 
@@ -83,17 +69,9 @@ describe('AkadWakafPage', () => {
   });
 
   it('names an anonymised Wakif "Wakif anonim" rather than leaving the name empty (ticket 36)', async () => {
-    mockFindUnique.mockResolvedValue(
-      makeAkadWakaf({
-        donation: {
-          ...makeAkadWakaf().donation,
-          donorId: null,
-          donor: null,
-          guestName: null,
-          anonymisedAt: new Date('2026-10-02T08:00:00.000Z'),
-        },
-      }),
-    );
+    statements.select.mockResolvedValue([
+      pledge({ donorName: null, anonymisedAt: new Date('2026-10-02T08:00:00.000Z') }),
+    ]);
 
     render(await AkadWakafPage({ params: Promise.resolve({ token: 'tok-1' }) }));
 
@@ -101,7 +79,7 @@ describe('AkadWakafPage', () => {
   });
 
   it('answers not found for a token that names no Akad Wakaf', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    statements.select.mockResolvedValue([]);
 
     await expect(AkadWakafPage({ params: Promise.resolve({ token: 'missing' }) })).rejects.toThrow(
       'NEXT_NOT_FOUND',

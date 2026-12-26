@@ -8,11 +8,17 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * nothing about the Donor.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    donation: { findUnique: vi.fn() },
-    // No operations row: the Admin donation switch is at its default (open).
-    siteSetting: { findUnique: vi.fn().mockResolvedValue(null) },
+// The Donation is asked of `findFirst`; every other read (the Admin donation
+// switch: no row, so open) answers nothing.
+const findFirst = vi.hoisted(() => vi.fn());
+vi.mock('@/db', () => ({
+  db: {
+    // What tells a Drizzle client from a Prisma one (src/db/reader.ts).
+    select: () => {},
+    query: {
+      donation: { findFirst },
+      siteSetting: { findFirst: async () => undefined },
+    },
   },
 }));
 
@@ -28,11 +34,11 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { rendered } from '../../../../../tests/support/db-double';
 import { signPaymentResultToken } from '@/lib/money/payment-result-token';
 import PaymentResultPage from './page';
 
-const mockFindUnique = prisma.donation.findUnique as unknown as ReturnType<typeof vi.fn>;
+const mockFindUnique = findFirst;
 
 const ACTIVE_CAMPAIGN = {
   id: 'campaign-1',
@@ -43,8 +49,11 @@ const ACTIVE_CAMPAIGN = {
   isDemo: false,
   kind: 'DONATION',
   category: 'pendidikan',
-  collectingEntity: {
-    permits: [{ kinds: ['DONATION'], validFrom: new Date('2020-01-01T00:00:00Z'), validTo: new Date('2099-12-31T00:00:00Z') }],
+  partnerOrganisation: {
+    id: 'org-1',
+    name: 'Yayasan Contoh',
+    fundraisingPermits: [{ kinds: ['DONATION'], validFrom: new Date('2020-01-01T00:00:00Z'), validTo: new Date('2099-12-31T00:00:00Z') }],
+    kindAuthorisations: [],
   },
 };
 
@@ -98,7 +107,7 @@ describe('payment result page', () => {
   it('looks up exactly the Donation the token was signed for', async () => {
     mockFindUnique.mockResolvedValue(makeDonation());
     await renderPage(signPaymentResultToken('donation-1', Date.now()));
-    expect(mockFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'donation-1' } }));
+    expect(rendered(mockFindUnique.mock.calls[0][0].where).params).toEqual(['donation-1']);
   });
 
   it('says the payment is still awaited while the Payment is open, even after a success redirect', async () => {
@@ -120,7 +129,7 @@ describe('payment result page', () => {
     const { container } = await renderPage(signPaymentResultToken('donation-1', Date.now()));
     expect(screen.getByRole('heading', { name: 'Pembayaran berhasil' })).toBeTruthy();
     expect(container.querySelector('a[href^="/receipt/"]')).toBeNull();
-    expect(mockFindUnique.mock.calls[0][0].select).not.toHaveProperty('receipt');
+    expect(mockFindUnique.mock.calls[0][0].with).not.toHaveProperty('receipts');
   });
 
   it('shows the Virtual Account number of an open bank transfer', async () => {
@@ -166,10 +175,9 @@ describe('payment result page', () => {
   it('shows no personal data, not even what the Donor typed in', async () => {
     mockFindUnique.mockResolvedValue(makeDonation());
     await renderPage(signPaymentResultToken('donation-1', Date.now()));
-    const select = mockFindUnique.mock.calls[0][0].select;
-    for (const field of ['guestName', 'guestEmailCiphertext', 'guestPhoneCiphertext', 'donor', 'message']) {
-      expect(select).not.toHaveProperty(field);
-    }
+    const { columns, with: relations } = mockFindUnique.mock.calls[0][0];
+    expect(columns).toEqual({ amount: true, paymentStatus: true });
+    expect(Object.keys(relations)).toEqual(['campaign', 'payments']);
   });
 
   it('does not offer to pay again once the Campaign has closed, and points back to it instead (PR #273 review S3)', async () => {

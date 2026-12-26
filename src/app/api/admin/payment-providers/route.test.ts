@@ -8,16 +8,15 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { paymentProviderSetting: { create: vi.fn(), findFirst: vi.fn() } },
+const { mockCreate } = vi.hoisted(() => ({ mockCreate: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: { insert: () => ({ values: (data: unknown) => ({ returning: () => mockCreate(data) }) }) },
 }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockCreate = prisma.paymentProviderSetting.create as unknown as Mock;
 const URL = 'http://localhost:3000/api/admin/payment-providers';
 
 function post(body: unknown): Promise<Response> {
@@ -31,7 +30,7 @@ describe('POST /api/admin/payment-providers', () => {
     vi.stubEnv('SUMOPOD_WEBHOOK_SECRET', 'test-webhook-secret');
     vi.stubEnv('SUMOPOD_BASE_URL', 'https://api-pay.sumopod.com/api/v1');
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
-    mockCreate.mockImplementation(async ({ data }) => ({ id: 'setting-1', ...data }));
+    mockCreate.mockImplementation(async (data) => [{ id: 'setting-1', ...data }]);
   });
 
   afterEach(() => {
@@ -43,7 +42,10 @@ describe('POST /api/admin/payment-providers', () => {
 
     expect(res.status).toBe(201);
     expect(mockCreate).toHaveBeenCalledWith({
-      data: { provider: 'sumopod', methods: ['qris_redirect'], setById: 'admin-1' },
+      provider: 'sumopod',
+      methods: ['qris_redirect'],
+      setById: 'admin-1',
+      setAt: expect.any(Date),
     });
   });
 
@@ -75,7 +77,7 @@ describe('POST /api/admin/payment-providers', () => {
   it('never stores anything but the provider name, methods and the Admin, even if a credential is sent', async () => {
     await post({ provider: 'sumopod', methods: ['qris_redirect'], apiKey: 'sk-live-leak' });
 
-    const data = mockCreate.mock.calls[0][0].data;
-    expect(Object.keys(data).sort()).toEqual(['methods', 'provider', 'setById']);
+    const data = mockCreate.mock.calls[0][0];
+    expect(Object.keys(data).sort()).toEqual(['methods', 'provider', 'setAt', 'setById']);
   });
 });

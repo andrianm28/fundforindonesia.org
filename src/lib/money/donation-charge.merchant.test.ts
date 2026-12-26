@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { chargeDonation, MerchantMismatchError } from './donation-charge';
+import { checkoutDbOver } from '../../../tests/support/checkout-db-mock';
 import type { PaymentProvider } from '@/lib/payments';
 
 /**
@@ -37,7 +38,7 @@ function makeProvider(merchant?: 'YAYASAN' | 'BADAN_USAHA') {
 }
 
 const params = (db: ReturnType<typeof makeDb>, provider: PaymentProvider) => ({
-  db: db as never,
+  db: checkoutDbOver(() => db) as never,
   provider,
   campaign: CAMPAIGN,
   donationId: 'donation-1',

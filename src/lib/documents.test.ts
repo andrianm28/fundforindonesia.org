@@ -9,6 +9,7 @@ import {
   canReadDocument,
   documentChecklistItems,
   listCampaignDocuments,
+  partnerOrganisationDocuments,
   payoutDocuments,
   documentRoot,
   DocumentRefusedError,
@@ -541,6 +542,17 @@ describe.skipIf(!TEST_DATABASE_URL)('documents -- against real Postgres', () => 
         })),
       );
       expect((await payoutDocuments(db, 'p1')).map((d) => d.id)).toEqual(['payout']);
+    });
+
+    it("list a Partner Organisation's own papers oldest first", async () => {
+      const db = await seeded({ organisations: [ORG, { ...ORG, id: 'org-2', fundraiserId: 'other-fundraiser' }] });
+      await db.insert(document).values([
+        paper('later', '2026-10-02T00:00:00Z', { partnerOrganisationId: ORG.id as string }),
+        paper('elsewhere', '2026-10-01T00:00:00Z', { partnerOrganisationId: 'org-2' }),
+        paper('earlier', '2026-10-01T00:00:00Z', { partnerOrganisationId: ORG.id as string }),
+      ]);
+
+      expect((await partnerOrganisationDocuments(db, ORG.id as string)).map((d) => d.id)).toEqual(['earlier', 'later']);
     });
 
     it("offers only the active SUBMISSION items needing a document, for this Kind and this applicant, in position order", async () => {

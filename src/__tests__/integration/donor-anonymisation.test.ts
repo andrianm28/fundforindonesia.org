@@ -2,7 +2,12 @@
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Database } from '@/db';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import { endPool } from '../../../tests/support/end-pool';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
@@ -34,6 +39,8 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
 
   const databaseName = `donor_anonymisation_${process.pid}`;
   let prisma: PrismaClient;
+  let pool: Pool;
+  let db: Database;
   let anonymiseGuestDonor: typeof import('@/lib/donor-anonymisation').anonymiseGuestDonor;
   let anonymiseRegisteredDonor: typeof import('@/lib/donor-anonymisation').anonymiseRegisteredDonor;
   let createRefund: typeof import('@/lib/money/refunds').createRefund;
@@ -69,6 +76,8 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ anonymiseGuestDonor, anonymiseRegisteredDonor } = await import('@/lib/donor-anonymisation'));
     ({ createRefund } = await import('@/lib/money/refunds'));
     ({ postTransaction, paymentSettledLegs } = await import('@/lib/money/ledger'));
@@ -79,6 +88,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -199,7 +209,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const mine = await makeDonation(campaignId, { guestEmail: guestEmail() });
     const before = await moneySnapshot(campaignId);
 
-    const result = await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email });
+    const result = await anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email });
 
     expect(result).toEqual({ status: 'anonymised', anonymisedCount: 1 });
     const donation = await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } });
@@ -229,7 +239,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const stranger = await makeDonation(campaignId, { guestEmail: guestEmail(), guestName: 'Orang Lain' });
     const secondBefore = await prisma.donation.findUniqueOrThrow({ where: { id: second.donationId } });
 
-    const result = await anonymiseGuestDonor(prisma, { token: first.receiptToken, email });
+    const result = await anonymiseGuestDonor(db, { token: first.receiptToken, email });
 
     expect(result).toEqual({ status: 'anonymised', anonymisedCount: 1 });
     expect(await prisma.donation.findUniqueOrThrow({ where: { id: first.donationId } })).toMatchObject({
@@ -248,7 +258,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const mine = await makeDonation(campaignId, { guestEmail: guestEmail() });
     const before = await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } });
 
-    const result = await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: 'orang-lain@example.org' });
+    const result = await anonymiseGuestDonor(db, { token: mine.receiptToken, email: 'orang-lain@example.org' });
 
     expect(result).toEqual({ status: 'email-mismatch' });
     expect(await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } })).toEqual(before);
@@ -259,7 +269,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const email = guestEmail();
     const mine = await makeDonation(campaignId, { guestEmail: email });
 
-    const result = await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: `  ${email.toUpperCase()} ` });
+    const result = await anonymiseGuestDonor(db, { token: mine.receiptToken, email: `  ${email.toUpperCase()} ` });
 
     expect(result).toEqual({ status: 'anonymised', anonymisedCount: 1 });
   }, 60_000);
@@ -267,17 +277,17 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
   it('is idempotent: a second request changes nothing and says so', async () => {
     const campaignId = await makeCampaign();
     const mine = await makeDonation(campaignId, { guestEmail: guestEmail() });
-    await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email });
+    await anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email });
     const stamped = await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } });
 
-    const again = await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email });
+    const again = await anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email });
 
     expect(again).toEqual({ status: 'already-anonymised', anonymisedCount: 0 });
     expect(await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } })).toEqual(stamped);
   }, 60_000);
 
   it('answers not-found for an unknown token', async () => {
-    expect(await anonymiseGuestDonor(prisma, { token: 'no-such-token', email: 'a@example.org' })).toEqual({
+    expect(await anonymiseGuestDonor(db, { token: 'no-such-token', email: 'a@example.org' })).toEqual({
       status: 'not-found',
     });
   });
@@ -287,7 +297,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const donorId = await makeUser('Sari');
     const owned = await makeDonation(campaignId, { donorId });
 
-    expect(await anonymiseGuestDonor(prisma, { token: owned.receiptToken, email: 'a@example.org' })).toEqual({
+    expect(await anonymiseGuestDonor(db, { token: owned.receiptToken, email: 'a@example.org' })).toEqual({
       status: 'account-owned',
     });
     expect(await prisma.donation.findUniqueOrThrow({ where: { id: owned.donationId } })).toMatchObject({
@@ -307,7 +317,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const before = await moneySnapshot(campaignId);
     const userBefore = await prisma.user.findUniqueOrThrow({ where: { id: donorId } });
 
-    const result = await anonymiseRegisteredDonor(prisma, { userId: donorId });
+    const result = await anonymiseRegisteredDonor(db, { userId: donorId });
 
     expect(result).toEqual({ status: 'anonymised', anonymisedCount: 2 });
     for (const made of [a, b]) {
@@ -327,14 +337,14 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     // The account is the Donor's own: this removes the link, not the account.
     expect(await prisma.user.findUniqueOrThrow({ where: { id: donorId } })).toEqual(userBefore);
 
-    expect(await anonymiseRegisteredDonor(prisma, { userId: donorId })).toEqual({
+    expect(await anonymiseRegisteredDonor(db, { userId: donorId })).toEqual({
       status: 'already-anonymised',
       anonymisedCount: 0,
     });
   }, 60_000);
 
   it('a registered Donor with no Donations gets already-anonymised, not an error', async () => {
-    expect(await anonymiseRegisteredDonor(prisma, { userId: await makeUser() })).toEqual({
+    expect(await anonymiseRegisteredDonor(db, { userId: await makeUser() })).toEqual({
       status: 'already-anonymised',
       anonymisedCount: 0,
     });
@@ -355,7 +365,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     });
     const before = await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } });
 
-    await expect(anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email })).rejects.toBeInstanceOf(
+    await expect(anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email })).rejects.toBeInstanceOf(
       errors.AnonymisationBlockedByOpenRefundError,
     );
     expect(await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } })).toEqual(before);
@@ -379,7 +389,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
       },
     });
 
-    expect(await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email })).toMatchObject({
+    expect(await anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email })).toMatchObject({
       status: 'anonymised',
     });
     // The Refund is a financial record under the ten-year retention (PRD FFI-16): not touched.
@@ -390,7 +400,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
     const campaignId = await makeCampaign();
     const mine = await makeDonation(campaignId, { guestEmail: guestEmail() });
     const admin = await makeUser('Admin');
-    await anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email });
+    await anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email });
     const entriesBefore = await prisma.ledgerEntry.count();
 
     await expect(
@@ -425,7 +435,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
             requestedById: admin,
           }),
         ),
-        anonymiseGuestDonor(prisma, { token: mine.receiptToken, email: mine.email }),
+        anonymiseGuestDonor(db, { token: mine.receiptToken, email: mine.email }),
       ]);
 
       const donation = await prisma.donation.findUniqueOrThrow({ where: { id: mine.donationId } });
