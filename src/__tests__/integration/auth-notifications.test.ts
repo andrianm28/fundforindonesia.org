@@ -364,14 +364,15 @@ describe('Auth & Notifications Integration Tests', () => {
         amount: 100000,
       });
 
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
+      expect(inserted('Notification').map((statement) => statement.values)).toEqual([
+        [
           {
             type: 'donation_confirmed',
             title: 'Donasi Berhasil',
             message: 'Donasi Anda sebesar Rp100.000 telah berhasil dikonfirmasi',
             userId: 'donor-1',
             link: '/campaign/campaign-1',
+            createdAt: expect.any(Date),
           },
           {
             type: 'donation_confirmed',
@@ -379,9 +380,10 @@ describe('Auth & Notifications Integration Tests', () => {
             message: 'Donasi baru sebesar Rp100.000 untuk campaign "Bantu Anak Yatim"',
             userId: 'creator-1',
             link: '/campaign/campaign-1',
+            createdAt: expect.any(Date),
           },
         ],
-      });
+      ]);
     });
 
     it('should create notifications for campaign updates to all donors', async () => {
@@ -466,17 +468,18 @@ describe('Auth & Notifications Integration Tests', () => {
       });
 
       // Should only have the creator notification
-      expect(mockNotificationCreateMany).toHaveBeenCalledWith({
-        data: [
+      expect(inserted('Notification').map((statement) => statement.values)).toEqual([
+        [
           {
             type: 'donation_confirmed',
             title: 'Donasi Baru',
             message: 'Donasi baru sebesar Rp50.000 untuk campaign "Bantu Anak Yatim"',
             userId: 'creator-1',
             link: '/campaign/campaign-1',
+            createdAt: expect.any(Date),
           },
         ],
-      });
+      ]);
     });
   });
 });

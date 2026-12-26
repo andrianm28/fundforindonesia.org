@@ -1,28 +1,27 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
+import { sql } from 'drizzle-orm';
+import { prayer } from '@/db/schema';
+import { addCampaign, addCategory, addPrayer, addUser } from '../../../../../tests/support/moderation-world';
+import {
+  createRealDrizzleDb,
+  TEST_DATABASE_URL,
+  useFieldKeys,
+  type RealDrizzleDb,
+} from '../../../../../tests/support/real-drizzle-db';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    prayer: { findMany: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
-    user: { findMany: vi.fn() },
-  },
-}));
+const { holder } = vi.hoisted(() => ({ holder: { db: null as unknown as object } }));
+vi.mock('@/db', () => ({ db: new Proxy({}, { get: (_t, key) => Reflect.get(holder.db, key) }) }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 import { GET } from './route';
 import { PATCH } from './[id]/route';
 import { revalidatePath } from 'next/cache';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const session = getServerSession as unknown as Mock;
-const findMany = prisma.prayer.findMany as unknown as Mock;
-const count = prisma.prayer.count as unknown as Mock;
-const updateMany = prisma.prayer.updateMany as unknown as Mock;
-const findUnique = prisma.prayer.findUnique as unknown as Mock;
-const userFindMany = prisma.user.findMany as unknown as Mock;
-
 const revalidate = revalidatePath as unknown as Mock;
 const as = (assignments: string[] | null) =>
   session.mockResolvedValue(assignments ? { user: { id: 'mod-1', assignments } } : null);
@@ -33,161 +32,187 @@ const patch = (body: unknown, id = 'p1') =>
     new NextRequest(`http://localhost:3000/api/moderasi/prayers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     { params: Promise.resolve({ id }) },
   );
+const at = (day: number) => new Date(`2026-11-0${day}T00:00:00.000Z`);
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  findMany.mockResolvedValue([]);
-  count.mockResolvedValue(0);
-  userFindMany.mockResolvedValue([]);
-  updateMany.mockResolvedValue({ count: 1 });
-});
+describe.skipIf(!TEST_DATABASE_URL)('the Prayer moderation API -- against real Postgres', () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[prayer moderation API] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+  }
 
-describe('the Prayer moderation API is Verifier or Admin only, anyone else gets 404', () => {
-  it('answers 401 signed out', async () => {
-    as(null);
-    expect((await list()).status).toBe(401);
-    expect((await patch({ action: 'hide' })).status).toBe(401);
+  let world: RealDrizzleDb;
+  const stored = async (id = 'p1') => (await world.db.select().from(prayer)).find((p) => p.id === id)!;
+
+  beforeAll(async () => {
+    if (!TEST_DATABASE_URL) return;
+    useFieldKeys();
+    world = await createRealDrizzleDb('prayer_api');
+    holder.db = world.db;
+    await addUser(world.db, 'owner', 'Budi');
+    // Listed first, so a lookup of moderators that forgot its ids would name the wrong one.
+    await addUser(world.db, 'mod-0', 'Orang Lain');
+    await addUser(world.db, 'mod-9', 'Verifier Satu');
+    await addCategory(world.db);
+    await addCampaign(world.db, 'banjir', 'Banjir');
+  });
+  afterAll(async () => {
+    await world?.drop();
+  });
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await world.db.execute(sql`TRUNCATE "Prayer", "Payment", "Donation" CASCADE`);
+    await addPrayer(world.db, 'p1', 'banjir', { createdAt: at(1), amiinCount: 2 });
   });
 
-  it.each([[[]], [['CSR_TEAM']], [['DONOR']]])('answers 404 to a signed-in user holding %j, reading and writing nothing', async (assignments) => {
-    as(assignments as string[]);
-    expect((await list()).status).toBe(404);
-    expect((await patch({ action: 'hide' })).status).toBe(404);
-    expect(findMany).not.toHaveBeenCalled();
-    expect(updateMany).not.toHaveBeenCalled();
+  describe('is Verifier or Admin only, anyone else gets 404', () => {
+    it('answers 401 signed out', async () => {
+      as(null);
+      expect((await list()).status).toBe(401);
+      expect((await patch({ action: 'hide' })).status).toBe(401);
+    });
+
+    it.each([[[]], [['CSR_TEAM']], [['DONOR']]])('answers 404 to a signed-in user holding %j, reading and writing nothing', async (assignments) => {
+      as(assignments as string[]);
+      expect((await list()).status).toBe(404);
+      expect((await patch({ action: 'hide' })).status).toBe(404);
+      expect((await stored()).hidden).toBe(false);
+    });
+
+    it.each(['VERIFIER', 'ADMIN'])('lets a holder of %s alone in', async (assignment) => {
+      as([assignment]);
+      expect((await list()).status).toBe(200);
+      expect((await patch({ action: 'hide' })).status).toBe(200);
+    });
   });
 
-  it.each(['VERIFIER', 'ADMIN'])('lets a holder of %s alone in', async (assignment) => {
-    as([assignment]);
-    expect((await list()).status).toBe(200);
-    expect((await patch({ action: 'hide' })).status).toBe(200);
-  });
-});
+  describe('GET /api/moderasi/prayers', () => {
+    beforeEach(async () => {
+      as(['VERIFIER']);
+      await addPrayer(world.db, 'newer', 'banjir', { createdAt: at(3) });
+      await addPrayer(world.db, 'hidden', 'banjir', { createdAt: at(2), hidden: true, hiddenAt: at(4), hiddenById: 'mod-9' });
+      await addPrayer(world.db, 'deleted', 'banjir', { createdAt: at(5), deletedAt: at(6) });
+      await addPrayer(world.db, 'deleted-hidden', 'banjir', { createdAt: at(5), hidden: true, deletedAt: at(6) });
+    });
 
-describe('GET /api/moderasi/prayers', () => {
-  beforeEach(() => as(['VERIFIER']));
+    it('lists visible, not-deleted Prayers newest first, naming the Campaign and nobody else', async () => {
+      const res = await list();
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      const item = (id: string, day: number, amiinCount: number) => ({
+        id,
+        text: `doa ${id}`,
+        amiinCount,
+        createdAt: at(day).toISOString(),
+        hidden: false,
+        hiddenAt: null,
+        hiddenByName: null,
+        campaignSlug: 'banjir',
+        campaignTitle: 'Banjir',
+      });
+      expect(await res.json()).toEqual({
+        prayers: [item('newer', 3, 0), item('p1', 1, 2)],
+        total: 2,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      });
+    });
 
-  it('lists visible, not-deleted Prayers by default and the hidden ones on request', async () => {
-    await list();
-    expect(findMany.mock.calls[0][0].where).toEqual({ deletedAt: null, hidden: false });
-    await list('?filter=hidden');
-    expect(findMany.mock.calls[1][0].where).toEqual({ deletedAt: null, hidden: true });
-    expect((await list('?filter=deleted')).status).toBe(400);
-  });
+    it('lists the hidden ones on request, with who hid each, reading only those accounts', async () => {
+      const queries = vi.spyOn(world.pool, 'query');
+      const body = await (await list('?filter=hidden')).json();
+      expect(body.total).toBe(1);
+      expect(body.prayers).toHaveLength(1);
+      expect(body.prayers[0]).toMatchObject({ id: 'hidden', hidden: true, hiddenAt: at(4).toISOString(), hiddenByName: 'Verifier Satu' });
+      expect((await list('?filter=deleted')).status).toBe(400);
+      // The names are matched by id afterwards, so only the query shows what was read.
+      const users = queries.mock.calls.filter(([q]) => /from "User"/.test((q as unknown as { text: string }).text));
+      expect(users.map((call) => (call as unknown[])[1])).toEqual([['mod-9']]);
+      queries.mockRestore();
+    });
 
-  it('names the Campaign and who hid a Prayer, and never selects the Donor', async () => {
-    findMany.mockResolvedValue([
-      {
-        id: 'p1',
-        text: 'doa',
-        amiinCount: 2,
-        createdAt: new Date('2026-11-01T00:00:00Z'),
-        hidden: true,
-        hiddenAt: new Date('2026-11-02T00:00:00Z'),
-        hiddenById: 'mod-9',
-        campaign: { slug: 'banjir', title: 'Banjir' },
-      },
-    ]);
-    userFindMany.mockResolvedValue([{ id: 'mod-9', name: 'Verifier Satu' }]);
-
-    const body = await (await list('?filter=hidden')).json();
-
-    expect(body.prayers[0]).toMatchObject({ id: 'p1', campaignSlug: 'banjir', hidden: true, hiddenByName: 'Verifier Satu' });
-    const select = findMany.mock.calls[0][0].select;
-    expect(Object.keys(select)).not.toEqual(expect.arrayContaining(['donation']));
-    expect(Object.keys(select)).not.toEqual(expect.arrayContaining(['user']));
-    expect(Object.keys(select)).not.toEqual(expect.arrayContaining(['userId']));
-    expect(Object.keys(select)).not.toEqual(expect.arrayContaining(['donationId']));
-  });
-});
-
-describe('PATCH /api/moderasi/prayers/[id]', () => {
-  beforeEach(() => as(['ADMIN']));
-
-  it('records the moderator and the time when hiding', async () => {
-    await patch({ action: 'hide' });
-    const { where, data } = updateMany.mock.calls[0][0];
-    expect(where).toMatchObject({ id: 'p1', deletedAt: null });
-    expect(data).toMatchObject({ hidden: true, hiddenById: 'mod-1' });
-    expect(data.hiddenAt).toBeInstanceOf(Date);
+    it('pages through them, counting all', async () => {
+      const body = await (await list('?page=2&limit=1')).json();
+      expect(body.prayers.map((p: { id: string }) => p.id)).toEqual(['p1']);
+      expect(body).toMatchObject({ total: 2, page: 2, limit: 1, totalPages: 2 });
+    });
   });
 
-  it('records the moderator and the time when deleting', async () => {
-    await patch({ action: 'delete' });
-    const { data } = updateMany.mock.calls[0][0];
-    expect(data).toMatchObject({ deletedById: 'mod-1' });
-    expect(data.deletedAt).toBeInstanceOf(Date);
-  });
+  describe('PATCH /api/moderasi/prayers/[id]', () => {
+    beforeEach(() => as(['ADMIN']));
 
-  it('refuses an unknown action with 400', async () => {
-    expect((await patch({ action: 'purge' })).status).toBe(400);
-    expect((await patch({})).status).toBe(400);
-    expect(updateMany).not.toHaveBeenCalled();
-  });
+    it('records the moderator and the time when hiding', async () => {
+      await patch({ action: 'hide' });
+      const row = await stored();
+      expect(row).toMatchObject({ hidden: true, hiddenById: 'mod-1' });
+      expect(row.hiddenAt).toBeInstanceOf(Date);
+    });
 
-  it('answers 404 for a Prayer that does not exist and 409 for one already deleted', async () => {
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce(null);
-    expect((await patch({ action: 'hide' })).status).toBe(404);
-    findUnique.mockResolvedValueOnce({ id: 'p1', deletedAt: new Date() });
-    expect((await patch({ action: 'hide' })).status).toBe(409);
-  });
+    it('records the moderator and the time when deleting', async () => {
+      await patch({ action: 'delete' });
+      const row = await stored();
+      expect(row).toMatchObject({ deletedById: 'mod-1' });
+      expect(row.deletedAt).toBeInstanceOf(Date);
+    });
 
-  it('records who and when as the last moderation on every action, and keeps it through show', async () => {
-    for (const action of ['hide', 'show', 'delete']) {
-      updateMany.mockClear();
-      await patch({ action });
-      const { data } = updateMany.mock.calls[0][0];
-      expect(data).toMatchObject({ lastModeratedById: 'mod-1' });
-      expect(data.lastModeratedAt).toBeInstanceOf(Date);
-    }
-  });
+    it('refuses an unknown action with 400', async () => {
+      expect((await patch({ action: 'purge' })).status).toBe(400);
+      expect((await patch({})).status).toBe(400);
+      expect((await stored()).lastModeratedAt).toBeNull();
+    });
 
-  it('shows a hidden Prayer again: 200', async () => {
-    const res = await patch({ action: 'show' });
-    expect(res.status).toBe(200);
-    expect(updateMany.mock.calls[0][0].where).toMatchObject({ id: 'p1', deletedAt: null, hidden: true });
-  });
+    it('answers 404 for a Prayer that does not exist and 409 for one already deleted', async () => {
+      expect((await patch({ action: 'hide' }, 'nope')).status).toBe(404);
+      await patch({ action: 'delete' });
+      expect((await patch({ action: 'hide' })).status).toBe(409);
+    });
 
-  it('showing a Prayer that is already visible changes nothing and answers 409', async () => {
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce({ id: 'p1', hidden: false, deletedAt: null });
-    expect((await patch({ action: 'show' })).status).toBe(409);
-    expect(revalidate).not.toHaveBeenCalled();
-  });
+    it('records who and when as the last moderation on every action', async () => {
+      for (const action of ['hide', 'show', 'delete']) {
+        await world.db.update(prayer).set({ lastModeratedAt: null, lastModeratedById: null });
+        await patch({ action });
+        const row = await stored();
+        expect(row).toMatchObject({ lastModeratedById: 'mod-1' });
+        expect(row.lastModeratedAt).toBeInstanceOf(Date);
+      }
+    });
 
-  it('hiding a Prayer that is already hidden answers 409', async () => {
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce({ id: 'p1', hidden: true, deletedAt: null });
-    expect((await patch({ action: 'hide' })).status).toBe(409);
-  });
+    it('shows a hidden Prayer again: 200', async () => {
+      await patch({ action: 'hide' });
+      expect((await patch({ action: 'show' })).status).toBe(200);
+      expect((await stored()).hidden).toBe(false);
+    });
 
-  it('showing a deleted Prayer answers 409', async () => {
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce({ id: 'p1', hidden: false, deletedAt: new Date() });
-    expect((await patch({ action: 'show' })).status).toBe(409);
-  });
+    it('showing a Prayer that is already visible changes nothing and answers 409', async () => {
+      expect((await patch({ action: 'show' })).status).toBe(409);
+      expect(revalidate).not.toHaveBeenCalled();
+    });
 
-  it('deleting twice: the second answers 409', async () => {
-    expect((await patch({ action: 'delete' })).status).toBe(200);
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce({ id: 'p1', hidden: false, deletedAt: new Date() });
-    expect((await patch({ action: 'delete' })).status).toBe(409);
-  });
+    it('hiding a Prayer that is already hidden answers 409', async () => {
+      await patch({ action: 'hide' });
+      expect((await patch({ action: 'hide' })).status).toBe(409);
+    });
 
-  it('after a change that took effect, refreshes the Prayer feed, the home page and the Campaign pages', async () => {
-    for (const action of ['hide', 'show', 'delete']) {
-      revalidate.mockClear();
-      await patch({ action });
-      const paths = revalidate.mock.calls.map((c) => c[0]);
-      expect(paths).toEqual(expect.arrayContaining(['/api/prayers', '/', '/campaign/[slug]']));
-    }
-  });
+    it('showing a deleted Prayer answers 409', async () => {
+      await patch({ action: 'delete' });
+      expect((await patch({ action: 'show' })).status).toBe(409);
+    });
 
-  it('does not refresh anything when the change was refused', async () => {
-    updateMany.mockResolvedValue({ count: 0 });
-    findUnique.mockResolvedValueOnce(null);
-    await patch({ action: 'hide' });
-    expect(revalidate).not.toHaveBeenCalled();
+    it('deleting twice: the second answers 409', async () => {
+      expect((await patch({ action: 'delete' })).status).toBe(200);
+      expect((await patch({ action: 'delete' })).status).toBe(409);
+    });
+
+    it('after a change that took effect, refreshes the Prayer feed, the home page and the Campaign pages', async () => {
+      for (const action of ['hide', 'show', 'delete']) {
+        revalidate.mockClear();
+        await patch({ action });
+        const paths = revalidate.mock.calls.map((c) => c[0]);
+        expect(paths).toEqual(expect.arrayContaining(['/api/prayers', '/', '/campaign/[slug]']));
+      }
+    });
+
+    it('does not refresh anything when the change was refused', async () => {
+      await patch({ action: 'hide' }, 'nope');
+      expect(revalidate).not.toHaveBeenCalled();
+    });
   });
 });

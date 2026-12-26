@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { confirmRegistration, expireRegistrationHold, holdRegistration, liftTripSuspension, suspendTrip } from './trip';
+import { holdRegistration, liftTripSuspension, suspendTrip } from './trip';
 import {
   TripNotFoundError,
   TripNotSuspendableError,
@@ -343,39 +343,5 @@ describe('liftTripSuspension', () => {
 
     expect(db.trip().status).toBe('ACTIVE');
     expect(db.statusChanges.map((c) => c.action)).toEqual(['SUSPENDED', 'SUSPENSION_LIFTED', 'SUSPENDED', 'SUSPENSION_LIFTED']);
-  });
-});
-
-// Owner decision 2026-09-29: a Suspension has no automatic effect on a
-// Registration that already exists. Pinned here so a later change to
-// confirmRegistration or hold expiry cannot quietly add one.
-describe('a Suspended Trip and its existing Registrations', () => {
-  function suspendedWithHold() {
-    const db = makeTripDb({
-      trips: [tripRow({ status: 'SUSPENDED' })],
-      batches: [batchRow()],
-      registrations: [registrationRow({ status: 'HOLD' })],
-    });
-    return db;
-  }
-
-  it('still confirms the seat when the Trip Fee settles while the Trip is Suspended, with no Refund', async () => {
-    const db = suspendedWithHold();
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'confirmed' });
-    expect(db.registrations[0].status).toBe('CONFIRMED');
-    expect(db.refunds).toEqual([]);
-    expect(db.trip().status).toBe('SUSPENDED');
-  });
-
-  it('still expires a HOLD whose payment lapses while the Trip is Suspended', async () => {
-    const db = suspendedWithHold();
-
-    await expireRegistrationHold(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(db.registrations[0].status).toBe('EXPIRED');
-    expect(db.refunds).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "@/db";
 import { fundraisingPermit, kindAuthorisation, partnerOrganisation } from "@/db/schema";
-import type { Kind, Prisma } from "@/generated/prisma/client";
+import type { Kind } from "@/generated/prisma/client";
 import {
   CollectingEntityNotEligibleError,
   CollectingEntityRequiredError,
@@ -16,8 +16,7 @@ import { holdsValidKindAuthorisation, holdsValidPermit, requiresKindAuthorisatio
  * Which Partner Organisation may be a Campaign's Collecting Entity, and
  * whether it may open (CONTEXT.md, Collecting Entity, Fundraising Permit;
  * ADR 0010). Server-side: it reads Partner Organisations in the caller's
- * transaction or client. `organisationOf` takes a Prisma client and
- * `organisationOfDrizzle` a Drizzle one.
+ * transaction or client.
  *
  * - A Campaign created by an organisation's linked Fundraiser account always
  *   collects under that organisation.
@@ -27,24 +26,18 @@ import { holdsValidKindAuthorisation, holdsValidPermit, requiresKindAuthorisatio
  *   which is not one, never collects.
  */
 
-type Db = Pick<Prisma.TransactionClient, "partnerOrganisation">;
 type DrizzleDb = Pick<Database, "select">;
 
 type Organisation = { id: string; name: string; fundraiserId: string; acceptsIndividualCampaigns: boolean };
 
 /** The Partner Organisation this user's account acts for, if any. */
-export async function organisationOf(db: Db, userId: string): Promise<Organisation | null> {
-  return db.partnerOrganisation.findUnique({ where: { fundraiserId: userId } });
-}
-
-/** The Drizzle twin of `organisationOf`. */
 export async function organisationOfDrizzle(db: DrizzleDb, userId: string): Promise<Organisation | null> {
   const [row] = await db.select().from(partnerOrganisation).where(eq(partnerOrganisation.fundraiserId, userId));
   return row ?? null;
 }
 
 /**
- * An individual Fundraiser (`own` is null, from `organisationOf`) may only
+ * An individual Fundraiser (`own` is null, from `organisationOfDrizzle`) may only
  * run Kind `donation` (CONTEXT.md, Kind Authorisation; ADR 0013): zakat,
  * wakaf and hibah need an institution a Verifier has vetted. The one check
  * shared by Campaign creation (POST /api/campaigns), an edit of Kind (PATCH

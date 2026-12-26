@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { campaign as campaignTable, user } from '@/db/schema';
+import { campaign as campaignTable, registration as registrationTable, user } from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { readDonationGuestEmail, readUserEmail, SELECT_DONATION_GUEST_EMAIL, SELECT_USER_EMAIL } from './contact-fields';
 import { sendReportingFailure, type Mailer, type MailMessage } from './mail';
@@ -266,7 +266,7 @@ export async function emailSuspension(
  * settled (ticket 84). Called by the webhook after the settlement committed.
  */
 export async function emailRegistrationConfirmed(
-  prisma: PrismaClient,
+  db: Pick<Database, 'query'>,
   params: { registrationId: string },
   mailer?: Mailer,
 ): Promise<void> {
@@ -274,27 +274,33 @@ export async function emailRegistrationConfirmed(
   await composeAndSend(
     report,
     async () => {
-      const registration = await prisma.registration.findUnique({
-        where: { id: params.registrationId },
-        select: {
-          volunteer: { select: { name: true, ...SELECT_USER_EMAIL } },
-          payment: { select: { amount: true } },
-          batch: { select: { startDate: true, endDate: true, trip: { select: { title: true, slug: true } } } },
+      const registration = await db.query.registration.findFirst({
+        where: eq(registrationTable.id, params.registrationId),
+        columns: {},
+        with: {
+          user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+          payments: { columns: { amount: true } },
+          volunteerBatch: {
+            columns: { startDate: true, endDate: true },
+            with: { volunteerTrip: { columns: { title: true, slug: true } } },
+          },
         },
       });
       if (!registration) return 'registration not found';
-      if (!registration.payment) return 'the Registration has no Payment';
-      const to = readUserEmail(registration.volunteer);
+      const [payment] = registration.payments;
+      if (!payment) return 'the Registration has no Payment';
+      const to = readUserEmail(registration.user);
       if (!to) return 'the Volunteer has no readable email address';
+      const batch = registration.volunteerBatch;
       return tripFeeEmail({
         to,
-        volunteerName: registration.volunteer.name,
-        tripTitle: registration.batch.trip.title,
-        tripUrl: publicUrl(`/volunteer-trip/${registration.batch.trip.slug}`),
+        volunteerName: registration.user.name,
+        tripTitle: batch.volunteerTrip.title,
+        tripUrl: publicUrl(`/volunteer-trip/${batch.volunteerTrip.slug}`),
         event: 'confirmed',
-        amount: registration.payment.amount,
-        startDate: registration.batch.startDate,
-        endDate: registration.batch.endDate,
+        amount: payment.amount,
+        startDate: batch.startDate,
+        endDate: batch.endDate,
       });
     },
     mailer,

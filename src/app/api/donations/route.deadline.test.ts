@@ -44,9 +44,11 @@ vi.mock('@/lib/prisma', () => ({
   ),
 }));
 
-vi.mock('@/db', () => ({
-  db: new Proxy({}, { get: (_target, key) => (holder.db.db as unknown as Record<string | symbol, unknown>)[key] }),
-}));
+vi.mock('@/db', async () => {
+  const { prisma } = await import('@/lib/prisma');
+  const { checkoutDbOver } = await import('../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never, () => holder.db.db as never) };
+});
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => null) }));
 

@@ -1,5 +1,7 @@
 import { and, inArray, isNull, lt, or, type SQL } from 'drizzle-orm';
-import { webhookEvent } from '@/db/schema';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { isDrizzle, type DrizzleWriter } from '@/db/reader';
+import { chargeWriteFailure, webhookEvent } from '@/db/schema';
 import type { Prisma, PrismaClient } from '@/generated/prisma/client';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
@@ -112,9 +114,13 @@ const MAX_SANITIZED_ERROR_LENGTH = 200;
  */
 export function sanitizeError(error: unknown): string {
   const name = error instanceof Error ? error.name : typeof error;
-  const rawCode = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  // Drizzle's own message is the statement and its values: the SQLSTATE, the
+  // Postgres message and the constraint are on the cause (src/db/safeguards.ts).
+  const source = error instanceof DrizzleQueryError ? error.cause : error;
+  const { code: rawCode, constraint } =
+    typeof source === 'object' && source !== null ? (source as { code?: unknown; constraint?: unknown }) : {};
   const code = typeof rawCode === 'string' || typeof rawCode === 'number' ? ` [${String(rawCode).slice(0, 40)}]` : '';
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const raw = source instanceof Error ? source.message : typeof source === 'string' ? source : '';
   const message = raw
     .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[email]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
@@ -122,7 +128,9 @@ export function sanitizeError(error: unknown): string {
     .replace(/(https?:\/\/[^\s?]+)\?\S*/gi, '$1?[redacted]')
     .replace(/\b[A-Za-z0-9_\-+/=]{24,}\b/g, '[redacted]')
     .slice(0, MAX_SANITIZED_ERROR_LENGTH);
-  return message ? `${name}${code}: ${message}` : `${name}${code}`;
+  // A schema name, not a value: left unmasked, or the long ones would be.
+  const violated = typeof constraint === 'string' ? ` (constraint ${constraint.slice(0, 63)})` : '';
+  return `${name}${code}${message ? `: ${message}` : ''}${violated}`;
 }
 
 /**
@@ -152,24 +160,26 @@ export interface ChargeWriteFailureParams {
  * the database is the thing that is down, the structured log line is the record.
  */
 export async function recordChargeWriteFailure(
-  db: Pick<PrismaClient, 'chargeWriteFailure'>,
+  db: Pick<PrismaClient, 'chargeWriteFailure'> | DrizzleWriter,
   params: ChargeWriteFailureParams,
 ): Promise<void> {
-  const errorMessage = sanitizeError(params.error);
+  // Drizzle's error message is the whole statement; the refusal itself is its cause.
+  const cause = params.error instanceof DrizzleQueryError ? (params.error.cause ?? params.error) : params.error;
+  const errorMessage = sanitizeError(cause);
   console.error(
     `[reconciliation] CHARGE WITHOUT PAYMENT: provider=${params.provider} ref=${params.providerRef} ${params.subjectType}=${params.subjectId} amount=${params.amount} -- cancel or refund at the provider: ${errorMessage}`,
   );
+  const row = {
+    provider: params.provider,
+    providerRef: params.providerRef,
+    subjectType: params.subjectType,
+    subjectId: params.subjectId,
+    amount: params.amount,
+    errorMessage,
+  };
   try {
-    await db.chargeWriteFailure.create({
-      data: {
-        provider: params.provider,
-        providerRef: params.providerRef,
-        subjectType: params.subjectType,
-        subjectId: params.subjectId,
-        amount: params.amount,
-        errorMessage,
-      },
-    });
+    if (isDrizzle(db)) await db.insert(chargeWriteFailure).values({ ...row, createdAt: new Date() });
+    else await db.chargeWriteFailure.create({ data: row });
   } catch (err) {
     console.error(
       `[reconciliation] could not record the charge without a Payment (ref=${params.providerRef}); the line above is the only record: ${sanitizeError(err)}`,

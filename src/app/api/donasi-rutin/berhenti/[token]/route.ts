@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { stopRecurringDonationByToken } from '@/lib/recurring-donations/service';
 import { recurringStopPath } from '@/lib/recurring-donations/stop-token';
 import { publicUrl } from '@/lib/public-url';
@@ -21,7 +21,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(_request: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const stopped = await stopRecurringDonationByToken(prisma, token);
+  const stopped = await stopRecurringDonationByToken(db, token);
   if (!stopped.ok) {
     return NextResponse.json({ error: 'Tautan tidak valid atau sudah kedaluwarsa.' }, { status: 404 });
   }

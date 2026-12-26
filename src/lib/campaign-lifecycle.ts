@@ -91,7 +91,6 @@ import {
 } from "./campaign-lifecycle-errors";
 import { exceedsMaxDuration, missingRequiredDeadline } from "./campaign-kind";
 import {
-  organisationOf,
   organisationOfDrizzle,
   requireOpenable,
   resolveCollectingEntity,
@@ -102,7 +101,7 @@ import {
   resolveAbuseThresholdsDrizzle,
 } from "./abuse-thresholds";
 import { judgeCapacity, requireAssignmentFor, type RequestedCapacity } from "./capacity";
-import { effectiveStatus, lockAndLoad, lockAndLoadCampaignDrizzle } from "./subject-guard";
+import { effectiveStatus, lockAndLoadCampaignDrizzle } from "./subject-guard";
 import { recordIdentityVerificationDrizzle } from "./identity-verification";
 import { SUBMITTABLE_STATUSES } from "./verification-submission";
 import { sendReportingFailure, type Mailer, type MailMessage } from "./mail";
@@ -139,9 +138,6 @@ export type CampaignState = {
 export type LifecycleResult = { campaign: CampaignState };
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
-
-/** The settlement webhook's transaction, still Prisma: only the amount review runs in it. */
-type PrismaTx = Prisma.TransactionClient;
 
 const CAMPAIGN_STATE = {
   id: campaignTable.id,
@@ -391,13 +387,6 @@ async function lockAndReadDrizzle(tx: Tx, campaignId: string, now: Date) {
   return campaign!;
 }
 
-/** The Prisma twin of lockAndReadDrizzle, for the amount review. */
-async function lockAndRead(tx: PrismaTx, campaignId: string, now: Date) {
-  const subject = await lockAndLoad(tx, { type: "campaign", campaignId }, now);
-  if (!subject) return null;
-  return tx.campaign.findUniqueOrThrow({ where: { id: campaignId } });
-}
-
 type LockedCampaign = NonNullable<Awaited<ReturnType<typeof lockAndReadDrizzle>>>;
 
 /** What a command's own step gets, once every shared check has passed. */
@@ -541,29 +530,6 @@ async function snapshotChecklistDrizzle(
       )
     )
     .orderBy(asc(item.position));
-  return items.map(toChecklistEntry);
-}
-
-/** The Prisma twin of snapshotChecklistDrizzle, for the amount review. */
-async function snapshotChecklist(
-  tx: PrismaTx,
-  campaign: { kind: Kind; creatorId: string },
-  requestKind: VerificationRequestKind
-): Promise<ChecklistEntry[]> {
-  // The Fundraiser behind the Campaign: an organisation's linked account or a
-  // person. An item scoped to the other one is not asked.
-  const applicant = (await organisationOf(tx, campaign.creatorId)) ? "ORGANISATION" : "INDIVIDUAL";
-  const items = await tx.verificationChecklistItem.findMany({
-    where: {
-      active: true,
-      AND: [
-        { OR: [{ kind: null }, { kind: campaign.kind }] },
-        { OR: [{ applicant: null }, { applicant }] },
-        { requestKinds: { has: requestKind } },
-      ],
-    },
-    orderBy: { position: "asc" },
-  });
   return items.map(toChecklistEntry);
 }
 
@@ -814,7 +780,7 @@ export class TooManyActiveCampaignsError extends CampaignLifecycleError {
  * it can be: on the approval that would open one more.
  *
  * The escape is the Fundraiser's first Usage Report (C12, 2026-10-04): once
- * one counts (fundraisersExemptFromActiveLimit) the limit no longer applies
+ * one counts (fundraisersExemptFromActiveLimitDrizzle) the limit no longer applies
  * to them. Until then the only way a fourth Active Campaign becomes possible
  * is for one of the first three to leave Active on its own -- reach its
  * deadline, be Completed, be Cancelled, be Suspended -- and the count is of
@@ -823,7 +789,7 @@ export class TooManyActiveCampaignsError extends CampaignLifecycleError {
  *
  * A Demo Campaign does not count, and a Campaign past its deadline has
  * already stopped counting: both are decided by
- * activeCampaignCountsByFundraiser, the one place this rule's arithmetic
+ * activeCampaignCountsByFundraiserDrizzle, the one place this rule's arithmetic
  * lives, which the Admin's scrutiny view reads too.
  *
  * THE RACE, STATED PLAINLY. The count is read under this Campaign's row lock,
@@ -1488,20 +1454,28 @@ export async function requestCampaignChange(
  * harm than a Donation left unrecorded.
  */
 export async function raiseAmountReviewVerificationRequest(
-  tx: PrismaTx,
+  tx: Tx,
   params: { campaignId: string; cumulativeGross: number; threshold: number; now?: Date }
 ): Promise<VerificationRequestState | null> {
   const { campaignId, cumulativeGross, threshold } = params;
   const now = params.now ?? new Date();
-  const campaign = await lockAndRead(tx, campaignId, now);
+  const campaign = await lockAndReadDrizzle(tx, campaignId, now);
   if (!campaign) return null;
-  const existing = await tx.verificationRequest.findFirst({
-    where: { campaignId, kind: VerificationRequestKind.AMOUNT_REVIEW },
-  });
+  const [existing] = await tx
+    .select({ id: verificationRequestTable.id })
+    .from(verificationRequestTable)
+    .where(
+      and(
+        eq(verificationRequestTable.campaignId, campaignId),
+        eq(verificationRequestTable.kind, VerificationRequestKind.AMOUNT_REVIEW)
+      )
+    )
+    .limit(1);
   if (existing) return null;
-  const checklist = await snapshotChecklist(tx, campaign, VerificationRequestKind.AMOUNT_REVIEW);
-  return tx.verificationRequest.create({
-    data: {
+  const checklist = await snapshotChecklistDrizzle(tx, campaign, VerificationRequestKind.AMOUNT_REVIEW);
+  const [created] = await tx
+    .insert(verificationRequestTable)
+    .values({
       campaignId,
       submittedById: null,
       submittedAt: now,
@@ -1510,8 +1484,9 @@ export async function raiseAmountReviewVerificationRequest(
       collectingEntityId: campaign.collectingEntityId,
       kind: VerificationRequestKind.AMOUNT_REVIEW,
       raisedByAmount: { cumulativeGross, threshold },
-    },
-  });
+    })
+    .returning();
+  return toRequestState(created!);
 }
 
 // ==================== Completion (ticket 03) ====================

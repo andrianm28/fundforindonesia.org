@@ -1,8 +1,13 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import {
@@ -27,6 +32,7 @@ import {
  * replaying every migration, and a visible skip (not a green pass) when
  * TEST_DATABASE_URL is unset.
  */
+import { endPool } from '../../../tests/support/end-pool';
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const MIGRATIONS_DIR = 'prisma/migrations';
@@ -47,6 +53,9 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   const databaseName = `volunteer_registration_${process.pid}`;
   let prisma: PrismaClient;
+  // The Settlement's side: the webhook runs it through Drizzle.
+  let db: Database;
+  let pool: Pool;
   let holdRegistration: typeof import('@/lib/volunteer/trip').holdRegistration;
   let cancelRegistration: typeof import('@/lib/volunteer/trip').cancelRegistration;
   let editBatch: typeof import('@/lib/volunteer/trip').editBatch;
@@ -77,12 +86,15 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const adapter = new PrismaPg({ connectionString: url });
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ holdRegistration, cancelRegistration, editBatch, cancelBatch, completeBatch, confirmRegistration, refundLateSettlement } = await import('@/lib/volunteer/trip'));
   }, 120_000);
 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -300,9 +312,12 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   // The Settlement transaction as the webhook runs it: Payment PAID, then confirmRegistration.
   const settle = (registrationId: string, paymentId: string) =>
-    prisma.$transaction(async (tx) => {
-      await tx.payment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date(), settledAt: new Date() } });
-      return confirmRegistration(tx as never, { registrationId });
+    db.transaction(async (tx) => {
+      await tx
+        .update(schema.payment)
+        .set({ status: 'PAID', paidAt: new Date(), settledAt: new Date() })
+        .where(eq(schema.payment.id, paymentId));
+      return confirmRegistration(tx, { registrationId });
     });
 
   it('expires a HOLD when its Batch completes; a payment settling afterwards is refunded in full, not confirmed', async () => {
@@ -517,7 +532,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
       const [edit, confirm, dateEdit] = await Promise.allSettled([
         editBatch(prisma, { tripId, batchId, actor, edits: { maxQuota: 2 } }),
-        prisma.$transaction((tx) => confirmRegistration(tx, { registrationId })),
+        db.transaction((tx) => confirmRegistration(tx, { registrationId })),
         editBatch(prisma, {
           tripId,
           batchId,
@@ -546,7 +561,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
       });
       const [edit, confirm] = await Promise.allSettled([
         editBatch(prisma, { tripId, batchId, actor: { userId: fundraiserId, assignments: [] }, edits: { minQuota: 2 } }),
-        prisma.$transaction((tx) => confirmRegistration(tx, { registrationId })),
+        db.transaction((tx) => confirmRegistration(tx, { registrationId })),
       ]);
       expect(confirm.status).toBe('fulfilled');
       expect(edit.status).toBe('rejected');

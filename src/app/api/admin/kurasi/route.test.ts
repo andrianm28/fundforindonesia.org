@@ -7,9 +7,7 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn({ tx: true })) },
-}));
+vi.mock('@/db', () => ({ db: { transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn({ tx: true })) } }));
 vi.mock('@/lib/home-curation', () => ({
   setCampaignFeatures: vi.fn(),
   setPrayerHighlights: vi.fn(),
@@ -100,7 +98,7 @@ describe('/api/admin/kurasi', () => {
   });
 
   it('PUT answers 409 when a concurrent save hit the same slot (unique violation, P2002)', async () => {
-    mockSetCampaigns.mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+    mockSetCampaigns.mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { cause: { code: '23505' } }));
     const res = await put({ slot: 'PILIHAN', ids: ['a'] });
 
     expect(res.status).toBe(409);

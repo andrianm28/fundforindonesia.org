@@ -4,7 +4,6 @@ import { getServerSession } from '@/lib/auth';
 import { and, count, eq, type SQL } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign as campaignTable, campaignUpdate, cancellationRequest, verificationRequest } from '@/db/schema';
-import { prisma } from '@/lib/prisma';
 import { effectiveStatus } from '@/lib/subject-guard';
 import { todayWibDate } from '@/lib/utils/date';
 import { SUBMITTABLE_STATUSES } from '@/lib/verification-submission';
@@ -83,7 +82,9 @@ export default async function ManageCampaignPage({ params }: PageProps) {
   const canRequestChange = status === 'ACTIVE';
 
   const [category, waitingChange, updateCount, waitingCancellation] = await Promise.all([
-    editable ? prisma.category.findUnique({ where: { slug: campaign.category }, select: { name: true } }) : null,
+    editable
+      ? db.query.category.findFirst({ where: (row, { eq }) => eq(row.slug, campaign.category), columns: { name: true } })
+      : null,
     canRequestChange
       ? countRows(
           verificationRequest,

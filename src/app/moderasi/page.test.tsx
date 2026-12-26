@@ -10,19 +10,7 @@ vi.mock("next/navigation", () => ({
   }),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    verificationRequest: {
-      count: vi.fn(),
-    },
-    bankAccountVerificationRequest: {
-      count: vi.fn(),
-    },
-    partnerOrganisation: {
-      findMany: vi.fn(),
-    },
-  },
-}));
+vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 import { render, screen, cleanup } from "@testing-library/react";
 import {
@@ -31,39 +19,42 @@ import {
   verificationRequestRow,
 } from "../../../tests/support/in-memory-campaign-db";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { count } from "drizzle-orm";
+import { verificationRequest } from "@/db/schema";
+import { statements } from "../../../tests/support/db-double";
 import ModerasiPage from "./page";
 
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockRequestCount = prisma.verificationRequest.count as unknown as Mock;
-const mockBankAccountRequestCount = prisma.bankAccountVerificationRequest.count as unknown as Mock;
-const mockOrganisationFindMany = prisma.partnerOrganisation.findMany as unknown as Mock;
+/** Each card's count, by the table it reads. */
+const totals: Record<string, number> = {};
+const read = (table: string) => statements.select.mock.calls.filter(([s]) => s.table === table);
+const mockOrganisationFindMany = statements.findMany;
 
 describe("ModerasiPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRequestCount.mockResolvedValue(0);
-    mockBankAccountRequestCount.mockResolvedValue(0);
+    for (const table of Object.keys(totals)) delete totals[table];
+    statements.select.mockImplementation(async ({ table }) => [{ total: totals[table] ?? 0 }]);
     mockOrganisationFindMany.mockResolvedValue([]);
   });
 
   it("answers 404 when unauthenticated", async () => {
     mockGetServerSession.mockResolvedValue(null);
     await expect(ModerasiPage()).rejects.toThrow("NEXT_NOT_FOUND");
-    expect(mockRequestCount).not.toHaveBeenCalled();
+    expect(statements.select).not.toHaveBeenCalled();
   });
 
   it("answers 404 for an ADMIN-ranked user who does not hold the Verifier assignment", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: "admin-1", assignments: [] } });
     await expect(ModerasiPage()).rejects.toThrow("NEXT_NOT_FOUND");
-    expect(mockRequestCount).not.toHaveBeenCalled();
+    expect(statements.select).not.toHaveBeenCalled();
   });
 
   it("renders for a user who holds the Verifier assignment", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: "mod-1", assignments: ["VERIFIER"] } });
     const result = await ModerasiPage();
     expect(result).toBeDefined();
-    expect(mockRequestCount).toHaveBeenCalledOnce();
+    expect(read("VerificationRequest")).toHaveLength(1);
   });
 
   it("counts only the PENDING Verification Requests as waiting for a Verifier", async () => {
@@ -83,7 +74,12 @@ describe("ModerasiPage", () => {
         verificationRequestRow({ id: "d1", campaignId: "d", outcome: "WITHDRAWN" }),
       ],
     });
-    mockRequestCount.mockImplementation((args) => db.prisma.verificationRequest.count(args));
+    // The page's own condition, evaluated over the in-memory rows.
+    statements.select.mockImplementation(async ({ table, where }) =>
+      table === "VerificationRequest"
+        ? await db.db.select({ total: count() }).from(verificationRequest).where(where)
+        : [{ total: 0 }],
+    );
 
     render(await ModerasiPage());
 
@@ -94,7 +90,7 @@ describe("ModerasiPage", () => {
 
   it("counts the PENDING Bank Account verification requests on the fourth card (ticket 16)", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: "mod-1", assignments: ["VERIFIER"] } });
-    mockBankAccountRequestCount.mockResolvedValue(3);
+    totals.BankAccountVerificationRequest = 3;
 
     render(await ModerasiPage());
 
@@ -109,7 +105,7 @@ describe("ModerasiPage", () => {
       {
         id: "partner-1",
         name: "Yayasan Contoh Peduli",
-        permits: [
+        fundraisingPermits: [
           {
             kinds: ["DONATION"],
             validFrom: new Date("2026-01-01T00:00:00Z"),

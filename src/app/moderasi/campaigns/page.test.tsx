@@ -19,25 +19,11 @@ const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../../tests/support/in-memory-campaign-db').makeCampaignDb>,
 }));
 
-// The page shows each Campaign's creator and target, which the in-memory
-// rows do not carry; they are filled in so the page can render.
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['VERIFIER'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    verificationRequest: {
-      findMany: async (args: object) =>
-        (await holder.db.prisma.verificationRequest.findMany(args)).map(
-          (row) => ({
-            ...row,
-            campaign: {
-              ...('campaign' in row ? row.campaign : null),
-              targetAmount: 1_000_000,
-              creator: { name: 'Budi', email: 'budi@test.com' },
-            },
-          }),
-        ),
-    },
+vi.mock('@/db', () => ({
+  get db() {
+    return holder.db.db;
   },
 }));
 
