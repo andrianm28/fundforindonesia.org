@@ -1,4 +1,6 @@
-import { prisma } from '@/lib/prisma';
+import { desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { paymentProviderSetting, user } from '@/db/schema';
 import { AdminPaymentProviderForm } from '@/components/admin/AdminPaymentProviderForm';
 import {
   getPaymentProvider,
@@ -38,7 +40,7 @@ export default async function AdminPaymentProvidersPage() {
   let activeMethods: readonly PaymentMethod[] = [];
   let activeProblem: string | null = null;
   try {
-    const active = await resolveActivePaymentProvider(prisma);
+    const active = await resolveActivePaymentProvider(db);
     activeName = active.provider.name;
     activeMethods = active.enabledMethods;
   } catch (error) {
@@ -46,12 +48,12 @@ export default async function AdminPaymentProvidersPage() {
     activeProblem = error.message;
   }
 
-  const history = await prisma.paymentProviderSetting.findMany({
-    orderBy: { setAt: 'desc' },
-    take: 1,
-    include: { setBy: { select: { name: true } } },
-  });
-  const last = history[0];
+  const [last] = await db
+    .select({ setAt: paymentProviderSetting.setAt, setByName: user.name })
+    .from(paymentProviderSetting)
+    .innerJoin(user, eq(user.id, paymentProviderSetting.setById))
+    .orderBy(desc(paymentProviderSetting.setAt))
+    .limit(1);
 
   const rows = PAYMENT_PROVIDER_NAMES.map((name) => {
     let methods: PaymentMethod[] = [];
@@ -84,7 +86,7 @@ export default async function AdminPaymentProvidersPage() {
         ) : (
           <p className="mt-2 text-xs text-gray-400">
             {last
-              ? `Terakhir diubah oleh ${last.setBy?.name ?? 'Admin'} pada ${new Date(last.setAt).toLocaleString('id-ID', {
+              ? `Terakhir diubah oleh ${last.setByName ?? 'Admin'} pada ${new Date(last.setAt).toLocaleString('id-ID', {
                   dateStyle: 'long',
                   timeStyle: 'short',
                   timeZone: 'Asia/Jakarta',

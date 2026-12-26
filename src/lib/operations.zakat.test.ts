@@ -4,9 +4,10 @@ import {
   InvalidOperationsError,
   OPERATIONS_KEY,
   resolveOperations,
-  setOperations,
   zakatSwitchedOn,
 } from './operations';
+import { setOperations } from './operations-write';
+import { settingsDrizzle } from '../../tests/support/settings-drizzle';
 
 /**
  * The zakat switch and settings (PKS pemenuhan 19, ADR 0028) live in the same
@@ -42,7 +43,7 @@ function fakeDb(initial?: unknown, orgs: Record<string, Org> = { 'org-1': LICENS
   const findUnique = vi.fn(async () => (row ? { ...row } : null));
   const orgFind = vi.fn(async ({ where }: { where: { id: string } }) => orgs[where.id] ?? null);
   return {
-    db: { siteSetting: { findUnique, create, updateMany }, partnerOrganisation: { findUnique: orgFind } } as never,
+    db: settingsDrizzle(() => ({ siteSetting: { findUnique, create, updateMany }, partnerOrganisation: { findUnique: orgFind } })),
     create,
     updateMany,
     stored: () => row?.value as { zakat: unknown } | undefined,
@@ -63,7 +64,7 @@ describe('zakat switch defaults', () => {
   });
 
   it('fails closed: an unreadable row means the module is off', async () => {
-    const db = { siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } } as never;
+    const db = settingsDrizzle(() => ({ siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } }));
     expect(await zakatSwitchedOn(db)).toBe(false);
   });
 });

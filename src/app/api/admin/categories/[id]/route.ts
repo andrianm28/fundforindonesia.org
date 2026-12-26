@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { count, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
+import { campaign, category as categoryTable } from '@/db/schema';
 import { parseCategoryChange } from '@/lib/categories';
 
 type Context = { params: Promise<{ id: string }> };
@@ -19,16 +22,20 @@ export const PATCH = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Nex
   const parsed = parseCategoryChange(await req.json().catch(() => undefined));
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
-  const category = await prisma.category.findUnique({ where: { id } });
+  const [category] = await db.select().from(categoryTable).where(eq(categoryTable.id, id));
   if (!category) return NextResponse.json({ error: 'Kategori tidak ditemukan.' }, { status: 404 });
 
   if (parsed.value.name !== undefined && parsed.value.name !== category.name) {
-    const clash = await prisma.category.findUnique({ where: { name: parsed.value.name } });
+    const [clash] = await db
+      .select({ id: categoryTable.id })
+      .from(categoryTable)
+      .where(eq(categoryTable.name, parsed.value.name));
     if (clash) return NextResponse.json({ error: 'Nama kategori sudah dipakai.' }, { status: 409 });
   }
 
   try {
-    const updated = await prisma.category.update({ where: { id }, data: parsed.value });
+    const [updated] = await db.update(categoryTable).set(parsed.value).where(eq(categoryTable.id, id)).returning();
+    if (!updated) throw new Error('No Category to update.');
     return NextResponse.json({ category: updated });
   } catch (error) {
     if (isUniqueViolation(error)) {
@@ -40,10 +47,11 @@ export const PATCH = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Nex
 
 export const DELETE = withHiddenAssignmentCheck(Assignment.ADMIN, async (_req: NextRequest, context?: Context) => {
   const { id } = await context!.params;
-  const category = await prisma.category.findUnique({ where: { id } });
+  const [category] = await db.select().from(categoryTable).where(eq(categoryTable.id, id));
   if (!category) return NextResponse.json({ error: 'Kategori tidak ditemukan.' }, { status: 404 });
 
-  const inUse = await prisma.campaign.count({ where: { category: category.slug } });
+  const [usage] = await db.select({ total: count() }).from(campaign).where(eq(campaign.category, category.slug));
+  const inUse = Number(usage!.total);
   if (inUse > 0) {
     return NextResponse.json(
       { error: `Kategori masih dipakai ${inUse} Campaign, jadi tidak bisa dihapus.` },
@@ -51,11 +59,7 @@ export const DELETE = withHiddenAssignmentCheck(Assignment.ADMIN, async (_req: N
     );
   }
 
-  await prisma.category.delete({ where: { id } });
+  const deleted = await db.delete(categoryTable).where(eq(categoryTable.id, id)).returning({ id: categoryTable.id });
+  if (deleted.length === 0) throw new Error('No Category to delete.');
   return new NextResponse(null, { status: 204 });
 });
-
-/** A unique-constraint race (Prisma P2002) between the pre-check and the write. */
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
-}

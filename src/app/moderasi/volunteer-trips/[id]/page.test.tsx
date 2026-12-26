@@ -7,17 +7,14 @@ vi.mock("next/navigation", () => ({
   }),
   useRouter: () => ({ refresh: vi.fn() }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { volunteerTrip: { findUnique: vi.fn() } },
-}));
+const { findFirst } = vi.hoisted(() => ({ findFirst: vi.fn() }));
+vi.mock("@/db", () => ({ db: { query: { volunteerTrip: { findFirst } } } }));
 
 import { render, screen, cleanup } from "@testing-library/react";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import ModerasiVolunteerTripPage, { dynamic } from "./page";
 
 const mockSession = getServerSession as unknown as Mock;
-const findUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
 
 function trip(overrides: Record<string, unknown> = {}) {
   return {
@@ -30,8 +27,8 @@ function trip(overrides: Record<string, unknown> = {}) {
     tripFeeAmount: 1_500_000,
     status: "SUBMITTED",
     fundraiserId: "fundraiser-1",
-    fundraiser: { name: "Siti Fundraiser" },
-    batches: [
+    user: { name: "Siti Fundraiser" },
+    volunteerBatches: [
       {
         id: "b1",
         startDate: new Date("2026-11-01T00:00:00Z"),
@@ -52,7 +49,7 @@ describe("ModerasiVolunteerTripPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: "verifier-1", assignments: ["VERIFIER"] } });
-    findUnique.mockResolvedValue(trip());
+    findFirst.mockResolvedValue(trip());
   });
   afterEach(cleanup);
 
@@ -66,7 +63,7 @@ describe("ModerasiVolunteerTripPage", () => {
   });
 
   it("is not found for an unknown Trip", async () => {
-    findUnique.mockResolvedValue(null);
+    findFirst.mockResolvedValue(undefined);
     await expect(renderPage("nope")).rejects.toThrow("NEXT_NOT_FOUND");
   });
 
@@ -85,14 +82,14 @@ describe("ModerasiVolunteerTripPage", () => {
   });
 
   it("hints that a Verifier does not decide their own Trip, and still leaves the rule to the server", async () => {
-    findUnique.mockResolvedValue(trip({ fundraiserId: "verifier-1" }));
+    findFirst.mockResolvedValue(trip({ fundraiserId: "verifier-1" }));
     await renderPage();
     expect(screen.getByText(/Trip milik Anda sendiri/)).toBeDefined();
     expect(screen.getByRole("button", { name: /Loloskan/ })).toBeDefined();
   });
 
   it("offers no decision on a Trip that is no longer Submitted", async () => {
-    findUnique.mockResolvedValue(trip({ status: "ACTIVE" }));
+    findFirst.mockResolvedValue(trip({ status: "ACTIVE" }));
     await renderPage();
     expect(screen.getByText(/tidak lagi menunggu keputusan/)).toBeDefined();
     expect(screen.queryByRole("button", { name: /Loloskan/ })).toBeNull();

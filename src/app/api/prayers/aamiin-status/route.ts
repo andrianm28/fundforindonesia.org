@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '@/db';
+import { aamiinMark } from '@/db/schema';
 import { readAamiinMarker } from '@/lib/aamiin';
 
 const MAX_IDS = 50;
@@ -21,9 +23,9 @@ export async function GET(request: NextRequest) {
   const marker = ids.length ? await readAamiinMarker(request) : null;
   if (!marker) return NextResponse.json({ given: [] }, { headers });
 
-  const rows = await prisma.aamiinMark.findMany({
-    where: { marker, prayerId: { in: ids } },
-    select: { prayerId: true },
-  });
+  const rows = await db
+    .select({ prayerId: aamiinMark.prayerId })
+    .from(aamiinMark)
+    .where(and(eq(aamiinMark.marker, marker), inArray(aamiinMark.prayerId, ids)));
   return NextResponse.json({ given: rows.map((r) => r.prayerId) }, { headers });
 }

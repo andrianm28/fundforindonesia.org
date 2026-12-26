@@ -6,7 +6,9 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
  * Registration page (/volunteer-trip/registrasi/[id]), ticket 36.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: { paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(null) } } }));
+// No Admin choice of provider: the environment's one is in force. `select` marks the stand-in as a Drizzle client.
+const settings = vi.hoisted(() => ({ findFirst: vi.fn(async () => undefined) }));
+vi.mock('@/db', () => ({ db: { select: vi.fn(), query: { paymentProviderSetting: settings } } }));
 const catalog = vi.hoisted(() => ({ getTripDetail: vi.fn() }));
 vi.mock('@/lib/volunteer/catalog', () => catalog);
 const view = vi.hoisted(() => ({ getVolunteerRegistration: vi.fn(), findOwnLiveRegistration: vi.fn() }));
@@ -65,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   payments.override = null;
+  settings.findFirst.mockClear();
   cleanup();
   vi.unstubAllEnvs();
 });
@@ -144,6 +147,7 @@ describe('Registration summary page', () => {
     render(await SummaryPage(summaryParams));
     fireEvent.click(screen.getByRole('button', { name: 'Daftar dan bayar' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(settings.findFirst).toHaveBeenCalledOnce();
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ paymentMethod: method });
   });
 

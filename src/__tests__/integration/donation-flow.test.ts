@@ -36,6 +36,14 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+// The webhook reaches the database through Drizzle; hand each statement to the
+// mocks above.
+vi.mock('@/db', async () => {
+  const { prisma } = await import('@/lib/prisma');
+  const { webhookDb } = await import('../../../tests/support/webhook-db');
+  return { db: webhookDb(prisma as never).db };
+});
+
 // Mock auth
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),

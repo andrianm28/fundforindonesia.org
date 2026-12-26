@@ -8,16 +8,14 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { abuseThreshold: { create: vi.fn(), findMany: vi.fn() } },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockCreate = prisma.abuseThreshold.create as unknown as Mock;
+const mockCreate = statements.insert;
 const URL = 'http://localhost:3000/api/admin/abuse-thresholds';
 
 function post(body: unknown): Promise<Response> {
@@ -28,7 +26,7 @@ describe('POST /api/admin/abuse-thresholds', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
-    mockCreate.mockImplementation(async ({ data }) => ({ id: 'threshold-1', ...data }));
+    mockCreate.mockImplementation(async ({ values }) => [{ id: 'threshold-1', ...values }]);
   });
 
   it('sets the limit as the acting Admin', async () => {
@@ -38,9 +36,12 @@ describe('POST /api/admin/abuse-thresholds', () => {
     expect(await res.json()).toMatchObject({
       threshold: { kind: 'CAMPAIGN_REVIEW_GROSS', value: 250_000_000, setById: 'admin-1' },
     });
-    expect(mockCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({ kind: 'CAMPAIGN_REVIEW_GROSS', value: 250_000_000, setById: 'admin-1' }),
-    });
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        table: 'AbuseThreshold',
+        values: expect.objectContaining({ kind: 'CAMPAIGN_REVIEW_GROSS', value: 250_000_000, setById: 'admin-1' }),
+      }),
+    );
   });
 
   it('sets the Active Campaign count like any other limit', async () => {
