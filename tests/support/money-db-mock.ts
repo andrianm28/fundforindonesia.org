@@ -9,8 +9,9 @@ import { PgDialect } from 'drizzle-orm/pg-core';
  * `$queryRaw` with its text, and `transaction` the fake's `$transaction`.
  *
  * It reads only `=`, `<>`, `in`, `is null` and `is not null` joined by `and`,
- * and throws on anything else, so a new condition cannot be silently ignored.
- * The real statements are proven on a real Postgres (the *.real-db.test.ts of
+ * and throws on anything else, or on a column named twice, so a new condition
+ * cannot be silently ignored. It does not check ordering, limits or rollback:
+ * the real statements are proven on a real Postgres (the *.real-db.test.ts of
  * each command).
  */
 
@@ -20,13 +21,14 @@ type Fake = Record<string, any>;
 const dialect = new PgDialect();
 
 /** The condition as the `where` object the fakes compare. */
-export function whereOf(condition: SQL | undefined): Record<string, unknown> {
+function whereOf(condition: SQL | undefined): Record<string, unknown> {
   if (!condition) return {};
   const { sql, params } = dialect.sqlToQuery(condition);
   const value = (placeholder: string) => params[Number(placeholder.slice(1)) - 1];
   const term = /"\w+"\."(\w+)" (?:(=|<>) (\$\d+)|in \(([$\d, ]+)\)|is (not )?null)/g;
   const where: Record<string, unknown> = {};
   for (const [, column, operator, one, list, not] of Array.from(sql.matchAll(term))) {
+    if (column! in where) throw new Error(`money-db-mock: two conditions on ${column}: ${sql}`);
     where[column!] = operator
       ? operator === '=' ? value(one!) : { not: value(one!) }
       : list ? { in: list.split(', ').map(value) } : not ? { not: null } : null;
@@ -106,20 +108,23 @@ function client(fake: () => Fake, inTransaction: boolean): Fake {
     query: relational,
     select: select(false),
     selectDistinct: select(true),
-    insert: (table: Table) => ({
-      values: (data: unknown) => {
-        const run = () =>
-          refused(async () => {
-            const model = fake()[modelOf(table)];
-            if (Array.isArray(data)) {
-              await model.createMany({ data });
-              return data as unknown[];
-            }
-            return [await model.create({ data })];
-          });
-        return { returning: () => lazy(run), ...lazy(run) };
-      },
-    }),
+    insert: (table: Table) => {
+      if (!inTransaction) throw new Error('this INSERT belongs in the transaction');
+      return {
+        values: (data: unknown) => {
+          const run = () =>
+            refused(async () => {
+              const model = fake()[modelOf(table)];
+              if (Array.isArray(data)) {
+                await model.createMany({ data });
+                return data as unknown[];
+              }
+              return [await model.create({ data })];
+            });
+          return { returning: () => lazy(run), ...lazy(run) };
+        },
+      };
+    },
     update: (table: Table) => {
       if (!inTransaction) throw new Error('this UPDATE belongs in the transaction');
       return {

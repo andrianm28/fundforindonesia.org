@@ -239,7 +239,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer commands -- against real 
   it('lets one of two Admins at once decide, one way only', async () => {
     for (const [tag, second] of [['two-a', 'approve'], ['two-b', 'reject']] as const) {
       const id = await requested(await pair(tag, 30), `<${tag}>`);
-      const answers = await Promise.all([
+      // The transfer's own row: a rejection takes no Campaign lock.
+      const answers = await atOnce('CampaignTransfer', [id], () => [
         decideAs('a2', id, { decision: 'approve' }),
         decideAs('a3', id, { decision: second, reason: 'x' }),
       ]);
@@ -250,10 +251,10 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer commands -- against real 
   });
 
   /** Holds the rows' locks until `count` commands wait on them, so they really do overlap. */
-  async function atOnce(ids: string[], commands: () => Array<Promise<{ status: number; body: Body }>>) {
+  async function atOnce(table: 'Campaign' | 'CampaignTransfer', ids: string[], commands: () => Array<Promise<{ status: number; body: Body }>>) {
     const client = await world.pool.connect();
     await client.query('BEGIN');
-    await client.query('SELECT id FROM "Campaign" WHERE id = ANY($1) FOR UPDATE', [ids]);
+    await client.query(`SELECT id FROM "${table}" WHERE id = ANY($1) FOR UPDATE`, [ids]);
     const running = commands();
     const waiting = await blockedStatements(world.pool, running.length, Promise.race(running));
     await client.query('COMMIT');
@@ -272,7 +273,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer commands -- against real 
       id: 'back', sourceId: targetId, targetId: sourceId, amount: 100, reason: 'x', requestedById: 'a1',
     });
 
-    const answers = await atOnce([sourceId, targetId], () => [
+    const answers = await atOnce('Campaign', [sourceId, targetId], () => [
       decideAs('a2', id, { decision: 'approve' }),
       decideAs('a3', 'back', { decision: 'approve' }),
     ]);
@@ -297,7 +298,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer commands -- against real 
       actor
         .run('a3', () => decideContribution(post('/x', { decision: 'reverse', reason: 'x' }), params))
         .then(async (response) => ({ status: response.status, body: await response.json() }));
-    const [transferred, reversed] = await atOnce([ids.sourceId], () => [decideAs('a2', id, { decision: 'approve' }), reverse()]);
+    const [transferred, reversed] = await atOnce('Campaign', [ids.sourceId], () => [decideAs('a2', id, { decision: 'approve' }), reverse()]);
 
     expect([transferred!.status, reversed!.status].sort()).toEqual([200, 409]);
     const balance = await world.pool.query(

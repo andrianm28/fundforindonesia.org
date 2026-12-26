@@ -8,7 +8,8 @@ import { PgDialect } from 'drizzle-orm/pg-core';
  * what was written and under which condition. Statements outside `transaction`
  * go to the top-level mocks, those inside to the transaction's. A write stamp
  * (createdAt, updatedAt, checkedAt) is left out of `data`. A condition it
- * cannot read throws. The SQL itself is proven on a real Postgres
+ * cannot read, or a column named twice, throws. It does not check ordering,
+ * limits or rollback: the SQL itself is proven on a real Postgres
  * (payouts.real-db.test.ts).
  */
 type Args = Record<string, unknown>;

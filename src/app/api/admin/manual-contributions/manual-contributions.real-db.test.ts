@@ -304,7 +304,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Manual Contribution commands -- against rea
     expect((await ledger(id)).length).toBe(2);
   });
 
-  /** Holds the subject's row lock until both commands are waiting on it, so they really do overlap. */
+  /** Holds one row's lock (the subject's, or the contribution's own) until both commands are waiting on it, so they really do overlap. */
   async function atOnce(lock: string, commands: () => Array<Promise<{ status: number; body: Body }>>) {
     const holderClient = await world.pool.connect();
     await holderClient.query('BEGIN');
@@ -339,11 +339,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Manual Contribution commands -- against rea
 
   it('settles an approval against a rejection at once, one way only', async () => {
     const id = await recorded({ campaignId: 'race' });
-    const answers = await Promise.all([
+    // The contribution's own row: a rejection takes no Campaign lock.
+    const answers = await atOnce(`SELECT id FROM "ManualContribution" WHERE id = '${id}' FOR UPDATE`, () => [
       decideAs('a2', id, { decision: 'approve' }),
       decideAs('a3', id, { decision: 'reject', reason: 'x' }),
     ]);
-    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409]);
+    expect(answers).toEqual([200, 409]);
     const row = await contribution(id);
     expect((await ledger(id)).length).toBe(row!.status === 'APPROVED' ? 2 : 0);
   });

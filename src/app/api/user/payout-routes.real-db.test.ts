@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -14,6 +15,7 @@ import {
   user,
   volunteerTrip,
 } from '@/db/schema';
+import type { PrismaClient } from '@/generated/prisma/client';
 import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer } from '@/lib/mail';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
@@ -34,6 +36,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
   }
 
   let world: RealDrizzleDb;
+  let prisma: PrismaClient;
   const logged: unknown[] = [];
   const answers: string[] = [];
 
@@ -45,7 +48,10 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
       vi.spyOn(console, method).mockImplementation((...args) => void logged.push(args));
     }
     world = await createRealDrizzleDb('payout_routes');
+    const { PrismaClient: Client } = await import('@/generated/prisma/client');
+    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     vi.doMock('@/db', () => ({ db: world.db }));
+    vi.doMock('@/lib/prisma', () => ({ prisma }));
     const { db } = world;
 
     await db.insert(user).values(
@@ -77,6 +83,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
       { ...base, id: 'sandbox', campaignId: 'camp', sandbox: true, createdAt: new Date('2026-10-08') },
       { ...base, id: 'old', campaignId: 'camp', status: 'COMPLETED', createdAt: new Date('2026-10-01') },
       { ...base, id: 'new', campaignId: 'camp', status: 'DRAFT', createdAt: new Date('2026-10-02') },
+      { ...base, id: 'trip-old', volunteerTripId: 'trip', createdAt: new Date('2026-10-02') },
       { ...base, id: 'trip-payout', volunteerTripId: 'trip', createdAt: new Date('2026-10-03') },
       { ...base, id: 'trip-other', volunteerTripId: 'trip2', requestedById: 'other', createdAt: new Date('2026-10-04') },
       { ...base, id: 'trip-sandbox', volunteerTripId: 'trip', sandbox: true, createdAt: new Date('2026-10-05') },
@@ -87,7 +94,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
           ['doc-b', 'new', '2026-10-02'],
           ['doc-a', 'new', '2026-10-01'],
           ['doc-other', 'other-campaign', '2026-10-01'],
-          ['doc-trip', 'trip-payout', '2026-10-01'],
+          ['doc-trip', 'trip-payout', '2026-10-02'],
+          ['doc-trip-first', 'trip-payout', '2026-10-01'],
         ] as const
       ).map(([id, payoutId, day]) => ({
         id, payoutId, uploadedById: 'fundraiser', label: id, contentType: 'application/pdf', sizeBytes: 3,
@@ -114,6 +122,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
   afterAll(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    await prisma?.$disconnect();
     await world?.drop();
   });
 
@@ -165,7 +174,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
     expect(body.payouts).toEqual([
       {
         id: 'trip-payout', amount: 10, description: 'd', status: 'DRAFT', supportingNote: null, revisionReason: null,
-        createdAt: '2026-10-03T00:00:00.000Z', approvedAt: null, completedAt: null, documents: [doc('doc-trip', '2026-10-01')],
+        createdAt: '2026-10-03T00:00:00.000Z', approvedAt: null, completedAt: null,
+        documents: [doc('doc-trip-first', '2026-10-01'), doc('doc-trip', '2026-10-02')],
+      },
+      {
+        id: 'trip-old', amount: 10, description: 'd', status: 'DRAFT', supportingNote: null, revisionReason: null,
+        createdAt: '2026-10-02T00:00:00.000Z', approvedAt: null, completedAt: null, documents: [],
       },
     ]);
     expect(body.bankAccounts.map((a: { id: string }) => a.id)).toEqual(['bank-b', 'bank-a']);

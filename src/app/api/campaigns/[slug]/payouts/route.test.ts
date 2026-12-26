@@ -14,22 +14,15 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
-// The escrow sweep the route runs first is on Drizzle; its statements reach the
-// same mocks.
-vi.mock('@/db', async () => {
-  const { prisma } = await import('@/lib/prisma');
-  const { escrowDb } = await import('../../../../../../tests/support/escrow-db');
-  return { db: escrowDb(prisma) };
-});
-
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
+// The escrow sweep the route runs first reaches the same mocks as the request.
 vi.mock('@/db', async () => {
-  const { payoutDb } = await import('../../../../../../tests/support/payout-db-mock');
+  const { payoutRouteDb } = await import('../../../../../../tests/support/escrow-db');
   const { prisma } = await import('@/lib/prisma');
-  return { db: payoutDb(prisma) };
+  return { db: payoutRouteDb(prisma) };
 });
 
 import { prisma } from '@/lib/prisma';

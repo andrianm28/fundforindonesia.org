@@ -12,6 +12,7 @@ import * as schema from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { endPool } from '../../../tests/support/end-pool';
+import { blockedStatements } from '../../../tests/support/lock-wait';
 
 /**
  * Organisation team members against a REAL Postgres (ticket E4; owner decision
@@ -672,7 +673,7 @@ describe.skipIf(!DATABASE_URL)('organisation team members -- against real Postgr
           acceptDone = true;
           return r;
         });
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        expect(await blockedStatements(pool, 1, acceptPromise)).toHaveLength(1);
         expect(acceptDone).toBe(false);
       });
       expect((await acceptPromise!).status).toBe(200);

@@ -336,8 +336,17 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     // The loser stops at its claim; it never reaches the ledger.
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const [a, b] = await Promise.all([escrow.releaseMaturedEscrow(), escrow.releaseMaturedEscrow()]);
+    // Both sweeps have listed the three Payments once they wait on the Campaign.
+    const holder = await real.pool.connect();
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM "Campaign" WHERE id = $1 FOR UPDATE', [campaignId]);
+    const sweeps = Promise.all([escrow.releaseMaturedEscrow(), escrow.releaseMaturedEscrow()]);
+    const waiting = await blockedStatements(real.pool, 2, sweeps);
+    await holder.query('COMMIT');
+    holder.release();
+    const [a, b] = await sweeps;
 
+    expect(waiting).toHaveLength(2);
     expect(a.releasedCount + b.releasedCount).toBe(3);
     expect(log).not.toHaveBeenCalled();
     log.mockRestore();

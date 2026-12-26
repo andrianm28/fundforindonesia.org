@@ -89,13 +89,11 @@ export interface SubmitUsageReportParams {
  * this function owns is the Payout's own status, the one-report-per-Payout
  * rule, and the shape and arithmetic of the report.
  *
- * One transaction wraps the whole read-then-write so a second
- * submission racing in cannot both pass the `usageReport` check: the schema's
- * own unique index on `UsageReport.payoutId` is the backstop if it ever
- * did, and would surface as a unique-constraint error rather than this typed
- * one -- acceptable because that only happens if two requests interleave
- * inside the same transaction's read/write gap, which Postgres's default
- * isolation does not allow for a row this function itself just read.
+ * The read and the write share one transaction, but that does not serialise two
+ * submissions: under Postgres's default READ COMMITTED both can read no report
+ * and both go on to insert. The unique index on `UsageReport.payoutId` is what
+ * keeps it to one; the second gets that unique violation, not the typed
+ * UsageReportAlreadyExistsError.
  */
 export async function submitUsageReport(
   db: Database,

@@ -79,7 +79,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer screen -- against real Po
     ]);
 
     const page = await render();
-    expect([...page.matchAll(/form (p-[a-z]+) actor a2 requester a1/g)].map((m) => m[1])).toEqual(['p-early', 'p-late']);
+    expect(page).toMatch(/<h1[^>]*>Transfer antar Campaign<\/h1>/);
+    expect([...page.matchAll(/form ([\w-]+) actor a2 requester a1/g)].map((m) => m[1])).toEqual(['p-early', 'p-late']);
     const pending = rowWith(page, 'alasan p-early');
     for (const text of ['Wakaf Sumur A', 'Wakaf Sumur B', 'Wakaf', 'Rp1.500.000', 'Nama a1']) {
       expect(pending).toContain(text);

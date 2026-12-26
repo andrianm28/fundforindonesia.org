@@ -474,8 +474,8 @@ export async function releaseMaturedEscrow(
         );
 
         // Claim this payment before posting anything. Whichever of two
-        // concurrent sweeps commits this update first wins; the other sees
-        // count 0 and stops here, before ever posting a ledger entry. Kept
+        // concurrent sweeps commits this update first wins; the other gets
+        // no row back and stops here, before ever posting a ledger entry. Kept
         // rather than left to the ledger's claim index (prd-compliance 28b):
         // the index would refuse the second post anyway, but only by failing
         // this transaction, which a sweep would log as a broken payment.
