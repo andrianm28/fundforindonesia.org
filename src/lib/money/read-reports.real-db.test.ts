@@ -36,9 +36,10 @@ import { listZakatDistributions, zakatPosition } from '@/lib/zakat-distributions
 
 /**
  * The reports that only read money, on a real Postgres. Every literal below was
- * recorded from the Prisma readers over these same rows. Each condition of a
- * reader has a row here that dropping it would let in. The process runs ahead
- * of UTC so a date bound in local time would move a row across its boundary.
+ * recorded from the Prisma readers over these same rows. Beside the counted rows
+ * sit decoys that a reader's conditions keep out (not every condition has one).
+ * The process runs ahead of UTC so a date bound in local time would move a row
+ * across its boundary.
  */
 process.env.TZ = 'Asia/Jakarta';
 
@@ -373,9 +374,9 @@ describe.skipIf(!TEST_DATABASE_URL)('money reports -- against real Postgres', ()
     `);
     expect(await zakatPosition(world.db, 'org-z')).toMatchInlineSnapshot(`
       {
-        "distributed": 2100,
+        "distributed": 2400,
         "received": 62300,
-        "remaining": 60200,
+        "remaining": 59900,
       }
     `);
     expect(await zakatPosition(empty.db, 'org-z')).toEqual({ received: 0, distributed: 0, remaining: 0 });
@@ -413,6 +414,18 @@ describe.skipIf(!TEST_DATABASE_URL)('money reports -- against real Postgres', ()
           "note": null,
           "recipientSummary": "s",
           "recordedAt": 2026-11-05T00:00:00.000Z,
+          "recordedBy": {
+            "name": "Ana",
+          },
+        },
+        {
+          "amount": 300,
+          "asnaf": "FAKIR",
+          "distributedAt": 2026-11-01T00:00:00.000Z,
+          "id": "zd-4",
+          "note": null,
+          "recipientSummary": "s",
+          "recordedAt": 2026-11-04T00:00:00.000Z,
           "recordedBy": {
             "name": "Ana",
           },
@@ -564,6 +577,9 @@ async function seed(url: string): Promise<void> {
       ['zd-1', 'org-z', 500, '2026-11-01', '2026-11-05'],
       ['zd-2', 'org-z', 700, '2026-11-03', '2026-11-03'],
       ['zd-3', 'org-z', 900, '2026-11-01', '2026-11-06'],
+      // Same day as zd-1 and zd-3, inserted last but recorded first: neither
+      // insertion order nor its reverse is the expected one.
+      ['zd-4', 'org-z', 300, '2026-11-01', '2026-11-04'],
       ['zd-x', 'org-other', 1_100, '2026-11-02', '2026-11-02'],
     ].map(([id, organisationId, amount, distributedAt, recordedAt]) => ({
       id: id as string, organisationId: organisationId as string, amount: amount as number,
@@ -634,6 +650,13 @@ function ledgerRows(): Array<typeof ledgerEntry.$inferInsert> {
   // Old enough and rich enough to be dormant, but a Demo Campaign.
   post('2026-08-01T00:00:00Z', () => ledger.manualContribution({ manualContributionId: 'mc-demo', campaignId: 'c-demo', amount: 9_000 }));
   post('2026-11-16T00:00:00Z', () => ledger.payoutInstruction({ payoutId: 'po-zero', campaignId: 'c-zero', amount: 6_000 }));
+  // A beta Refund's legs that carry no sandbox stamp are still left out.
+  post('2026-08-05T00:00:00Z', () => ledger.refundRequest({ refundId: 'r-beta', campaignId: 'c-jabar', amount: 7_000, source: 'CAMPAIGN_BALANCE', platformFeePortion: 175, providerFeePortion: 105 }));
+  // Sandbox-stamped legs naming a counted Payment, Refund and Payout.
+  post('2026-08-06T00:00:00Z', () => ledger.settle({ paymentId: 'pay-jabar', campaignId: 'c-jabar', gross: 33_000, ...fees }), { sandbox: true });
+  post('2026-08-06T00:00:00Z', () => ledger.refundRequest({ refundId: 'r-done', campaignId: 'c-bali', amount: 34_000, source: 'ESCROW_HOLD', platformFeePortion: 850, providerFeePortion: 510 }), { sandbox: true });
+  post('2026-08-06T00:00:00Z', () => ledger.refundApproval({ refundId: 'r-done', campaignId: 'c-bali', amount: 34_000, source: 'ESCROW_HOLD', shortfall: 1_300 }), { sandbox: true });
+  post('2026-08-06T00:00:00Z', () => ledger.payoutInstruction({ payoutId: 'po-done', campaignId: 'c-jabar', amount: 35_000 }), { sandbox: true });
   post('2026-12-31T17:00:00.000Z', () => ledger.settle({ paymentId: 'pay-jabar', campaignId: 'c-jabar', gross: 16_000, ...fees }));
 
   let start = 0;

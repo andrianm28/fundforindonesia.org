@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull, notExists, or, type SQL } from 'drizzle-orm';
-import { noneOf } from '@/db/any-of';
+import { anyOf, noneOf } from '@/db/any-of';
 import { isDrizzle, type DrizzleReader } from '@/db/reader';
 import { donation, ledgerEntry, payment, refund } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
@@ -132,7 +132,7 @@ export async function ledgerWithoutUncountedPayments(
   const refunds = await db
     .select({ id: refund.id })
     .from(refund)
-    .where(inArray(refund.paymentId, paymentIds));
+    .where(anyOf(refund.paymentId, paymentIds));
   return and(
     or(isNull(ledgerEntry.paymentId), noneOf(ledgerEntry.paymentId, paymentIds)),
     or(isNull(ledgerEntry.refundId), noneOf(ledgerEntry.refundId, refunds.map((r) => r.id))),

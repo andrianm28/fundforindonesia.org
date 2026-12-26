@@ -55,6 +55,9 @@ export class ZakatDistributionExceedsReceivedError extends Error {
 
 type Db = Pick<PrismaClient, "donation" | "refund" | "zakatDistribution">;
 
+/** The Refunds that take money back from the muzaki's zakat. */
+const REFUNDED_STATUSES: Array<"APPROVED" | "PROCESSING" | "COMPLETED"> = ["APPROVED", "PROCESSING", "COMPLETED"];
+
 /**
  * The three sums of zakatPosition: received, refunded and distributed. A Refund
  * hands money back to the muzaki, and Donation.paymentStatus stays "confirmed"
@@ -71,7 +74,7 @@ async function zakatSums(db: Db | DrizzleReader, organisationId: string): Promis
       }),
       db.refund.aggregate({
         where: {
-          status: { in: ["APPROVED", "PROCESSING", "COMPLETED"] },
+          status: { in: REFUNDED_STATUSES },
           payment: { ...countedPaymentWhere(), donation: { campaign: zakatOf } },
         },
         _sum: { amount: true },
@@ -104,7 +107,7 @@ async function zakatSums(db: Db | DrizzleReader, organisationId: string): Promis
       .innerJoin(payment, eq(payment.id, refund.paymentId))
       .innerJoin(donation, eq(donation.id, payment.donationId))
       .innerJoin(campaign, eq(campaign.id, donation.campaignId))
-      .where(and(inArray(refund.status, ["APPROVED", "PROCESSING", "COMPLETED"]), countedPaymentCondition(), zakatOf)),
+      .where(and(inArray(refund.status, REFUNDED_STATUSES), countedPaymentCondition(), zakatOf)),
     db
       .select({ total: sum(zakatDistribution.amount) })
       .from(zakatDistribution)

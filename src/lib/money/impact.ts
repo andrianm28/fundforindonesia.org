@@ -333,7 +333,7 @@ export async function impactBreakdown(
     // lists below are what makes that attribution possible.
     // Only the Payments that count (src/lib/money/counted-payment.ts): sandbox
     // (beta) Payments are always out of every
-    // figure below, and `campaignPoolRows` leaves their legs out to match.
+    // figure below, and `campaignPools` leaves their legs out to match.
     const payments = await tx
       .select({ id: payment.id })
       .from(payment)
