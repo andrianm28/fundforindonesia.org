@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { chargeDonation } from './donation-charge';
+import { checkoutDbOver } from '../../../tests/support/checkout-db-mock';
 import type { PaymentProvider } from '@/lib/payments';
 import { UnknownPaymentProviderError } from '@/lib/payments/provider-names';
 import { verifyPaymentResultToken } from './payment-result-token';
@@ -44,7 +45,7 @@ describe('chargeDonation', () => {
     const provider = makeProvider();
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -75,7 +76,7 @@ describe('chargeDonation', () => {
     const db = makeDb({ escrowHoldSetting: { findFirst } });
     const charge = (category: string) =>
       chargeDonation({
-        db: db as never,
+        db: checkoutDbOver(() => db) as never,
         provider: makeProvider(),
         campaign: { ...CAMPAIGN, category },
         donationId: 'donation-1',
@@ -95,7 +96,7 @@ describe('chargeDonation', () => {
     const charge = async () => {
       const db = makeDb();
       await chargeDonation({
-        db: db as never,
+        db: checkoutDbOver(() => db) as never,
         provider: makeProvider(),
         campaign: CAMPAIGN,
         donationId: 'donation-1',
@@ -122,7 +123,7 @@ describe('chargeDonation', () => {
       const db = makeDb({ campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount }) } });
       const provider = makeProvider();
       const result = await chargeDonation({
-        db: db as never,
+        db: checkoutDbOver(() => db) as never,
         provider,
         campaign: CAMPAIGN,
         donationId: 'donation-1',
@@ -146,7 +147,7 @@ describe('chargeDonation', () => {
     const provider = makeProvider({ method: 'qris_redirect' });
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -164,7 +165,7 @@ describe('chargeDonation', () => {
     const provider = makeProvider({ createCharge: vi.fn().mockRejectedValue(new Error('network down')) });
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -185,7 +186,7 @@ describe('chargeDonation', () => {
       });
 
       await chargeDonation({
-        db: makeDb() as never,
+        db: checkoutDbOver(() => makeDb()) as never,
         provider,
         campaign: CAMPAIGN,
         donationId: 'donation-1',
@@ -217,7 +218,7 @@ describe('chargeDonation', () => {
     });
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -238,7 +239,7 @@ describe('chargeDonation', () => {
     const provider = makeProvider();
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -267,7 +268,7 @@ describe('chargeDonation', () => {
       const provider = makeProvider({ name });
 
       const result = await chargeDonation({
-        db: db as never,
+        db: checkoutDbOver(() => db) as never,
         provider,
         campaign: CAMPAIGN,
         donationId: 'donation-1',
@@ -298,7 +299,7 @@ describe('chargeDonation', () => {
 
     await expect(
       chargeDonation({
-        db: db as never,
+        db: checkoutDbOver(() => db) as never,
         provider,
         campaign: CAMPAIGN,
         donationId: 'donation-1',
@@ -316,7 +317,7 @@ describe('chargeDonation', () => {
     const db = makeDb({ payment: { create: vi.fn().mockRejectedValue(new Error('connection reset')) } });
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider: makeProvider(),
       campaign: CAMPAIGN,
       donationId: 'donation-1',
@@ -343,7 +344,7 @@ describe('chargeDonation', () => {
     const provider = makeProvider();
 
     const result = await chargeDonation({
-      db: db as never,
+      db: checkoutDbOver(() => db) as never,
       provider,
       campaign: CAMPAIGN,
       donationId: 'donation-1',

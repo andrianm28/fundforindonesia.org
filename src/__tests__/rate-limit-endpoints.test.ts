@@ -11,7 +11,7 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/prisma', () => ({
-  prisma: { siteSetting: { findUnique: vi.fn().mockResolvedValue(null) }, campaign: { findUnique: vi.fn() } },
+  prisma: {},
 }));
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn() }));
 vi.mock('@/db', async () => ({ db: (await import('../../tests/support/db-double')).dbDouble }));
@@ -27,7 +27,6 @@ vi.mock('fs/promises', async (importOriginal) => {
   return { ...actual, default: { ...actual, mkdir, writeFile }, mkdir, writeFile };
 });
 
-import { prisma } from '@/lib/prisma';
 import { db } from '@/db';
 import { statements } from '../../tests/support/db-double';
 import { consumeRateLimit } from '@/lib/rate-limit';
@@ -42,7 +41,7 @@ import { GET as getConsent, POST as postConsent } from '@/app/api/user/consent/r
 
 const consume = consumeRateLimit as unknown as Mock;
 const session = getServerSession as unknown as Mock;
-const campaignFind = prisma.campaign.findUnique as unknown as Mock;
+const campaignFind = statements.findFirst as unknown as Mock;
 const userFind = statements.select as unknown as Mock;
 const mockedWrite = writeFile as unknown as Mock;
 
@@ -98,12 +97,19 @@ describe('POST /api/donations, guest', () => {
     title: 't',
     kind: 'DONATION',
     category: 'kesehatan',
-    collectingEntity: { permits: [{ kinds: ['DONATION'], validFrom: new Date('2020-01-01T00:00:00Z'), validTo: new Date('2099-12-31T00:00:00Z') }] },
+    partnerOrganisation: {
+      id: 'org',
+      name: 'Org',
+      fundraisingPermits: [{ kinds: ['DONATION'], validFrom: new Date('2020-01-01T00:00:00Z'), validTo: new Date('2099-12-31T00:00:00Z') }],
+      kindAuthorisations: [],
+    },
   };
+  const campaignIs = (row: unknown) =>
+    campaignFind.mockImplementation(async (table: string) => (table === 'campaign' ? row : undefined));
 
   it('answers 429 over the limit, counted per client address', async () => {
     consume.mockResolvedValue(LIMITED);
-    campaignFind.mockResolvedValue(activeCampaign);
+    campaignIs(activeCampaign);
     const res = await donate(json('/api/donations', body));
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('42');
@@ -112,17 +118,21 @@ describe('POST /api/donations, guest', () => {
 
   it('does not count a signed-in Donor', async () => {
     session.mockResolvedValue({ user: { id: 'user-1' } });
-    campaignFind.mockResolvedValue(null);
+    campaignIs(undefined);
     await donate(json('/api/donations', body));
     expect(consume).not.toHaveBeenCalled();
   });
 
   it('fails open when the limiter is down', async () => {
     consume.mockRejectedValue(new Error('db down'));
-    campaignFind.mockResolvedValue(activeCampaign);
-    const res = await donate(json('/api/donations', body));
+    campaignIs(activeCampaign);
+    // The default provider with its key, and a method it serves, so the request gets past every gate.
+    vi.stubEnv('PAYMENT_PROVIDER', 'mock');
+    vi.stubEnv('MOCK_MIDTRANS_SERVER_KEY', String(process.pid));
+    const res = await donate(json('/api/donations', { ...body, paymentMethod: 'bank_transfer' }));
     expect(res.status).not.toBe(429);
     expect(res.status).not.toBe(503);
+    vi.unstubAllEnvs();
   });
 });
 

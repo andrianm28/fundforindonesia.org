@@ -1,3 +1,6 @@
+import { and, desc, eq } from 'drizzle-orm';
+import { isDrizzle, type DrizzleReader } from '@/db/reader';
+import { escrowHoldSetting } from '@/db/schema';
 import type { EscrowHoldScope, PrismaClient } from '@/generated/prisma/client';
 import { ESCROW_HOLD_DAYS } from './escrow';
 
@@ -27,6 +30,20 @@ export class InvalidEscrowHoldError extends Error {
   }
 }
 
+/** The latest setting of one scope, newest id first when two were set at the same instant. */
+function latestHold(db: ReadDb | DrizzleReader, where: { scope: 'DEFAULT' } | { scope: 'CATEGORY'; category: string }) {
+  if (!isDrizzle(db)) {
+    return db.escrowHoldSetting.findFirst({ where, orderBy: [{ setAt: 'desc' }, { id: 'desc' }] });
+  }
+  return db.query.escrowHoldSetting.findFirst({
+    where: and(
+      eq(escrowHoldSetting.scope, where.scope),
+      'category' in where ? eq(escrowHoldSetting.category, where.category) : undefined,
+    ),
+    orderBy: [desc(escrowHoldSetting.setAt), desc(escrowHoldSetting.id)],
+  });
+}
+
 /**
  * The hold length a Payment created now would freeze: the Category override
  * when one is set, else the Admin default, else the ESCROW_HOLD_DAYS fallback.
@@ -34,18 +51,16 @@ export class InvalidEscrowHoldError extends Error {
  * Campaign scope). `category` is omitted for a Trip Fee, which has none.
  * Reads the LATEST row for each scope+key, since rows are append-only.
  */
-export async function resolveEscrowHoldDays(db: ReadDb, params: { category?: string | null } = {}): Promise<number> {
+export async function resolveEscrowHoldDays(
+  db: ReadDb | DrizzleReader,
+  params: { category?: string | null } = {},
+): Promise<number> {
   // Trimmed like setEscrowHoldSetting trims what it stores, so a Category with
   // stray whitespace still finds its override.
   const category = params.category?.trim();
   const [categoryRow, defaultRow] = await Promise.all([
-    category
-      ? db.escrowHoldSetting.findFirst({
-          where: { scope: 'CATEGORY', category },
-          orderBy: [{ setAt: 'desc' }, { id: 'desc' }],
-        })
-      : Promise.resolve(null),
-    db.escrowHoldSetting.findFirst({ where: { scope: 'DEFAULT' }, orderBy: [{ setAt: 'desc' }, { id: 'desc' }] }),
+    category ? latestHold(db, { scope: 'CATEGORY', category }) : Promise.resolve(null),
+    latestHold(db, { scope: 'DEFAULT' }),
   ]);
   return categoryRow?.days ?? defaultRow?.days ?? ESCROW_HOLD_DAYS;
 }
