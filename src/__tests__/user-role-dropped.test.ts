@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
+import { getTableColumns } from 'drizzle-orm';
 import { describe, it, expect } from 'vitest';
-import * as client from '@/generated/prisma/client';
-import { Prisma } from '@/generated/prisma/client';
+import * as enums from '@/db/enums';
+import { user } from '@/db/schema';
 
 /**
  * The retired User columns and the Role enum are gone (retire-role-hierarchy
@@ -12,12 +13,12 @@ import { Prisma } from '@/generated/prisma/client';
  */
 describe('the dropped User role columns', () => {
   it('are no longer User fields', () => {
-    const fields = Object.keys(Prisma.UserScalarFieldEnum);
+    const fields = Object.keys(getTableColumns(user));
     for (const retired of ['role', 'isVerified', 'verificationType']) expect(fields).not.toContain(retired);
   });
 
   it('left no Role enum behind', () => {
-    expect(client).not.toHaveProperty('Role');
+    expect(enums).not.toHaveProperty('Role');
   });
 
   it('are dropped, with the enum, by the migration that names them', () => {

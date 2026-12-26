@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, notInArray, type SQL } from 'drizzle-orm';
+import type { Database } from '@/db';
 import { campaignCards } from '@/db/campaign-cards';
 import type { DrizzleReader } from '@/db/reader';
 import { campaign, campaignFeature, donation, prayer, prayerHighlight, user } from '@/db/schema';
-import type { Prisma } from '@/generated/prisma/client';
-import { CampaignFeatureKind } from '@/generated/prisma/client';
+import { CampaignFeatureKind } from '@/db/enums';
 import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 /**
@@ -25,10 +25,8 @@ import { publicPrayerCondition } from '@/lib/prayer-moderation';
  */
 export { CampaignFeatureKind };
 
-export type HomeCurationDb = Pick<
-  Prisma.TransactionClient,
-  'campaign' | 'prayer' | 'campaignFeature' | 'prayerHighlight'
->;
+/** The transaction the two writes run in. */
+export type HomeCurationDb = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 /** OK; UNKNOWN_ID when an id names nothing (or, for a Prayer, a deleted one). Nothing is written then. */
 export type CurationOutcome = 'OK' | 'UNKNOWN_ID';
@@ -46,16 +44,17 @@ export async function setCampaignFeatures(
   input: { kind: CampaignFeatureKind; campaignIds: string[]; actorId: string; now: Date },
 ): Promise<CurationOutcome> {
   const ids = unique(input.campaignIds);
-  const found = await db.campaign.findMany({ where: { id: { in: ids } }, select: { id: true } });
+  const found = await db.select({ id: campaign.id }).from(campaign).where(inArray(campaign.id, ids));
   if (found.length !== ids.length) return 'UNKNOWN_ID';
 
-  await db.campaignFeature.deleteMany({ where: { kind: input.kind, campaignId: { notIn: ids } } });
+  await db
+    .delete(campaignFeature)
+    .where(and(eq(campaignFeature.kind, input.kind), notInArray(campaignFeature.campaignId, ids)));
   for (const [position, campaignId] of ids.entries()) {
-    await db.campaignFeature.upsert({
-      where: { campaignId_kind: { campaignId, kind: input.kind } },
-      create: { campaignId, kind: input.kind, position, markedById: input.actorId, markedAt: input.now },
-      update: { position },
-    });
+    await db
+      .insert(campaignFeature)
+      .values({ campaignId, kind: input.kind, position, markedById: input.actorId, markedAt: input.now })
+      .onConflictDoUpdate({ target: [campaignFeature.campaignId, campaignFeature.kind], set: { position } });
   }
   return 'OK';
 }
@@ -66,16 +65,18 @@ export async function setPrayerHighlights(
   input: { prayerIds: string[]; actorId: string; now: Date },
 ): Promise<CurationOutcome> {
   const ids = unique(input.prayerIds);
-  const found = await db.prayer.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true } });
+  const found = await db
+    .select({ id: prayer.id })
+    .from(prayer)
+    .where(and(inArray(prayer.id, ids), isNull(prayer.deletedAt)));
   if (found.length !== ids.length) return 'UNKNOWN_ID';
 
-  await db.prayerHighlight.deleteMany({ where: { prayerId: { notIn: ids } } });
+  await db.delete(prayerHighlight).where(notInArray(prayerHighlight.prayerId, ids));
   for (const [position, prayerId] of ids.entries()) {
-    await db.prayerHighlight.upsert({
-      where: { prayerId },
-      create: { prayerId, position, markedById: input.actorId, markedAt: input.now },
-      update: { position },
-    });
+    await db
+      .insert(prayerHighlight)
+      .values({ prayerId, position, markedById: input.actorId, markedAt: input.now })
+      .onConflictDoUpdate({ target: prayerHighlight.prayerId, set: { position } });
   }
   return 'OK';
 }
@@ -175,23 +176,23 @@ export interface CurationOverview {
  * account is gone). Unlike the public readers it does not filter by
  * visibility: the Admin sees a mark even while its Campaign is not Active.
  */
-export async function listCuration(
-  db: Pick<Prisma.TransactionClient, 'campaignFeature' | 'prayerHighlight' | 'user'>,
-): Promise<CurationOverview> {
+export async function listCuration(db: DrizzleReader): Promise<CurationOverview> {
   const [features, highlights] = await Promise.all([
-    db.campaignFeature.findMany({
-      orderBy: [{ position: 'asc' }, { markedAt: 'asc' }],
-      include: { campaign: { select: { id: true, slug: true, title: true, category: true, lifecycleStatus: true } } },
+    db.query.campaignFeature.findMany({
+      orderBy: (row, { asc }) => [asc(row.position), asc(row.markedAt)],
+      with: { campaign: { columns: { id: true, slug: true, title: true, category: true, lifecycleStatus: true } } },
     }),
-    db.prayerHighlight.findMany({
-      orderBy: [{ position: 'asc' }, { markedAt: 'asc' }],
-      include: { prayer: { select: { id: true, text: true, hidden: true, campaign: { select: { title: true } } } } },
+    db.query.prayerHighlight.findMany({
+      orderBy: (row, { asc }) => [asc(row.position), asc(row.markedAt)],
+      with: {
+        prayer: { columns: { id: true, text: true, hidden: true }, with: { campaign: { columns: { title: true } } } },
+      },
     }),
   ]);
 
   const actorIds = [...new Set([...features, ...highlights].map((m) => m.markedById))];
   const actors = actorIds.length
-    ? await db.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } })
+    ? await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, actorIds))
     : [];
   const nameOf = new Map(actors.map((a) => [a.id, a.name]));
 

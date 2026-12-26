@@ -1,7 +1,9 @@
-import { prisma } from '@/lib/prisma';
+import { desc } from 'drizzle-orm';
+import { db } from '@/db';
+import { platformFeeRule, platformFeeThreshold } from '@/db/schema';
 import { AdminPlatformFeeForm } from '@/components/admin/AdminPlatformFeeForm';
-import type { Kind } from '@/generated/prisma/client';
-import { Assignment } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -40,13 +42,13 @@ function formatWhen(at: Date): string {
 export default async function AdminPlatformFeePage() {
   await requireAssignmentPage(Assignment.ADMIN);
   const [rules, thresholds] = await Promise.all([
-    prisma.platformFeeRule.findMany({
-      orderBy: { setAt: 'desc' },
-      include: { setBy: { select: { name: true } }, campaign: { select: { title: true, slug: true } } },
+    db.query.platformFeeRule.findMany({
+      orderBy: desc(platformFeeRule.setAt),
+      with: { user: { columns: { name: true } }, campaign: { columns: { title: true, slug: true } } },
     }),
-    prisma.platformFeeThreshold.findMany({
-      orderBy: { setAt: 'desc' },
-      include: { setBy: { select: { name: true } } },
+    db.query.platformFeeThreshold.findMany({
+      orderBy: desc(platformFeeThreshold.setAt),
+      with: { user: { columns: { name: true } } },
     }),
   ]);
 
@@ -72,22 +74,22 @@ export default async function AdminPlatformFeePage() {
             ? `Category ${row.category}`
             : `Campaign ${row.campaign?.title ?? row.campaignId}`,
       value: formatPercent(row.percentBps),
-      by: row.setBy?.name ?? 'Admin',
+      by: row.user?.name ?? 'Admin',
     })),
     ...thresholds.map((row) => ({
       key: `threshold-${row.id}`,
       at: new Date(row.setAt),
       what: 'Ambang pembebasan',
       value: formatRupiahAmount(row.amount),
-      by: row.setBy?.name ?? 'Admin',
+      by: row.user?.name ?? 'Admin',
     })),
   ].sort((a, b) => b.at.getTime() - a.at.getTime());
 
   const th = 'px-3 py-2 text-left text-xs font-semibold text-gray-500';
   const td = 'px-3 py-2 text-sm text-gray-800';
 
-  function changedBy(row: { setBy?: { name: string } | null; setAt: Date }) {
-    return `${row.setBy?.name ?? 'Admin'}, ${formatWhen(row.setAt)}`;
+  function changedBy(row: { user?: { name: string } | null; setAt: Date }) {
+    return `${row.user?.name ?? 'Admin'}, ${formatWhen(row.setAt)}`;
   }
 
   return (

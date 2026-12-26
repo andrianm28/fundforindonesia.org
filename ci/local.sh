@@ -57,7 +57,6 @@ local_database() {
 }
 
 run_test() {
-  npx prisma generate
   # Not just for the migrations: the claim-migration test in src/__tests__ needs
   # a database it can create throwaway databases in, or it reports itself
   # skipped -- visible, but not proof.
@@ -73,30 +72,22 @@ run_test() {
 }
 
 run_build() {
-  # A dummy URL makes src/lib/prisma.ts use its build-time mock, as in CI.
+  # A dummy URL makes src/db/index.ts use its build-time mock, as in CI.
   DATABASE_URL=postgresql://dummy:dummy@localhost:5432/dummy npx next build
 }
 
 run_migrations() {
   local_database fresh
-  npx prisma migrate deploy
-  local diff_sql
-  diff_sql="$(npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script)"
-  if ! printf '%s' "$diff_sql" | grep -q "This is an empty migration"; then
-    echo "$diff_sql"
-    echo "schema.prisma and prisma/migrations disagree; add or fix a migration."
-    return 1
-  fi
-  echo "migrations match schema.prisma"
+  node scripts/migrate.mjs
+  # The migrated database against src/db/schema.ts.
+  TEST_DATABASE_URL="$DATABASE_URL" npx vitest run src/db/schema-parity.test.ts
   # The claim migration against a database that already holds ledger rows,
   # which the deploy above cannot show: it migrated an empty one.
-  npx prisma generate
   export LEDGER_CLAIM_TEST_DATABASE_URL="$DATABASE_URL"
   npx vitest run src/__tests__/ledger-transaction-claim-migration.test.ts
 }
 
 run_ratchet() {
-  npx prisma generate
   node ci/ratchet.mjs
 }
 

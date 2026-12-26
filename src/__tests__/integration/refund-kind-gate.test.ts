@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { Assignment, Kind } from '@/generated/prisma/client';
+import { Assignment, Kind } from '@/db/enums';
 
 /**
  * The Refund route against the per-Kind rule (PRD §196; ADR 0013).
@@ -27,17 +27,22 @@ import { Assignment, Kind } from '@/generated/prisma/client';
  */
 
 const createRefund = vi.fn();
-vi.mock('@/lib/money/refunds', () => ({ createRefund: (...args: unknown[]) => createRefund(...args) }));
+vi.mock('@/lib/money/refunds', () => ({
+  createRefund: (...args: unknown[]) => createRefund(...args),
+  refundTransaction: (_db: unknown, run: (tx: unknown) => unknown) => run('tx'),
+}));
 
 const campaignFindUnique = vi.fn();
 const paymentFindUnique = vi.fn();
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: (...args: unknown[]) => campaignFindUnique(...args) },
-    payment: { findUnique: (...args: unknown[]) => paymentFindUnique(...args) },
-    $transaction: vi.fn(async (cb: (tx: unknown) => unknown) => cb('tx')),
-  },
-}));
+vi.mock('@/db', async () => {
+  const { refundDb } = await import('../../../tests/support/refund-db-mock');
+  return {
+    db: refundDb({
+      campaign: { findUnique: (...args: unknown[]) => campaignFindUnique(...args) },
+      payment: { findUnique: (...args: unknown[]) => paymentFindUnique(...args) },
+    }),
+  };
+});
 
 const getServerSession = vi.fn();
 vi.mock('@/lib/auth', () => ({ getServerSession: () => getServerSession() }));

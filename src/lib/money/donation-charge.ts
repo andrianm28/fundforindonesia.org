@@ -1,5 +1,7 @@
-import type { PrismaClient, Kind, Payment } from '@/generated/prisma/client';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { eq } from 'drizzle-orm';
+import type { DrizzleWriter } from '@/db/reader';
+import { campaign as campaignTable, payment } from '@/db/schema';
+import type { Kind } from '@/db/enums';
 import type { ChargeResult, PaymentMethod, PaymentProvider } from '@/lib/payments';
 import { canonicalPaymentProviderName } from '@/lib/payments/provider-names';
 import { merchantEntityForPurpose, type MerchantEntity } from '@/lib/payments/merchant';
@@ -35,7 +37,7 @@ import { MAX_CAMPAIGN_COLLECTED } from '@/lib/donations';
  * Donation over.
  */
 export interface ChargeDonationParams {
-  db: Pick<PrismaClient, 'campaign' | 'payment' | 'platformFeeRule' | 'platformFeeThreshold' | 'escrowHoldSetting' | 'chargeWriteFailure'>;
+  db: DrizzleWriter;
   provider: PaymentProvider;
   campaign: { id: string; kind: Kind; category: string };
   donationId: string;
@@ -106,7 +108,10 @@ export async function chargeDonation(params: ChargeDonationParams): Promise<Char
 
   // Read here rather than taken from the caller, so every charge -- first attempt,
   // retry, recurring bill -- is judged on the figure in force now.
-  const counter = await db.campaign.findUnique({ where: { id: campaign.id }, select: { collectedAmount: true } });
+  const counter = await db.query.campaign.findFirst({
+    where: eq(campaignTable.id, campaign.id),
+    columns: { collectedAmount: true },
+  });
   if ((counter?.collectedAmount ?? 0) + amount > MAX_CAMPAIGN_COLLECTED) {
     return { ok: false, reason: 'campaign_full' };
   }
@@ -160,10 +165,11 @@ export async function chargeDonation(params: ChargeDonationParams): Promise<Char
   // cannot be written, the money a donor may still pay into it would arrive with
   // nothing here expecting it: record the charge for reconciliation (ticket 52)
   // instead of letting the failure vanish into a bare 500.
-  let payment: Payment;
+  let paymentId: string;
   try {
-    payment = await db.payment.create({
-      data: {
+    const [created] = await db
+      .insert(payment)
+      .values({
         donationId,
         provider: providerName,
         merchantEntity,
@@ -175,15 +181,17 @@ export async function chargeDonation(params: ChargeDonationParams): Promise<Char
         // identifiable after go-live removes the marker.
         sandbox: currentPaymentSandboxStamp(),
         escrowHoldDays,
-        status: PaymentStatus.PENDING,
+        status: 'PENDING',
         expiresAt: charge.expiresAt,
         // How to pay THIS charge, kept so the result page (ticket 98) can send a
         // Donor who backed out straight back to the same charge while it is
         // still open, rather than creating another one.
         redirectUrl: charge.method === 'bank_transfer_va' ? null : charge.redirectUrl,
         vaNumber: charge.method === 'bank_transfer_va' ? charge.vaNumber : null,
-      },
-    });
+        createdAt: new Date(),
+      })
+      .returning({ id: payment.id });
+    paymentId = created!.id;
   } catch (err) {
     await recordChargeWriteFailure(db, {
       provider: providerName,
@@ -196,5 +204,5 @@ export async function chargeDonation(params: ChargeDonationParams): Promise<Char
     return { ok: false, reason: 'payment_write_failed' };
   }
 
-  return { ok: true, charge, paymentId: payment.id, platformFee };
+  return { ok: true, charge, paymentId, platformFee };
 }

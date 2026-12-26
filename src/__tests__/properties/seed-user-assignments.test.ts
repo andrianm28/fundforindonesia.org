@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
  * ADMIN gains both VERIFIER and ADMIN, MODERATOR gains VERIFIER only.
  *
  * seed.ts cannot be executed in this test process -- it opens a real
- * Postgres connection at module scope via PrismaPg -- so, matching the
+ * Postgres connection at module scope through src/db -- so, matching the
  * existing precedent for this file
  * (src/__tests__/campaign-status-readers.test.ts's
  * "gives every seeded Campaign an explicit lifecycleStatus" case), this asserts against the source
@@ -22,9 +22,18 @@ import { readFileSync } from "node:fs";
 describe("seed backfills UserAssignment rows", () => {
   const source = readFileSync("prisma/seed.ts", "utf8");
 
+  // One statement: no `;` between the insert and its conflict clause.
+  const IDEMPOTENT_INSERT = /\.insert\(userAssignment\)[^;]*\.onConflictDoNothing\(/;
+
   it("writes assignments idempotently, matching the backfill migration's ON CONFLICT DO NOTHING", () => {
-    expect(source).toContain("userAssignment.createMany");
-    expect(source).toContain("skipDuplicates: true");
+    expect(source).toMatch(IDEMPOTENT_INSERT);
+    expect(source.match(/\.insert\(userAssignment\)/g)).toHaveLength(1);
+  });
+
+  it("would catch an insert without the conflict clause", () => {
+    expect("await db.insert(userAssignment).values(rows);\nawait db.insert(x).onConflictDoNothing();").not.toMatch(
+      IDEMPOTENT_INSERT,
+    );
   });
 
   it("gives ADMIN both assignments", () => {

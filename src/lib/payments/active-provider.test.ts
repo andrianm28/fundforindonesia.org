@@ -25,12 +25,13 @@ const ENV_KEYS = [
 ] as const;
 let saved: Record<string, string | undefined>;
 
+/** A client that answers the read and takes the insert the write makes. */
 function dbWith(row: { provider: string; methods: string[] } | null) {
+  const create = vi.fn().mockImplementation(async (data) => [{ id: 's1', ...data }]);
   return {
-    paymentProviderSetting: {
-      findFirst: vi.fn().mockResolvedValue(row),
-      create: vi.fn().mockImplementation(async ({ data }) => ({ id: 's1', ...data })),
-    },
+    paymentProviderSetting: { create },
+    query: { paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(row) } },
+    insert: () => ({ values: (data: unknown) => ({ returning: () => create(data) }) }),
   } as never;
 }
 
@@ -92,7 +93,10 @@ describe('setPaymentProviderSetting', () => {
     const db = dbWith(null);
     await setPaymentProviderSetting(db, { provider: 'Sumopod', methods: ['qris_redirect', 'qris_redirect'], actorId });
     expect(createMock(db)).toHaveBeenCalledWith({
-      data: { provider: 'sumopod', methods: ['qris_redirect'], setById: 'admin-1' },
+      provider: 'sumopod',
+      methods: ['qris_redirect'],
+      setById: 'admin-1',
+      setAt: expect.any(Date),
     });
   });
 

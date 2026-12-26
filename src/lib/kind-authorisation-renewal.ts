@@ -1,4 +1,4 @@
-import type { Kind } from "@/generated/prisma/client";
+import type { Kind } from "@/db/enums";
 import { KIND_AUTHORISATION_EXPIRY_WARNING_DAYS } from "@/lib/kind-authorisation-window";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

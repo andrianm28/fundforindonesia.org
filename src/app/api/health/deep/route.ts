@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, count, eq, lt, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { payment } from '@/db/schema';
 import { clientAddress } from '@/lib/client-ip';
 import { guardRoute } from '@/lib/rate-limit-guard';
 
@@ -24,7 +26,7 @@ export async function GET(request: NextRequest) {
   if (refused) return refused;
 
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    await db.execute(sql`SELECT 1`);
   } catch (error) {
     console.error('Deep health check: database query failed', error);
     return NextResponse.json({ ok: false, db: false }, { status: 503, headers: NO_STORE });
@@ -32,9 +34,11 @@ export async function GET(request: NextRequest) {
 
   let pendingOver24h: number | null = null;
   try {
-    pendingOver24h = await prisma.payment.count({
-      where: { status: 'PENDING', createdAt: { lt: new Date(Date.now() - STALE_PENDING_MS) } },
-    });
+    const [row] = await db
+      .select({ total: count() })
+      .from(payment)
+      .where(and(eq(payment.status, 'PENDING'), lt(payment.createdAt, new Date(Date.now() - STALE_PENDING_MS))));
+    pendingOver24h = row!.total;
   } catch (error) {
     console.error('Deep health check: pending payment count failed', error);
   }

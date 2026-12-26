@@ -1,5 +1,9 @@
-import { prisma } from '@/lib/prisma';
-import type { Prisma } from '@/generated/prisma/client';
+import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { anyOf } from '@/db/any-of';
+import type { DrizzleTransaction } from '@/db/reader';
+import { donation, payment as paymentTable, refund as refundTable, registration, volunteerBatch } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import {
   escrowReleaseLegs,
   postTransaction,
@@ -61,7 +65,7 @@ export function escrowReleaseAt(settledAt: Date, holdDays: number = ESCROW_HOLD_
  * call's oldest-first query too. Once ESCROW_RELEASE_SWEEP_LIMIT such rows
  * existed, every call read the same rows, released none of them, and every
  * genuinely matured Payment behind them was never read at all. See
- * `escrowSweepDeferredAt` (schema.prisma, Payment) and
+ * `escrowSweepDeferredAt` (src/db/schema.ts, Payment) and
  * ESCROW_RELEASE_SWEEP_SCAN_LIMIT below for what actually fixes that -- this
  * constant still bounds how many *releases* one call performs, no longer how
  * many rows it is willing to look at to find them.
@@ -75,7 +79,7 @@ export const ESCROW_RELEASE_SWEEP_LIMIT = 200;
  *
  * Ticket 15. A Payment a permanent guard defers is stamped
  * `escrowSweepDeferredAt` (see the transaction below and that column's own
- * comment in schema.prisma) and the query orders on that column first --
+ * comment in src/db/schema.ts) and the query orders on that column first --
  * nulls (never deferred) ahead of any timestamp, oldest-deferred-first among
  * the rest -- so a Payment this call finds still stuck rotates BEHIND every
  * Payment that has not been, on the very next call. `escrowReleaseAt`/
@@ -176,7 +180,7 @@ export interface ReleaseSweepOptions {
  * neither changes `escrowReleaseAt` or `escrowReleasedAt`, so the row is
  * still eligible and still just as old on the very next call -- which is
  * exactly why each one also stamps `escrowSweepDeferredAt` (see the
- * transaction below and that column's own comment in schema.prisma).
+ * transaction below and that column's own comment in src/db/schema.ts).
  * `raceLost` is not permanent in the same sense -- the winner of that race
  * already stamped `escrowReleasedAt`, so this Payment drops out of every
  * future sweep's query on its own, guard or no guard, and gets no deferral
@@ -215,7 +219,7 @@ type SweepOutcome = 'released' | 'frozen' | 'deferred' | 'raceLost';
  * Payment unclaimed and eligible, nothing posted, and the sweep's per-payment
  * catch logs it.
  */
-async function escrowTakenByRefunds(tx: Prisma.TransactionClient, refundIds: string[]): Promise<number> {
+async function escrowTakenByRefunds(tx: DrizzleTransaction, refundIds: string[]): Promise<number> {
   const entries = await readRefundFreezeEntries(tx, refundIds);
 
   return refundIds.reduce((sum, id) => sum + refundFreezeDebit(entries, id, 'ESCROW_HOLD'), 0);
@@ -246,9 +250,9 @@ async function escrowTakenByRefunds(tx: Prisma.TransactionClient, refundIds: str
  * runners overlapping -- posts one set of release entries per payment,
  * never two. Each payment is released in its own transaction, keyed on
  * `transactionId: \`escrow-release:${paymentId}\``, and claimed via a
- * status-predicated `updateMany` (WHERE escrowReleasedAt IS NULL) rather
+ * status-predicated `UPDATE` (WHERE escrowReleasedAt IS NULL) rather
  * than a read-then-write: the database arbitrates which of two concurrent
- * callers gets to release a given payment, and the loser sees `count === 0`
+ * callers gets to release a given payment, and the loser gets no row back
  * (SweepOutcome `raceLost`) and does nothing further. A read-then-write here
  * was Critical twice already on this branch (see approvePayout in
  * ./payouts.ts for the same pattern applied to payout approval).
@@ -299,22 +303,16 @@ export async function releaseMaturedEscrow(
 ): Promise<ReleaseSweepResult> {
   const scanLimit = options.scanLimit ?? ESCROW_RELEASE_SWEEP_SCAN_LIMIT;
 
-  const matured = await prisma.payment.findMany({
-    where: {
-      // Only a settled payment can have anything left to release. A payment
-      // that later moved to REFUNDED (fully refunded) has nothing of its own
-      // left either, and excluding it here is cheaper than discovering that
-      // inside the transaction below.
-      status: 'PAID',
-      escrowReleaseAt: { lte: now },
-      escrowReleasedAt: null,
-      ...(subject?.type === 'campaign' ? { donation: { campaignId: subject.id } } : {}),
-      ...(subject?.type === 'trip' ? { registration: { batch: { tripId: subject.id } } } : {}),
-    },
-    select: {
-      id: true,
-      amount: true,
-      providerFee: true,
+  // A LIMIT that is not a whole number would be dropped, not refused.
+  if (!Number.isInteger(scanLimit) || scanLimit < 0) {
+    throw new RangeError('releaseMaturedEscrow: scanLimit must be a whole number, 0 or more');
+  }
+
+  const matured = await db
+    .select({
+      id: paymentTable.id,
+      amount: paymentTable.amount,
+      providerFee: paymentTable.providerFee,
       // Read as 0 when absent, like every other reader of this column
       // (platformFeePortionFor in ./ledger.ts, the settlement webhook): a
       // Payment that predates the column, or a Trip Fee Payment, carries no
@@ -322,31 +320,47 @@ export async function releaseMaturedEscrow(
       // NET paymentSettledLegs credited -- not Gross minus the Provider Fee
       // alone, which over-drew ESCROW_HOLD by the Platform Fee and paid it
       // out again as withdrawable Campaign Balance.
-      platformFee: true,
+      platformFee: paymentTable.platformFee,
       // The mode the release is posted in: the Payment's own stamp, never the
       // marker now in force (ticket 94).
-      sandbox: true,
+      sandbox: paymentTable.sandbox,
       // Which merchant account's money the release is booked to (ADR 0027): the
       // Payment's own, never a default.
-      merchantEntity: true,
-      donationId: true,
-      registrationId: true,
-      donation: { select: { campaignId: true } },
-      registration: { select: { batch: { select: { tripId: true } } } },
-    },
+      merchantEntity: paymentTable.merchantEntity,
+      donationId: paymentTable.donationId,
+      registrationId: paymentTable.registrationId,
+      campaignId: donation.campaignId,
+      tripId: volunteerBatch.tripId,
+    })
+    .from(paymentTable)
+    .leftJoin(donation, eq(donation.id, paymentTable.donationId))
+    .leftJoin(registration, eq(registration.id, paymentTable.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(
+      and(
+        // Only a settled payment can have anything left to release. A payment
+        // that later moved to REFUNDED (fully refunded) has nothing of its own
+        // left either, and excluding it here is cheaper than discovering that
+        // inside the transaction below.
+        eq(paymentTable.status, 'PAID'),
+        lte(paymentTable.escrowReleaseAt, now),
+        isNull(paymentTable.escrowReleasedAt),
+        subject?.type === 'campaign' ? eq(donation.campaignId, subject.id) : undefined,
+        subject?.type === 'trip' ? eq(volunteerBatch.tripId, subject.id) : undefined,
+      ),
+    )
     // escrowSweepDeferredAt first (nulls -- never skipped -- first), so a
     // Payment a permanent guard skipped on an earlier call rotates behind
     // every Payment that has not been; escrowReleaseAt next, oldest hold
     // first, exactly as before within each of those two groups; id last to
     // break ties deterministically (ticket 15 -- see the function's own doc
     // comment above).
-    orderBy: [
-      { escrowSweepDeferredAt: { sort: 'asc', nulls: 'first' } },
-      { escrowReleaseAt: 'asc' },
-      { id: 'asc' },
-    ],
-    take: scanLimit,
-  });
+    .orderBy(
+      sql`${paymentTable.escrowSweepDeferredAt} asc nulls first`,
+      asc(paymentTable.escrowReleaseAt),
+      asc(paymentTable.id),
+    )
+    .limit(scanLimit);
 
   let releasedCount = 0;
   let consideredCount = 0;
@@ -376,10 +390,11 @@ export async function releaseMaturedEscrow(
         registrationId: payment.registrationId,
       });
       const paymentSubject: LedgerSubject = payment.donationId != null
-        ? { type: 'campaign', campaignId: payment.donation!.campaignId }
-        : { type: 'trip', tripId: payment.registration!.batch.tripId };
+        ? { type: 'campaign', campaignId: payment.campaignId! }
+        : { type: 'trip', tripId: payment.tripId! };
 
-      const outcome: SweepOutcome = await prisma.$transaction(async (tx) => {
+      // Prisma's own limits for an interactive transaction.
+      const outcome = await transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx): Promise<SweepOutcome> => {
         // Lock the subject row before touching its ESCROW_HOLD / balance
         // accounts, through the subject guard, which fixes the lock order
         // (subject, then Payment) for every money path
@@ -421,10 +436,10 @@ export async function releaseMaturedEscrow(
         // (refundRequestedLegs/refundApprovedLegs, ./ledger.ts, post against a
         // refundId, never a paymentId, so the ledger itself cannot answer this --
         // the Refund row is what's joined here).
-        const refunds = await tx.refund.findMany({
-          where: { paymentId: payment.id },
-          select: { id: true, status: true },
-        });
+        const refunds = await tx
+          .select({ id: refundTable.id, status: refundTable.status })
+          .from(refundTable)
+          .where(eq(refundTable.paymentId, payment.id));
 
         // escrowReleasedAt means "this payment's escrow is settled, for
         // good" -- the sweep's own predicate treats it as permanent and will
@@ -459,8 +474,8 @@ export async function releaseMaturedEscrow(
         );
 
         // Claim this payment before posting anything. Whichever of two
-        // concurrent sweeps commits this update first wins; the other sees
-        // count 0 and stops here, before ever posting a ledger entry. Kept
+        // concurrent sweeps commits this update first wins; the other gets
+        // no row back and stops here, before ever posting a ledger entry. Kept
         // rather than left to the ledger's claim index (prd-compliance 28b):
         // the index would refuse the second post anyway, but only by failing
         // this transaction, which a sweep would log as a broken payment.
@@ -472,12 +487,13 @@ export async function releaseMaturedEscrow(
         // released would be a false trail for whatever reads it next.
         // Harmless to the claim's own race-safety: the predicate below is
         // still `escrowReleasedAt IS NULL` alone, and this extra field is
-        // written only by whichever caller's updateMany actually matches.
-        const claimed = await tx.payment.updateMany({
-          where: { id: payment.id, escrowReleasedAt: null },
-          data: { escrowReleasedAt: now, escrowSweepDeferredAt: null },
-        });
-        if (claimed.count === 0) return 'raceLost';
+        // written only by whichever caller's UPDATE actually matches.
+        const claimed = await tx
+          .update(paymentTable)
+          .set({ escrowReleasedAt: now, escrowSweepDeferredAt: null })
+          .where(and(eq(paymentTable.id, payment.id), isNull(paymentTable.escrowReleasedAt)))
+          .returning({ id: paymentTable.id });
+        if (claimed.length === 0) return 'raceLost';
 
         // Every refund above is now final (COMPLETED or REJECTED), so the
         // amount to release is knowable for good: the NET this payment
@@ -543,10 +559,10 @@ export async function releaseMaturedEscrow(
   // is only ever non-null on a currently unreleased Payment" true without
   // relying on that downstream fact.
   if (permanentlySkippedIds.length > 0) {
-    await prisma.payment.updateMany({
-      where: { id: { in: permanentlySkippedIds }, escrowReleasedAt: null },
-      data: { escrowSweepDeferredAt: now },
-    });
+    await db
+      .update(paymentTable)
+      .set({ escrowSweepDeferredAt: now })
+      .where(and(anyOf(paymentTable.id, permanentlySkippedIds), isNull(paymentTable.escrowReleasedAt)));
   }
 
   // PRECEDENCE, stated once here because it is easy to misread as two

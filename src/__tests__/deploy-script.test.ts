@@ -61,7 +61,7 @@ describe("deploy.sh", () => {
     expect(status).toBe(0);
     expect(calls.some((c) => /\bseed\b/.test(c))).toBe(false);
     expect(calls).toEqual([
-      "compose build app",
+      "compose build app migrate",
       "compose up -d db",
       "compose run --rm migrate",
       "compose up -d app",
@@ -72,7 +72,7 @@ describe("deploy.sh", () => {
     const { status, calls, stdout } = deploy({ SEED: "1" });
     expect(status).toBe(0);
     expect(calls).toEqual([
-      "compose build app",
+      "compose build app migrate",
       "compose up -d db",
       "compose run --rm migrate",
       "compose run --rm seed",

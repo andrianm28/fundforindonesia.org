@@ -2,10 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign as campaignTable, user } from '@/db/schema';
-import { CampaignStatus, type Kind } from '@/generated/prisma/client';
+import { CampaignStatus, type Kind } from '@/db/enums';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
-import { prisma } from '@/lib/prisma';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { getServerSession } from '@/lib/auth';
 import { listableCampaignWhere } from '@/lib/subject-guard';
@@ -259,7 +258,7 @@ export async function POST(request: NextRequest) {
 
     // The Category must be one the Admin keeps in the Category table: a slug
     // with no row there files the Campaign under a Category page that 404s.
-    if (!(await categoryExists(prisma, category))) {
+    if (!(await categoryExists(db, category))) {
       return NextResponse.json(
         { error: UNKNOWN_CATEGORY_MESSAGE, fieldErrors: { category: [UNKNOWN_CATEGORY_MESSAGE] } },
         { status: 400 }

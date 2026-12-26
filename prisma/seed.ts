@@ -1,21 +1,31 @@
 import 'dotenv/config';
-import { randomUUID } from 'crypto';
-import { PrismaClient, Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus, type User } from '@/generated/prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { randomInt as secureRandomInt, randomUUID } from 'crypto';
+import { count, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { insertWithContact, whereLookup } from '@/db/contact-writes';
+import { getPool, isBuildTime } from '@/db/pool';
+import {
+  campaign as campaignTable,
+  campaignUpdate,
+  category as categoryTable,
+  donation as donationTable,
+  notification,
+  payment as paymentTable,
+  payout,
+  prayer,
+  user as userTable,
+  userAssignment,
+} from '@/db/schema';
+import { Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus } from '@/db/enums';
 import { hashPassword } from '@/lib/password-hash';
 import { PASSWORD_HASH_COST } from '@/lib/password-hash-cost';
 import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
-import { lookupUserEmail, sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
-import { withContactFieldProtection } from '@/lib/field-protection';
-
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
-// Seeded Users and BankAccounts get the ADR 0012 protected forms too.
-const prisma = withContactFieldProtection(new PrismaClient({ adapter }));
+import { lookupUserEmail } from '@/lib/contact-fields';
 
 // ==================== Helper Functions ====================
 
 function randomInt(min: number, max: number): number {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
+  return secureRandomInt(min, max + 1);
 }
 
 function randomElement<T>(arr: T[]): T {
@@ -210,9 +220,9 @@ const UPDATE_CONTENTS = [
  * it only makes the accident impossible by refusing outright.
  */
 async function assertDatabaseIsEmpty(): Promise<void> {
-  const [campaignCount, donationCount] = await Promise.all([
-    prisma.campaign.count(),
-    prisma.donation.count(),
+  const [[{ total: campaignCount }], [{ total: donationCount }]] = await Promise.all([
+    db.select({ total: count() }).from(campaignTable),
+    db.select({ total: count() }).from(donationTable),
   ]);
 
   if (campaignCount > 0 || donationCount > 0) {
@@ -228,6 +238,10 @@ async function assertDatabaseIsEmpty(): Promise<void> {
 }
 
 async function main() {
+  // Without a real DATABASE_URL `db` is the build-time stand-in, which would
+  // "seed" nothing and report success.
+  if (isBuildTime) throw new Error('Refusing to seed: DATABASE_URL does not name a real database.');
+
   console.log('🌱 Seeding database...\n');
 
   await assertDatabaseIsEmpty();
@@ -236,11 +250,8 @@ async function main() {
   console.log('📂 Creating categories...');
   const categories = [];
   for (const cat of CATEGORIES) {
-    const category = await prisma.category.upsert({
-      where: { slug: cat.slug },
-      update: {},
-      create: cat,
-    });
+    await db.insert(categoryTable).values(cat).onConflictDoNothing({ target: categoryTable.slug });
+    const [category] = await db.select().from(categoryTable).where(eq(categoryTable.slug, cat.slug));
     categories.push(category);
   }
   console.log(`   ✓ ${categories.length} categories created\n`);
@@ -248,23 +259,23 @@ async function main() {
   // 2. Seed Users
   console.log('👤 Creating users...');
   const password = await hashPassword('password123', PASSWORD_HASH_COST);
-  const users: User[] = [];
+  const users: { id: string; name: string }[] = [];
   for (const userData of USERS_DATA) {
     // Through the lookup HMAC, so re-running the seed finds the account it made
     // last time however the address is typed (ADR 0012). The create seals the
     // address; there is no plaintext email column left to upsert on.
-    const existing = await prisma.user.findFirst({ where: lookupUserEmail(userData.email), select: { id: true } });
-    const user = existing
-      ? await prisma.user.findUniqueOrThrow({ where: { id: existing.id } })
-      : await prisma.user.create({
-          data: {
-            name: userData.name,
-            password,
-            avatar: userData.avatar,
-            donationBalance: userData.seededAs === 'donor' ? randomInt(50000, 500000) : 0,
-            ...sealUserEmail(userData.email),
-          },
-        });
+    const columns = { id: userTable.id, name: userTable.name };
+    const [existing] = await db.select(columns).from(userTable).where(whereLookup('user', lookupUserEmail(userData.email))).limit(1);
+    const user =
+      existing ??
+      (await insertWithContact(db, 'user', {
+        name: userData.name,
+        passwordHash: password,
+        avatar: userData.avatar,
+        donationBalance: userData.seededAs === 'donor' ? randomInt(50000, 500000) : 0,
+        email: userData.email,
+        createdAt: new Date(),
+      }));
     users.push(user);
   }
   const seededAs = (kind: SeededAs) => users.filter((_, i) => USERS_DATA[i].seededAs === kind);
@@ -277,17 +288,19 @@ async function main() {
   // Grant the assignments, the only source of Admin and Verifier power. This
   // mirrors prisma/migrations/20260920160016_backfill_user_assignments/
   // migration.sql, so a fresh-seeded DB matches a migrated one: the Admin
-  // gains both assignments, the Verifier gains VERIFIER only. skipDuplicates
-  // mirrors the migration's ON CONFLICT DO NOTHING, so re-running the seed is
-  // safe.
-  await prisma.userAssignment.createMany({
-    data: [
-      ...admins.map(u => ({ userId: u.id, assignment: Assignment.VERIFIER })),
-      ...admins.map(u => ({ userId: u.id, assignment: Assignment.ADMIN })),
-      ...verifiers.map(u => ({ userId: u.id, assignment: Assignment.VERIFIER })),
-    ],
-    skipDuplicates: true,
-  });
+  // gains both assignments, the Verifier gains VERIFIER only. The migration's
+  // ON CONFLICT DO NOTHING is mirrored too, so re-running the seed is safe.
+  const assignedAt = new Date();
+  await db
+    .insert(userAssignment)
+    .values(
+      [
+        ...admins.map(u => ({ userId: u.id, assignment: Assignment.VERIFIER })),
+        ...admins.map(u => ({ userId: u.id, assignment: Assignment.ADMIN })),
+        ...verifiers.map(u => ({ userId: u.id, assignment: Assignment.VERIFIER })),
+      ].map(row => ({ ...row, assignedAt })),
+    )
+    .onConflictDoNothing();
 
   // 3. Seed Campaigns
   console.log('📢 Creating campaigns...');
@@ -295,11 +308,10 @@ async function main() {
   for (const campaignData of CAMPAIGNS_DATA) {
     const creator = randomElement(fundraisers);
     const slug = slugify(campaignData.title);
-    const campaign = await prisma.campaign.upsert({
-      where: { slug },
-      // update is empty: a re-seed leaves existing rows exactly as they are.
-      update: {},
-      create: {
+    // A re-seed leaves existing rows exactly as they are.
+    await db
+      .insert(campaignTable)
+      .values({
         slug,
         title: campaignData.title,
         description: campaignData.title + ' - Mari berdonasi untuk membantu sesama.',
@@ -314,8 +326,19 @@ async function main() {
         deadline: campaignData.deadlineDays > 0 ? daysFromNow(campaignData.deadlineDays) : daysAgo(Math.abs(campaignData.deadlineDays)),
         creatorId: creator.id,
         createdAt: daysAgo(campaignData.daysOld),
-      },
-    });
+      })
+      .onConflictDoNothing({ target: campaignTable.slug });
+    const [campaign] = await db
+      .select({
+        id: campaignTable.id,
+        slug: campaignTable.slug,
+        title: campaignTable.title,
+        creatorId: campaignTable.creatorId,
+        collectedAmount: campaignTable.collectedAmount,
+        lifecycleStatus: campaignTable.lifecycleStatus,
+      })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
     campaigns.push(campaign);
   }
   console.log(`   ✓ ${campaigns.length} campaigns created\n`);
@@ -337,8 +360,7 @@ async function main() {
     const amount = randomElement(DONATION_AMOUNTS);
     const createdAt = daysAgo(randomInt(0, 60));
 
-    const donation = await prisma.donation.create({
-      data: {
+    const donation = await insertWithContact(db, 'donation', {
         amount,
         isAnonymous,
         paymentMethod,
@@ -347,7 +369,6 @@ async function main() {
         campaignId: campaign.id,
         donorId: donor.id,
         createdAt,
-      },
     });
     donations.push(donation);
 
@@ -358,9 +379,10 @@ async function main() {
       // Ledger entries are written in the same transaction as the Payment
       // they describe -- posting them separately is how a ledger ends up
       // describing money that was never actually settled.
-      await prisma.$transaction(async (tx) => {
-        const payment = await tx.payment.create({
-          data: {
+      await db.transaction(async (tx) => {
+        const [payment] = await tx
+          .insert(paymentTable)
+          .values({
             donationId: donation.id,
             provider: 'mock',
             method: providerMethod,
@@ -370,8 +392,9 @@ async function main() {
             status: PaymentStatus.PAID,
             paidAt: createdAt,
             escrowReleaseAt: addDays(createdAt, 7),
-          },
-        });
+            createdAt: new Date(),
+          })
+          .returning({ id: paymentTable.id });
 
         await postTransaction(
           tx,
@@ -381,7 +404,7 @@ async function main() {
             providerFee,
           }),
           // Seed donations are yayasan money, like every donation (ADR 0027).
-          { paymentId: payment.id, merchantEntity: 'YAYASAN' },
+          { paymentId: payment!.id, merchantEntity: 'YAYASAN' },
         );
       });
       paymentCount++;
@@ -396,15 +419,13 @@ async function main() {
   let prayerCount = 0;
 
   for (const donation of donationsForPrayers) {
-    await prisma.prayer.create({
-      data: {
+    await db.insert(prayer).values({
         text: randomElement(PRAYER_TEXTS),
         amiinCount: randomInt(0, 50),
         donationId: donation.id,
         campaignId: donation.campaignId,
         userId: donation.donorId,
         createdAt: donation.createdAt,
-      },
     });
     prayerCount++;
   }
@@ -415,14 +436,12 @@ async function main() {
   let updateCount = 0;
   for (let i = 0; i < 12; i++) {
     const campaign = randomElement(activeCampaigns);
-    await prisma.campaignUpdate.create({
-      data: {
+    await db.insert(campaignUpdate).values({
         title: UPDATE_TITLES[i % UPDATE_TITLES.length],
         content: randomElement(UPDATE_CONTENTS),
         images: [`/images/updates/update-${randomInt(1, 5)}.jpg`],
         campaignId: campaign.id,
         createdAt: daysAgo(randomInt(1, 30)),
-      },
     });
     updateCount++;
   }
@@ -439,14 +458,13 @@ async function main() {
   const BANK_CODES = ['bca', 'mandiri', 'bni', 'bri'];
   const bankAccountByCreatorId = new Map<string, { id: string }>();
   for (const creator of fundraisers) {
-    const bankAccount = await prisma.bankAccount.create({
-      data: {
+    const bankAccount = await insertWithContact(db, 'bankAccount', {
         ownerId: creator.id,
         bankCode: randomElement(BANK_CODES),
         accountName: creator.name,
         verifiedAt: daysAgo(randomInt(30, 90)),
-        ...sealBankAccountNumber(String(randomInt(1000000000, 9999999999))),
-      },
+        accountNumber: String(randomInt(1000000000, 9999999999)),
+        createdAt: new Date(),
     });
     bankAccountByCreatorId.set(creator.id, bankAccount);
   }
@@ -470,8 +488,7 @@ async function main() {
       const approvedAt = addDays(requestedAt, 2);
       const completedAt = addDays(approvedAt, 1);
 
-      await prisma.payout.create({
-        data: {
+      await db.insert(payout).values({
           campaignId: campaign.id,
           bankAccountId: bankAccount.id,
           amount: Math.floor(campaign.collectedAmount / numPayouts),
@@ -484,7 +501,6 @@ async function main() {
           providerRef: `mock-payout-${randomUUID()}`,
           completedAt,
           createdAt: requestedAt,
-        },
       });
       payoutCount++;
     }
@@ -505,8 +521,7 @@ async function main() {
     for (let i = 0; i < numNotifs; i++) {
       const notifType = randomElement(notificationTypes);
       const campaign = randomElement(campaigns);
-      await prisma.notification.create({
-        data: {
+      await db.insert(notification).values({
           type: notifType.type,
           title: notifType.title,
           message: notifType.message.replace('{amount}', `Rp ${randomElement(DONATION_AMOUNTS).toLocaleString('id-ID')}`),
@@ -514,7 +529,6 @@ async function main() {
           userId: user.id,
           link: `/campaign/${campaign.slug}`,
           createdAt: daysAgo(randomInt(0, 14)),
-        },
       });
       notifCount++;
     }
@@ -540,10 +554,10 @@ async function main() {
 
 main()
   .then(async () => {
-    await prisma.$disconnect();
+    await getPool().end();
   })
   .catch(async (e) => {
     console.error('❌ Seeding failed:', e);
-    await prisma.$disconnect();
+    if (!isBuildTime) await getPool().end();
     process.exit(1);
   });

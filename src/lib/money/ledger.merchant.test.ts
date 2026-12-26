@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { ledgerReader, ledgerTx } from '../../../tests/support/ledger-drizzle';
 import { describe, expect, it, vi } from 'vitest';
 import { postTransaction, providerBalances, collectionAccountBalance, type LedgerLeg } from './ledger';
 
@@ -13,7 +14,8 @@ const LEGS: LedgerLeg[] = [
 ];
 
 function makeTx() {
-  return { ledgerEntry: { createMany: vi.fn().mockResolvedValue({ count: 2 }), groupBy: vi.fn() } };
+  const createMany = vi.fn().mockResolvedValue({ count: 2 });
+  return { ledgerEntry: { createMany }, ...ledgerTx([], createMany) };
 }
 
 describe('postTransaction stamps the merchant entity', () => {
@@ -50,19 +52,15 @@ describe('postTransaction stamps the merchant entity', () => {
 
 describe('balances can be read per merchant entity', () => {
   it('providerBalances filters on the entity when asked, and not otherwise', async () => {
-    const tx = makeTx();
-    tx.ledgerEntry.groupBy.mockResolvedValue([]);
-    await providerBalances(tx as never);
-    await providerBalances(tx as never, false, 'BADAN_USAHA');
-    const [all, scoped] = tx.ledgerEntry.groupBy.mock.calls.map((c) => c[0].where);
-    expect(all).toEqual({ account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] }, sandbox: false });
-    expect(scoped).toEqual({ account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] }, sandbox: false, merchantEntity: 'BADAN_USAHA' });
+    const leg = (merchantEntity: string, amount: number) => ({ account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount, provider: 'mock', merchantEntity });
+    const reader = ledgerReader([leg('YAYASAN', 100), leg('BADAN_USAHA', 7)]);
+    expect((await providerBalances(reader))[0]!.balance).toBe(107);
+    expect((await providerBalances(reader, false, 'BADAN_USAHA'))[0]!.balance).toBe(7);
   });
 
   it('collectionAccountBalance filters on the entity when asked', async () => {
-    const tx = makeTx();
-    tx.ledgerEntry.groupBy.mockResolvedValue([{ direction: 'DEBIT', _sum: { amount: 40 } }]);
-    expect(await collectionAccountBalance(tx as never, false, 'YAYASAN')).toBe(40);
-    expect(tx.ledgerEntry.groupBy.mock.calls[0][0].where).toMatchObject({ merchantEntity: 'YAYASAN' });
+    const leg = (merchantEntity: string, amount: number) => ({ account: 'COLLECTION_ACCOUNT', direction: 'DEBIT', amount, merchantEntity });
+    const reader = ledgerReader([leg('YAYASAN', 40), leg('BADAN_USAHA', 7)]);
+    expect(await collectionAccountBalance(reader, false, 'YAYASAN')).toBe(40);
   });
 });

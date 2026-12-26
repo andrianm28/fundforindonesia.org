@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import { getServerSession } from '@/lib/auth';
 import { hasAssignment } from '@/lib/assignment';
-import type { Assignment } from '@/generated/prisma/client';
+import type { Assignment } from '@/db/enums';
 
 /**
  * The first line of every Admin and Moderasi page: the signed-in operator, or

@@ -1,8 +1,6 @@
 // @vitest-environment node
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   campaign,
   campaignFlag,
@@ -22,13 +20,12 @@ import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleD
  * own page.test.tsx.
  */
 const { holder, delegate, session } = vi.hoisted(() => ({
-  holder: { world: null as unknown, prisma: null as unknown },
+  holder: { world: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => Reflect.get(from(), key) }),
   session: { user: { id: 'admin', assignments: ['ADMIN'] as string[] } },
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => (holder.world as { db: object }).db) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => session) }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -56,8 +53,6 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
     useFieldKeys();
     world = await createRealDrizzleDb('lifecycle_pages');
     holder.world = world;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    holder.prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     const { db } = world;
     await db.insert(user).values(
       [['owner', 'Budi'], ['verifier', 'Sari'], ['admin', 'Ana']].map(([id, name]) => ({
@@ -114,7 +109,6 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
   }, 120_000);
 
   afterAll(async () => {
-    await (holder.prisma as PrismaClient | null)?.$disconnect();
     await world?.drop();
   }, 60_000);
 

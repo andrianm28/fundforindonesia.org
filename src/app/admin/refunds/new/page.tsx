@@ -1,8 +1,10 @@
-import { prisma } from '@/lib/prisma';
+import { and, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation as donationTable, payment as paymentTable, receipt as receiptTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminRefundCreateForm } from '@/components/admin/AdminRefundCreateForm';
-import type { Kind } from '@/generated/prisma/client';
-import { Assignment } from "@/generated/prisma/client";
+import type { Kind } from '@/db/enums';
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';
@@ -24,7 +26,7 @@ type RouteContext = { searchParams: Promise<{ q?: string }> };
  * the same way /admin/payouts already does for its own queue.
  *
  * ONE PAID PAYMENT. At most one Payment per Donation ever reaches PAID
- * (schema.prisma, partial unique index) -- `findFirst` here is a formality,
+ * (src/db/schema.ts, partial unique index) -- `findFirst` here is a formality,
  * not a "pick one of many" choice.
  *
  * THE KIND HINT IS A HINT, NOT A GATE (ticket 06; ADR 0013). The three
@@ -43,30 +45,36 @@ type ResolvedDonation = {
 } | null;
 
 async function resolveDonation(query: string): Promise<ResolvedDonation | 'no-payment'> {
-  const byId = await prisma.donation.findUnique({
-    where: { id: query },
-    select: { id: true, campaign: { select: { id: true, slug: true, title: true, kind: true } } },
-  });
+  const columns = {
+    id: donationTable.id,
+    campaign: { id: campaignTable.id, slug: campaignTable.slug, title: campaignTable.title, kind: campaignTable.kind },
+  };
+  const [byId] = await db
+    .select(columns)
+    .from(donationTable)
+    .innerJoin(campaignTable, eq(campaignTable.id, donationTable.campaignId))
+    .where(eq(donationTable.id, query));
 
   const donation =
     byId ??
     (
-      await prisma.receipt.findUnique({
-        where: { token: query },
-        select: {
-          donation: { select: { id: true, campaign: { select: { id: true, slug: true, title: true, kind: true } } } },
-        },
-      })
-    )?.donation ??
+      await db
+        .select(columns)
+        .from(receiptTable)
+        .innerJoin(donationTable, eq(donationTable.id, receiptTable.donationId))
+        .innerJoin(campaignTable, eq(campaignTable.id, donationTable.campaignId))
+        .where(eq(receiptTable.token, query))
+    )[0] ??
     null;
 
   if (!donation) return null;
 
-  const payment = await prisma.payment.findFirst({
-    where: { donationId: donation.id, status: 'PAID' },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, amount: true },
-  });
+  const [payment] = await db
+    .select({ id: paymentTable.id, amount: paymentTable.amount })
+    .from(paymentTable)
+    .where(and(eq(paymentTable.donationId, donation.id), eq(paymentTable.status, 'PAID')))
+    .orderBy(desc(paymentTable.createdAt))
+    .limit(1);
   if (!payment) return 'no-payment';
 
   return {

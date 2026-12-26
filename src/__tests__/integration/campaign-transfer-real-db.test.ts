@@ -2,9 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { endPool } from '../../../tests/support/end-pool';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Campaign Transfer (prd-compliance 33) against a REAL Postgres.
@@ -34,10 +35,12 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
   }
 
   const databaseName = `campaign_transfer_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let transfers: typeof import('@/lib/money/campaign-transfers');
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
+  /** The Drizzle client the transfers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
 
   beforeAll(async () => {
     if (!DATABASE_URL) return;
@@ -58,10 +61,9 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     transfers = await import('@/lib/money/campaign-transfers');
     refunds = await import('@/lib/money/refunds');
     ledger = await import('@/lib/money/ledger');
@@ -70,6 +72,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -119,7 +122,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
       },
     });
     if (opts.balance) {
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(tx, [
           { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: opts.balance! },
           { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: opts.balance!, campaignId: id },
@@ -130,11 +133,11 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
   }
 
   async function balanceOf(campaignId: string): Promise<number> {
-    return prisma.$transaction((tx) => ledger.campaignBalance(tx, campaignId));
+    return reads.db.transaction((tx) => ledger.campaignBalance(tx, campaignId));
   }
 
   async function requestTransfer(sourceId: string, targetId: string, requestedById: string) {
-    return prisma.$transaction((tx) =>
+    return reads.db.transaction((tx) =>
       transfers.requestCampaignTransfer(tx, {
         sourceId,
         targetId,
@@ -166,8 +169,8 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const second = await requestTransfer(source.id, target.id, requester);
 
     const outcomes = await Promise.allSettled([
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: first.id, decidedById: approverA }),
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: second.id, decidedById: approverB }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: first.id, decidedById: approverA }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: second.id, decidedById: approverB }),
     ]);
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
@@ -203,8 +206,8 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     // same order and finish, instead of waiting on each other forever.
     const outcomes = await Promise.race([
       Promise.allSettled([
-        transfers.approveCampaignTransfer(prisma, { campaignTransferId: aToB.id, decidedById: approverA }),
-        transfers.approveCampaignTransfer(prisma, { campaignTransferId: bToA.id, decidedById: approverB }),
+        transfers.approveCampaignTransfer(reads.db, { campaignTransferId: aToB.id, decidedById: approverA }),
+        transfers.approveCampaignTransfer(reads.db, { campaignTransferId: bToA.id, decidedById: approverB }),
       ]),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('deadlock: approvals did not finish')), 30_000)),
     ]);
@@ -254,8 +257,8 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     // asserted here, never how many of the two settled (the deterministic
     // orders are pinned in the two tests below).
     await Promise.allSettled([
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver }),
-      prisma.$transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin)),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver }),
+      reads.db.transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin)),
     ]);
 
     expect(await balanceOf(source.id)).toBeGreaterThanOrEqual(0);
@@ -272,9 +275,9 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const refundAdmin = await makeUser();
     const payment = await seedReleasedPayment(source.id);
     const transfer = await requestTransfer(source.id, target.id, requester);
-    await transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver });
+    await transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver });
 
-    await expect(prisma.$transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin))).rejects.toMatchObject({
+    await expect(reads.db.transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin))).rejects.toMatchObject({
       code: 'REFUND_AFTER_CAMPAIGN_TRANSFER',
     });
     expect(await balanceOf(source.id)).toBe(0);
@@ -288,7 +291,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const refundAdmin = await makeUser();
     const payment = await seedReleasedPayment(source.id);
 
-    await prisma.$transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin));
+    await reads.db.transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin));
 
     expect(await prisma.refund.count({ where: { paymentId: payment.id } })).toBe(1);
     expect(await balanceOf(source.id)).toBe(100_000 - 300_000);
@@ -303,10 +306,10 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const refundAdmin = await makeUser();
     const payment = await seedReleasedPayment(source.id);
     const transfer = await requestTransfer(source.id, target.id, requester);
-    await prisma.$transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin));
+    await reads.db.transaction((tx) => refundOf(tx, source.id, payment.id, refundAdmin));
 
     await expect(
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver }),
     ).rejects.toMatchObject({ code: 'CAMPAIGN_TRANSFER_BALANCE_CHANGED' });
     expect(await balanceOf(source.id)).toBeGreaterThanOrEqual(0);
     expect(await balanceOf(target.id)).toBe(0);
@@ -320,10 +323,10 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const approver = await makeUser();
 
     const first = await requestTransfer(source.id, target.id, requester);
-    await transfers.approveCampaignTransfer(prisma, { campaignTransferId: first.id, decidedById: approver });
+    await transfers.approveCampaignTransfer(reads.db, { campaignTransferId: first.id, decidedById: approver });
 
     // Escrow Hold matures into the source's withdrawable balance afterwards.
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 80_000 },
         { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: 80_000, campaignId: source.id },
@@ -332,7 +335,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
 
     const second = await requestTransfer(source.id, target.id, requester);
     expect(second.amount).toBe(80_000);
-    await transfers.approveCampaignTransfer(prisma, { campaignTransferId: second.id, decidedById: approver });
+    await transfers.approveCampaignTransfer(reads.db, { campaignTransferId: second.id, decidedById: approver });
 
     expect(await balanceOf(source.id)).toBe(0);
     expect(await balanceOf(target.id)).toBe(380_000);
@@ -352,7 +355,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     await prisma.campaign.update({ where: { id: target.id }, data: { kind: 'WAKAF' } });
 
     await expect(
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver }),
     ).rejects.toBeInstanceOf(transfers.CampaignTransferCrossKindError);
     expect(await balanceOf(source.id)).toBe(300_000);
     expect(await balanceOf(target.id)).toBe(0);
@@ -369,7 +372,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     await prisma.campaign.update({ where: { id: target.id }, data: { category: 'Wakaf Kesehatan' } });
 
     await expect(
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver }),
     ).rejects.toBeInstanceOf(transfers.CampaignTransferCategoryMismatchError);
     expect(await balanceOf(source.id)).toBe(300_000);
     expect(await balanceOf(target.id)).toBe(0);
@@ -384,9 +387,9 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     expect(transfer.amount).toBe(300_000);
 
     await expect(
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: requester }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: requester }),
     ).rejects.toBeInstanceOf(transfers.SelfApprovalError);
-    await transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver });
+    await transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver });
 
     expect(await balanceOf(source.id)).toBe(0);
     expect(await balanceOf(target.id)).toBe(300_000);
@@ -407,7 +410,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
     const transfer = await requestTransfer(source.id, hibah.id, requester);
     await prisma.campaign.update({ where: { id: hibah.id }, data: { kind: 'ZAKAT' } });
     await expect(
-      transfers.approveCampaignTransfer(prisma, { campaignTransferId: transfer.id, decidedById: approver }),
+      transfers.approveCampaignTransfer(reads.db, { campaignTransferId: transfer.id, decidedById: approver }),
     ).rejects.toBeInstanceOf(transfers.CampaignTransferCrossKindError);
     expect(await balanceOf(source.id)).toBe(300_000);
     expect(await balanceOf(hibah.id)).toBe(0);

@@ -10,7 +10,7 @@ type Role = "ADMIN" | "MODERATOR" | "CAMPAIGN_CREATOR" | "DONOR";
 // **Validates: Requirements 5.5, 10.4**
 
 // Mock prisma
-vi.mock("@/lib/prisma", () => ({
+vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
@@ -23,7 +23,7 @@ vi.mock("@/lib/prisma", () => ({
 
 vi.mock("@/db", async () => {
   const { drizzleOverPrismaMocks } = await import("../../../tests/support/drizzle-over-prisma-mocks");
-  const { prisma } = await import("@/lib/prisma");
+  const { prisma } = await import('../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 
@@ -32,7 +32,7 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from '../../../tests/support/model-mocks';
 import { getServerSession } from "@/lib/auth";
 import { PATCH } from "@/app/api/campaigns/[slug]/route";
 

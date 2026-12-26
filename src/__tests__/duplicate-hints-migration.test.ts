@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { getTableColumns } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { describe, it, expect } from "vitest";
+import { campaign, duplicateSimilarityThreshold } from "@/db/schema";
+import { foreignKeys } from "../../tests/support/schema-facts";
 
 /**
  * The migration behind duplicate hints (prd-compliance 14, PRD FFI-05).
@@ -11,7 +15,7 @@ import { describe, it, expect } from "vitest";
  * has to exist before `similarity()` can be called at all, and the "bukan
  * duplikat" item has to be seeded as an ordinary checklist row for every
  * environment to get one. CI proves the migration applies to an empty Postgres
- * and leaves schema.prisma unchanged (the `migrations` job); this reads the
+ * and that src/db/schema.ts matches it (the `migrations` job); this reads the
  * statements so a later edit that drops either of those fails here first.
  */
 
@@ -23,9 +27,7 @@ function migrationSql(suffix: string): string {
   return readFileSync(join(MIGRATION_DIR, match[0], "migration.sql"), "utf8");
 }
 
-function schema(): string {
-  return readFileSync("prisma/schema.prisma", "utf8");
-}
+const campaignIndex = (name: string) => getTableConfig(campaign).indexes.find((i) => i.config.name === name)?.config;
 
 const DUPLICATE_HINTS = migrationSql("_duplicate_campaign_hints");
 
@@ -35,23 +37,29 @@ describe("the duplicate hints migration", () => {
   });
 
   it("indexes the title for trigram lookups, in the migration and in the schema alike", () => {
-    // The same index, under the name Prisma itself derives from the field:
-    // CI's migrations job fails when the two disagree, since `migrate diff`
-    // would find an index the schema does not declare.
+    // The same index under the same name: CI's migrations job fails when the
+    // two disagree, since the parity test would find an index the schema does
+    // not declare.
     expect(DUPLICATE_HINTS).toContain('CREATE INDEX "Campaign_title_idx" ON "Campaign" USING GIN ("title" gin_trgm_ops)');
-    expect(schema()).toContain("gin_trgm_ops");
+    const index = campaignIndex("Campaign_title_idx");
+    expect(index?.method).toBe("gin");
+    expect(index?.columns).toEqual([expect.objectContaining({ name: "title", indexConfig: expect.objectContaining({ opClass: "gin_trgm_ops" }) })]);
   });
 
   it("indexes the beneficiary name for the exact match, in the migration and in the schema alike", () => {
     expect(DUPLICATE_HINTS).toContain('CREATE INDEX "Campaign_beneficiaryName_idx" ON "Campaign"("beneficiaryName")');
-    expect(schema()).toContain("@@index([beneficiaryName])");
+    expect(campaignIndex("Campaign_beneficiaryName_idx")?.columns).toEqual([
+      expect.objectContaining({ name: "beneficiaryName" }),
+    ]);
   });
 
   it("adds the beneficiary name as a nullable plaintext column, never an encrypted one", () => {
     // ADR 0012 keeps names plaintext so they stay comparable; a ciphertext
     // here would make "identical beneficiary name" unanswerable.
     expect(DUPLICATE_HINTS).toContain('ALTER TABLE "Campaign" ADD COLUMN "beneficiaryName" TEXT;');
-    expect(schema()).toMatch(/beneficiaryName\s+String\?/);
+    const column = getTableColumns(campaign).beneficiaryName;
+    expect(column.getSQLType()).toBe("text");
+    expect(column.notNull).toBe(false);
   });
 
   it("creates the Admin's similarity threshold as append-only rows, with who set it and when", () => {
@@ -63,7 +71,8 @@ describe("the duplicate hints migration", () => {
     expect(DUPLICATE_HINTS).toContain(
       'ADD CONSTRAINT "DuplicateSimilarityThreshold_setById_fkey" FOREIGN KEY ("setById") REFERENCES "User"("id") ON DELETE RESTRICT',
     );
-    expect(schema()).toMatch(/model DuplicateSimilarityThreshold \{[\s\S]*setById\s+String/);
+    expect(getTableColumns(duplicateSimilarityThreshold).setById.notNull).toBe(true);
+    expect(foreignKeys("DuplicateSimilarityThreshold")).toEqual([{ column: "setById", target: "User", onDelete: "restrict" }]);
   });
 
   it("seeds the not-a-duplicate checklist item as a required general item, past whatever the Admin already added", () => {

@@ -3,7 +3,7 @@ import type { Database } from "@/db";
 import { isUniqueViolation } from "@/db/errors";
 import type { DrizzleReader } from "@/db/reader";
 import { assignmentAuditEntry, assignmentGrantRequest, notification, userAssignment } from "@/db/schema";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import {
   AssignmentAlreadyGrantedError,
   AssignmentGrantAlreadyPendingError,

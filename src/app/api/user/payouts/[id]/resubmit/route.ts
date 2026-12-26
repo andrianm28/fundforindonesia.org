@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse } from '@/lib/refusal-response';
 import { resubmitPayout } from '@/lib/money/payouts';
@@ -27,7 +27,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   const body = (await request.json().catch(() => undefined)) as Record<string, unknown> | undefined;
 
   try {
-    const updated = await resubmitPayout(prisma, {
+    const updated = await resubmitPayout(db, {
       payoutId: id,
       requestedById: session.user.id as string,
       note: typeof body?.note === 'string' ? body.note : undefined,

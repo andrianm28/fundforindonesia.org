@@ -10,7 +10,6 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/money/payment-reconciliation', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/payment-reconciliation')>();
   return { ...actual, resolveWebhookEvent: vi.fn() };

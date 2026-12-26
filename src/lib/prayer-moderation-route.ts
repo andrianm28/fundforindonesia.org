@@ -1,4 +1,4 @@
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { withHiddenAnyAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { hasAssignment } from '@/lib/assignment';
 

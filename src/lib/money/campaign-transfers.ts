@@ -1,6 +1,11 @@
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
+import { campaign as campaignTable, campaignTransfer, donation, notification } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
-import { CampaignStatus, Kind, type CampaignTransfer, type Prisma, type PrismaClient } from '@/generated/prisma/client';
+import { CampaignStatus, Kind } from '@/db/enums';
 import { OwnSubjectConflictError } from '@/lib/capacity';
 import { lockAndLoad, requireNotOwnerAsAdmin, type SubjectState } from '@/lib/subject-guard';
 import { readDonationGuestEmail, SELECT_DONATION_GUEST_EMAIL } from '@/lib/contact-fields';
@@ -89,6 +94,11 @@ export {
   OwnSubjectConflictError,
   SelfApprovalError,
 };
+
+type CampaignTransfer = typeof campaignTransfer.$inferSelect;
+
+/** How long each of these transactions may wait to start and may run. */
+const LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
 
 const MAX_REASON_LENGTH = 1000;
 
@@ -179,7 +189,7 @@ type Judged = {
  * under the locks. Everything is read after the locks are taken.
  */
 async function lockAndJudge(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   params: { sourceId: string; targetId: string; actorId: string; atApproval?: boolean },
 ): Promise<Judged> {
   const { sourceId, targetId, actorId, atApproval } = params;
@@ -208,10 +218,10 @@ async function lockAndJudge(
     throw new CampaignTransferInvalidError('Campaign tujuan tidak ditemukan.');
   }
 
-  const rows = await tx.campaign.findMany({
-    where: { id: { in: [sourceId, targetId] } },
-    select: { id: true, category: true, title: true, slug: true },
-  });
+  const rows = await tx
+    .select({ id: campaignTable.id, category: campaignTable.category, title: campaignTable.title, slug: campaignTable.slug })
+    .from(campaignTable)
+    .where(inArray(campaignTable.id, [sourceId, targetId]));
   const rowOf = (id: string) => rows.find((r) => r.id === id);
   const sourceRow = rowOf(sourceId);
   const targetRow = rowOf(targetId);
@@ -264,7 +274,7 @@ async function lockAndJudge(
  * approved is refused now rather than left in the queue.
  */
 export async function requestCampaignTransfer(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   params: { sourceId: string; targetId: string; reason: string; requestedById: string },
 ): Promise<CampaignTransfer> {
   const sourceId = cleanId(params.sourceId, 'Campaign asal');
@@ -273,16 +283,42 @@ export async function requestCampaignTransfer(
 
   const { balance } = await lockAndJudge(tx, { sourceId, targetId, actorId: params.requestedById });
 
-  return tx.campaignTransfer.create({
-    data: {
+  const now = new Date();
+  const [requested] = await tx
+    .insert(campaignTransfer)
+    .values({
       sourceId,
       targetId,
       amount: balance,
       reason,
       requestedById: params.requestedById,
       status: 'PENDING',
-    },
-  });
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  return requested!;
+}
+
+/** The transfer a command decides on, as it is now; refuses one that does not exist. */
+async function loadTransfer(db: DrizzleReader, id: string): Promise<CampaignTransfer> {
+  const [row] = await db.select().from(campaignTransfer).where(eq(campaignTransfer.id, id));
+  if (!row) throw new CampaignTransferNotFoundError(id);
+  return row;
+}
+
+/** Decides a transfer only if it is still PENDING: false when another decision committed in between. */
+async function claimPending(
+  tx: DrizzleTransaction,
+  id: string,
+  data: Partial<typeof campaignTransfer.$inferInsert>,
+): Promise<boolean> {
+  const claimed = await tx
+    .update(campaignTransfer)
+    .set(data)
+    .where(and(eq(campaignTransfer.id, id), eq(campaignTransfer.status, 'PENDING')))
+    .returning({ id: campaignTransfer.id });
+  return claimed.length > 0;
 }
 
 type GuestEmailRow = { guestEmailCiphertext: string | null; guestEmailKeyId: string | null };
@@ -306,15 +342,14 @@ export type CampaignTransferNotifyDeps = {
  * is logged and never undoes a transfer that has already happened.
  */
 export async function approveCampaignTransfer(
-  prisma: PrismaClient,
+  db: Database,
   params: { campaignTransferId: string; decidedById: string },
   deps: CampaignTransferNotifyDeps = {},
 ): Promise<CampaignTransfer> {
   const { campaignTransferId, decidedById } = params;
 
-  const outcome = await prisma.$transaction(async (tx) => {
-    const record = await tx.campaignTransfer.findUnique({ where: { id: campaignTransferId } });
-    if (!record) throw new CampaignTransferNotFoundError(campaignTransferId);
+  const outcome = await transactionWithin(db, LIMITS, async (tx) => {
+    const record = await loadTransfer(tx, campaignTransferId);
 
     // The entire two-person rule, checked before any write.
     if (record.requestedById === decidedById) throw new SelfApprovalError('Campaign Transfer');
@@ -339,11 +374,8 @@ export async function approveCampaignTransfer(
       throw new CampaignTransferBalanceChangedError(record.amount, judged.balance);
     }
 
-    const claimed = await tx.campaignTransfer.updateMany({
-      where: { id: campaignTransferId, status: 'PENDING' },
-      data: { status: 'APPROVED', decidedById, decidedAt: new Date() },
-    });
-    if (claimed.count === 0) throw new CampaignTransferNotPendingError('unknown (changed concurrently)');
+    const claimed = await claimPending(tx, campaignTransferId, { status: 'APPROVED', decidedById, decidedAt: new Date() });
+    if (!claimed) throw new CampaignTransferNotPendingError('unknown (changed concurrently)');
 
     await postTransaction(
       tx,
@@ -364,11 +396,12 @@ export async function approveCampaignTransfer(
       },
     );
 
-    const donors = await tx.donation.findMany({
-      where: { campaignId: record.sourceId, paymentStatus: 'confirmed', donorId: { not: null } },
-      select: { donorId: true },
-      distinct: ['donorId'],
-    });
+    const donors = await tx
+      .selectDistinct({ donorId: donation.donorId })
+      .from(donation)
+      .where(
+        and(eq(donation.campaignId, record.sourceId), eq(donation.paymentStatus, 'confirmed'), isNotNull(donation.donorId)),
+      );
     const message = (audience: 'donor' | 'fundraiser') =>
       audience === 'donor'
         ? `Campaign "${judged.targets.sourceTitle}" yang Anda dukung sedang Suspended. Dana yang terkumpul tidak dikembalikan, ` +
@@ -380,26 +413,28 @@ export async function approveCampaignTransfer(
     for (const d of donors) if (d.donorId) recipients.set(d.donorId, 'donor');
     recipients.set(judged.source.state.ownerId, 'fundraiser');
     recipients.set(judged.target.state.ownerId, 'fundraiser');
-    await tx.notification.createMany({
-      data: Array.from(recipients, ([userId, audience]) => ({
+    const createdAt = new Date();
+    await tx.insert(notification).values(
+      Array.from(recipients, ([userId, audience]) => ({
         type: 'campaign_transfer',
         title: audience === 'donor' ? 'Dana Anda Dialihkan' : 'Dana Campaign Dialihkan',
         message: message(audience),
         userId,
         link,
+        createdAt,
       })),
-    });
+    );
 
-    const guests = await tx.donation.findMany({
-      where: { campaignId: record.sourceId, paymentStatus: 'confirmed', donorId: null },
-      select: SELECT_DONATION_GUEST_EMAIL,
+    const guests = await tx.query.donation.findMany({
+      columns: SELECT_DONATION_GUEST_EMAIL,
+      where: and(eq(donation.campaignId, record.sourceId), eq(donation.paymentStatus, 'confirmed'), isNull(donation.donorId)),
     });
     return { targets: judged.targets, guests: guests as GuestEmailRow[] };
   });
 
   await emailGuestDonors(outcome.guests, outcome.targets, campaignTransferId, deps);
 
-  return prisma.campaignTransfer.findUniqueOrThrow({ where: { id: campaignTransferId } });
+  return loadTransfer(db, campaignTransferId);
 }
 
 async function emailGuestDonors(
@@ -443,29 +478,30 @@ async function emailGuestDonors(
  * DELIBERATELY NO SUBJECT LOCK. Rejecting moves no money and reads no balance
  * or Campaign state, so there is nothing a Campaign lock would protect. The
  * only race is two decisions on one transfer, and that is settled by the
- * predicated `updateMany` on `status: 'PENDING'` below: exactly one claim wins
+ * predicated update on `status: 'PENDING'` below: exactly one claim wins
  * and the loser gets CampaignTransferNotPendingError, whichever way the other
  * decision (approve or reject) went. Approval takes the locks because it spends.
  */
 export async function rejectCampaignTransfer(
-  prisma: PrismaClient,
+  db: Database,
   params: { campaignTransferId: string; decidedById: string; reason: string },
 ): Promise<CampaignTransfer> {
   const { campaignTransferId, decidedById } = params;
   const reason = cleanReason(params.reason);
 
-  await prisma.$transaction(async (tx) => {
-    const record = await tx.campaignTransfer.findUnique({ where: { id: campaignTransferId } });
-    if (!record) throw new CampaignTransferNotFoundError(campaignTransferId);
+  await transactionWithin(db, LIMITS, async (tx) => {
+    const record = await loadTransfer(tx, campaignTransferId);
     if (record.requestedById === decidedById) throw new SelfApprovalError('Campaign Transfer');
     if (record.status !== 'PENDING') throw new CampaignTransferNotPendingError(record.status);
 
-    const claimed = await tx.campaignTransfer.updateMany({
-      where: { id: campaignTransferId, status: 'PENDING' },
-      data: { status: 'REJECTED', decidedById, decidedAt: new Date(), decisionReason: reason },
+    const claimed = await claimPending(tx, campaignTransferId, {
+      status: 'REJECTED',
+      decidedById,
+      decidedAt: new Date(),
+      decisionReason: reason,
     });
-    if (claimed.count === 0) throw new CampaignTransferNotPendingError('unknown (changed concurrently)');
+    if (!claimed) throw new CampaignTransferNotPendingError('unknown (changed concurrently)');
   });
 
-  return prisma.campaignTransfer.findUniqueOrThrow({ where: { id: campaignTransferId } });
+  return loadTransfer(db, campaignTransferId);
 }

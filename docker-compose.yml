@@ -112,21 +112,18 @@ services:
       # workaround only did harm. Production dropped it in kibi-clone 0045c62.
       # Guarded by src/__tests__/docker-compose.test.ts.
 
-  # One-time migration runner
+  # One-time migration runner: the Dockerfile's `migrate` stage, which runs
+  # scripts/migrate.mjs and exits.
   migrate:
-    image: node:26-alpine
-    working_dir: /app
-    volumes:
-      - ./prisma:/app/prisma
-      - ./prisma.config.ts:/app/prisma.config.ts
-      - ./package.json:/app/package.json
-      - ./package-lock.json:/app/package-lock.json
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
     environment:
       DATABASE_URL: "postgresql://fundindo:${DB_PASSWORD:-changeme123}@db:5432/fund_indonesia?schema=public"
     depends_on:
       db:
         condition: service_healthy
-    entrypoint: sh -c "npm install prisma@7.8.0 dotenv --save && npx prisma migrate deploy --schema=prisma/schema.prisma"
     profiles:
       - setup
 
@@ -138,17 +135,21 @@ services:
     working_dir: /app
     volumes:
       - ./prisma:/app/prisma
-      - ./prisma.config.ts:/app/prisma.config.ts
       - ./package.json:/app/package.json
       - ./package-lock.json:/app/package-lock.json
       - ./tsconfig.json:/app/tsconfig.json
       - ./src:/app/src
     environment:
       DATABASE_URL: "postgresql://fundindo:${DB_PASSWORD:-changeme123}@db:5432/fund_indonesia?schema=public"
+      # The seed writes contact details, which are only ever stored encrypted.
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:-}
+      FIELD_ENCRYPTION_KEY_ID: ${FIELD_ENCRYPTION_KEY_ID:-}
+      FIELD_HMAC_KEY: ${FIELD_HMAC_KEY:-}
+      FIELD_HMAC_KEY_ID: ${FIELD_HMAC_KEY_ID:-}
     depends_on:
       db:
         condition: service_healthy
-    entrypoint: sh -c "npm install prisma@7.8.0 @prisma/client@7.8.0 tsx dotenv --save && npx prisma generate && npx tsx prisma/seed.ts"
+    entrypoint: sh -c "npm ci --no-audit --no-fund && npx tsx prisma/seed.ts"
     profiles:
       - setup
 

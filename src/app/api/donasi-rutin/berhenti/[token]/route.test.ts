@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/recurring-donations/service', () => ({ stopRecurringDonationByToken: vi.fn() }));
 
 import { POST } from './route';

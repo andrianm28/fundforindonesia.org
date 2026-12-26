@@ -12,9 +12,6 @@ const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../../../tests/support/in-memory-campaign-db').makeCampaignDb>,
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
-}));
 
 vi.mock('@/db', () => ({
   db: new Proxy({}, { get: (_target, key: string) => (holder.db.db as unknown as Record<string, unknown>)[key] }),
@@ -22,7 +19,7 @@ vi.mock('@/db', () => ({
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
-// PKS 3.9: the aggregation has its own tests in src/lib/donation-summaries.test.ts.
+// PKS 3.9: the aggregation is proven on a real Postgres (donation-summaries.real-db.test.ts).
 vi.mock('@/lib/donation-summaries', () => ({
   incomeSummaryForFundraiser: vi.fn().mockResolvedValue({ total: 0, perCampaign: [] }),
 }));

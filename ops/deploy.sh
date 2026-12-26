@@ -25,7 +25,7 @@
 #   1. validate the arguments; take a lock, so two deploys never overlap
 #   2. pull both images by digest, tag them :<sha> and :<sha>-migrate locally
 #   3. start the database if needed, and pg_dump it into backups/, keeping 7
-#   4. run `prisma migrate deploy` from the migrate image; if it fails, stop:
+#   4. run scripts/migrate.mjs from the migrate image; if it fails, stop:
 #      the running app was never touched. The contact-field backfill (ADR 0012)
 #      is NOT part of this: it is run by hand beforehand, and the migration that
 #      drops the plaintext refuses to run without it. See the note at step 4.
@@ -283,8 +283,13 @@ fi
 # plaintext is still there, clear the sealed columns on those rows and run the
 # backfill again under a single key id.
 #
-# Run it against the same DATABASE_URL, from a checkout of this release, with
-# the production .env loaded:
+# The script is no longer in the tree. Production is past that migration only if
+# `migrate.mjs status` (the migrate image) lists
+# 20260930010000_drop_contact_plaintext under "applied". If it does not, run the
+# backfill from the last commit on main that has it,
+# 8aa57ddd7df4ce2c8106fc39da3e5cfeb11eecfa: check that commit out, run
+# `npm ci && npx prisma generate` (that commit still uses Prisma), then, against the same DATABASE_URL with the
+# production .env loaded:
 #
 #   npx tsx prisma/backfill-contact-fields.ts
 #

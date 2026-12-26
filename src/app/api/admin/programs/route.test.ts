@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
+import { makeProgramDb, programRow } from '../../../../../tests/support/in-memory-program-db';
 
 /**
  * ADMIN-only Program list and create (ticket 78): 404 for anyone else
@@ -7,18 +8,18 @@ import { NextRequest } from 'next/server';
  * src/lib/programs.ts, with the session and the database stood in.
  */
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { program: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn() } },
+const holder = vi.hoisted(() => ({
+  db: null as unknown as ReturnType<typeof import('../../../../../tests/support/in-memory-program-db').makeProgramDb>,
+}));
+const touched = vi.hoisted(() => vi.fn());
+vi.mock('@/db', () => ({
+  db: new Proxy({}, { get: (_target, key: string) => (touched(), (holder.db.db as Record<string, unknown>)[key]) }),
 }));
 
 import { GET, POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockFindMany = prisma.program.findMany as unknown as Mock;
-const mockFindUnique = prisma.program.findUnique as unknown as Mock;
-const mockCreate = prisma.program.create as unknown as Mock;
 const URL = 'http://localhost:3000/api/admin/programs';
 
 const get = (query = '') => GET(new NextRequest(URL + query));
@@ -39,8 +40,7 @@ describe('/api/admin/programs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
-    mockFindUnique.mockResolvedValue(null);
-    mockCreate.mockImplementation(async ({ data }) => ({ id: 'p1', ...data }));
+    holder.db = makeProgramDb();
   });
 
   it('answers 404 to someone who is not an Admin, on both methods, and touches nothing', async () => {
@@ -48,8 +48,7 @@ describe('/api/admin/programs', () => {
 
     expect((await get()).status).toBe(404);
     expect((await post(VALID)).status).toBe(404);
-    expect(mockFindMany).not.toHaveBeenCalled();
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(touched).not.toHaveBeenCalled();
   });
 
   it('answers 401 to a visitor who is not signed in', async () => {
@@ -58,27 +57,34 @@ describe('/api/admin/programs', () => {
     expect((await post(VALID)).status).toBe(401);
   });
 
+  const seed = () =>
+    makeProgramDb({
+      programs: [
+        programRow({ id: 'p1', slug: 'a', sector: 'HEALTH', createdAt: new Date('2026-01-01') }),
+        programRow({ id: 'p2', slug: 'b', sector: 'EDUCATION', createdAt: new Date('2026-02-01') }),
+      ],
+    });
+  const ids = async (res: Response) => (await res.json()).programs.map((p: { id: string }) => p.id);
+
   it('lists every Program, newest first', async () => {
-    mockFindMany.mockResolvedValue([{ id: 'p1', title: 'A' }]);
+    holder.db = seed();
 
     const res = await get();
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ programs: [{ id: 'p1', title: 'A' }] });
-    expect(mockFindMany).toHaveBeenCalledWith({ where: {}, orderBy: { createdAt: 'desc' } });
+    expect(await ids(res)).toEqual(['p2', 'p1']);
   });
 
   it('narrows the list to a Sector named in any case', async () => {
-    mockFindMany.mockResolvedValue([]);
-    await get('?sector=education');
-    expect(mockFindMany).toHaveBeenCalledWith({ where: { sector: 'EDUCATION' }, orderBy: { createdAt: 'desc' } });
+    holder.db = seed();
+    expect(await ids(await get('?sector=education'))).toEqual(['p2']);
   });
 
   it('refuses an unknown Sector with 400 instead of an empty list', async () => {
     const res = await get('?sector=sports');
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('Sektor Program tidak dikenal.');
-    expect(mockFindMany).not.toHaveBeenCalled();
+    expect(touched).not.toHaveBeenCalled();
   });
 
   it('creates a Program with 201 and derives the slug from the title', async () => {
@@ -93,7 +99,7 @@ describe('/api/admin/programs', () => {
 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('Sektor Program tidak dikenal.');
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(holder.db.programs).toHaveLength(0);
   });
 
   it('answers 400 when the body is not a JSON object', async () => {

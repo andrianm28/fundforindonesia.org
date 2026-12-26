@@ -157,7 +157,7 @@ type Person = { id: string; name: string };
 type ProgramSummary = { id: string; slug: string; title: string; sector: SectorValue };
 
 /**
- * Named field by field rather than as a Prisma model, for one reason: these
+ * Named field by field rather than as a table row, for one reason: these
  * are the only columns the pipeline lists, so this is the promise about what a
  * list shows. The contact, address and NPWP are absent on purpose -- the
  * pipeline says who asked about what, and a person's or a company's details

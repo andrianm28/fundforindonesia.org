@@ -1,10 +1,13 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { asc, eq, inArray } from 'drizzle-orm';
+import { db } from '@/db';
+import { bankAccount, payout as payoutTable, payoutBalanceCheck, user } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { loadPayoutSubjects, payoutSubjectKey, type PayoutSubjectInfo } from '@/lib/payout-subject-lookup';
-import type { Payout, PayoutStatus } from '@/generated/prisma/client';
-import { Assignment } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
+import type { Payout } from '@/db/rows';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 /**
@@ -22,10 +25,9 @@ import { requireAssignmentPage } from '@/lib/require-assignment-page';
  *
  * A Payout names a Campaign or a Volunteer Trip, never both
  * (assertExactlyOnePayoutSubject, src/lib/money/payout-subject.ts), and
- * `volunteerTripId` carries no Prisma relation (schema comment: "neither
- * this nor any other ticket has needed .include() through it yet"), so the
+ * `volunteerTripId` carries no relation in the schema, so the
  * subject's title and slug are read in two batched queries rather than one
- * .include() -- the same shape the detail page repeats for one row.
+ * join -- the same shape the detail page repeats for one row.
  *
  * MARKER FOR AN UNRESOLVED SHORT CHECK (ticket 30). A DRAFT row in "Menunggu
  * persetujuan" that has collected at least one PayoutBalanceCheck gets a
@@ -127,14 +129,24 @@ function QueueTable({
 
 export default async function AdminPayoutsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const payoutRows = await prisma.payout.findMany({
-    where: { status: { in: QUEUE_STATUSES } },
-    orderBy: { createdAt: 'asc' },
-    include: {
-      requestedBy: { select: { name: true } },
-      bankAccount: { select: { bankCode: true, accountName: true } },
-    },
-  });
+  const payoutRows = await db
+    .select({
+      id: payoutTable.id,
+      campaignId: payoutTable.campaignId,
+      volunteerTripId: payoutTable.volunteerTripId,
+      amount: payoutTable.amount,
+      description: payoutTable.description,
+      status: payoutTable.status,
+      createdAt: payoutTable.createdAt,
+      sandbox: payoutTable.sandbox,
+      requestedBy: { name: user.name },
+      bankAccount: { bankCode: bankAccount.bankCode, accountName: bankAccount.accountName },
+    })
+    .from(payoutTable)
+    .innerJoin(user, eq(user.id, payoutTable.requestedById))
+    .innerJoin(bankAccount, eq(bankAccount.id, payoutTable.bankAccountId))
+    .where(inArray(payoutTable.status, QUEUE_STATUSES))
+    .orderBy(asc(payoutTable.createdAt));
 
   // ticket 30: only the DRAFT rows can have anything unresolved -- an
   // APPROVED row has already moved past this. One query for every DRAFT id
@@ -142,11 +154,10 @@ export default async function AdminPayoutsPage() {
   const draftIds = payoutRows.filter((p) => p.status === 'DRAFT').map((p) => p.id);
   const checkedPayoutIds = new Set(
     (
-      await prisma.payoutBalanceCheck.findMany({
-        where: { payoutId: { in: draftIds } },
-        select: { payoutId: true },
-        distinct: ['payoutId'],
-      })
+      await db
+        .selectDistinct({ payoutId: payoutBalanceCheck.payoutId })
+        .from(payoutBalanceCheck)
+        .where(inArray(payoutBalanceCheck.payoutId, draftIds))
     ).map((c) => c.payoutId),
   );
 
@@ -155,7 +166,7 @@ export default async function AdminPayoutsPage() {
     hasUnresolvedBalanceCheck: checkedPayoutIds.has(payout.id),
   }));
 
-  const subjects = await loadPayoutSubjects(prisma, payouts);
+  const subjects = await loadPayoutSubjects(db, payouts);
   const awaitingApproval = payouts.filter((p) => p.status === 'DRAFT');
   const awaitingRevision = payouts.filter((p) => p.status === 'REVISION_REQUESTED');
   const awaitingCompletion = payouts.filter((p) => p.status === 'APPROVED');

@@ -4,7 +4,7 @@
  * send "sebagian Campaign Balance" to a verified Bank Account.
  *
  * THE MONEY LAYER OWNS THE DECISION, and this is where it says so. It lives
- * here, free of Prisma values, so every caller can ask the same question
+ * here, free of database values, so every caller can ask the same question
  * instead of writing its own `>`. That is requestPayout and approvePayout --
  * the two places in ./money/payouts.ts that judge an amount against a balance,
  * the second of them under the subject's row lock and at the moment the

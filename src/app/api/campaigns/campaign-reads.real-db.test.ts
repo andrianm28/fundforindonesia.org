@@ -1,8 +1,6 @@
 // @vitest-environment node
 import { NextRequest } from 'next/server';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   bankAccount,
   campaign,
@@ -40,6 +38,7 @@ import { GET as getUpdates, POST as postUpdate } from './[slug]/updates/route';
 import { GET as getOwnCampaigns } from '../user/campaigns/route';
 import { GET as getOwnDonations } from '../user/campaigns/[slug]/donations/route';
 import { supportedCampaignsForDonor } from '@/lib/donation-summaries';
+import { rowsOver, type Rows } from '../../../../tests/support/rows';
 
 const at = (day: number) => new Date(Date.UTC(2026, 0, day));
 
@@ -49,7 +48,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
 
   const person = (id: string, name: string) => ({ id, name, ...sealUserEmail(`${id}@example.test`) });
   const draftOrActive = (id: string, over: Record<string, unknown> = {}) => ({
@@ -91,8 +90,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
     useFieldKeys();
     world = await createRealDrizzleDb('campaign_reads');
     holder.world = world;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
     const { db } = world;
 
     await db.insert(user).values([person('owner', 'Siti'), person('donor', 'Andi'), person('hidden', 'Rahasia')]);
@@ -385,9 +383,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
     });
   });
 
-  it('counts a Donation the same way for the Donor (Prisma) and the Fundraiser (Drizzle)', async () => {
+  it('counts a Donation the same way for the Donor as for the Fundraiser', async () => {
     // Andi's own view leaves out the sandbox and the pending Donation, as the income does.
-    expect(await supportedCampaignsForDonor(prisma, 'donor')).toEqual([
+    expect(await supportedCampaignsForDonor((holder.world as { db: never }).db, 'donor')).toEqual([
       { slug: 'c1', title: 'Judul c1', coverImage: '/uploads/a.jpg', totalAmount: 300_000, donationCount: 1 },
     ]);
   });

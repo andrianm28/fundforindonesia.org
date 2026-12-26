@@ -1,13 +1,15 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { asc, inArray } from 'drizzle-orm';
+import { db } from '@/db';
+import { refund as refundTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { loadRefundSubjects, refundSubjectKey, type RefundSubjectInfo } from '@/lib/refund-subject-lookup';
-import type { Refund } from '@/generated/prisma/client';
+import type { Refund } from '@/db/rows';
 import { lateSettlementWorklistPage } from '@/lib/money/campaign-refund-proposals';
 import { isDonorInitiatedRefund } from '@/lib/money/donor-refunds';
 import { AdminLateSettlementRefundButton } from '@/components/admin/AdminLateSettlementRefundButton';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -117,22 +119,32 @@ function QueueTable({
 
 export default async function AdminRefundsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const refunds = (await prisma.refund.findMany({
-    where: { status: { in: QUEUE_STATUSES } },
-    orderBy: { createdAt: 'asc' },
-    include: {
-      requestedBy: { select: { name: true } },
+  const rows = await db.query.refund.findMany({
+    where: inArray(refundTable.status, QUEUE_STATUSES),
+    orderBy: asc(refundTable.createdAt),
+    columns: { id: true, amount: true, reason: true, status: true, createdAt: true, sandbox: true, requestedById: true },
+    with: {
+      user_requestedById: { columns: { name: true } },
       payment: {
-        select: {
-          donation: { select: { campaignId: true, donorId: true } },
-          registration: { select: { batch: { select: { tripId: true } } } },
+        columns: {},
+        with: {
+          donation: { columns: { campaignId: true, donorId: true } },
+          registration: { columns: {}, with: { volunteerBatch: { columns: { tripId: true } } } },
         },
       },
     },
-  })) as QueueRow[];
+  });
+  const refunds: QueueRow[] = rows.map(({ user_requestedById, payment, ...row }) => ({
+    ...row,
+    requestedBy: user_requestedById,
+    payment: {
+      donation: payment.donation,
+      registration: payment.registration && { batch: payment.registration.volunteerBatch },
+    },
+  }));
 
-  const subjects = await loadRefundSubjects(prisma, refunds);
-  const { rows: lateSettlements, truncated: lateTruncated } = await lateSettlementWorklistPage(prisma);
+  const subjects = await loadRefundSubjects(db, refunds);
+  const { rows: lateSettlements, truncated: lateTruncated } = await lateSettlementWorklistPage(db);
   const awaitingApproval = refunds.filter((r) => r.status === 'REQUESTED');
   const awaitingCompletion = refunds.filter((r) => r.status === 'APPROVED');
 

@@ -1,4 +1,4 @@
-import type { CampaignStatus } from "@/generated/prisma/client";
+import type { CampaignStatus } from "@/db/enums";
 import { DomainError, type LifecycleErrorCode } from "./domain-errors";
 import { STATUS_LABEL } from "./campaign-status-label";
 import { deadlineRequiredMessage, KIND_LABEL, MAX_DURATION_MESSAGE, type CampaignKind } from "./campaign-kind";

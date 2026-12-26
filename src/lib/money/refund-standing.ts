@@ -1,4 +1,7 @@
-import type { LedgerAccount, LedgerDirection, Prisma, RefundStatus } from '@/generated/prisma/client';
+import { inArray, notInArray } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { ledgerEntry, refund as refundTable } from '@/db/schema';
+import type { LedgerAccount, LedgerDirection, RefundStatus } from '@/db/enums';
 import { refundFreezeTransactionId } from './ledger';
 import { RefundFreezeJournalMissingError } from './errors';
 
@@ -14,10 +17,10 @@ import { RefundFreezeJournalMissingError } from './errors';
  */
 const NOT_STANDING_REFUND_STATUSES: RefundStatus[] = ['REJECTED', 'FAILED'];
 
-/** Prisma `where` fragment for the Refunds that still stand. */
-export const STANDING_REFUND_WHERE: { status: { notIn: RefundStatus[] } } = {
-  status: { notIn: [...NOT_STANDING_REFUND_STATUSES] },
-};
+/** The Refunds that still stand, as a condition on `Refund`. */
+export function standingRefundCondition() {
+  return notInArray(refundTable.status, NOT_STANDING_REFUND_STATUSES);
+}
 
 export function isRefundStanding(refund: { status: string }): boolean {
   return !(NOT_STANDING_REFUND_STATUSES as string[]).includes(refund.status);
@@ -39,15 +42,21 @@ export type RefundFreezeEntry = {
  * would release or charge the wrong share. With no ids nothing is read.
  */
 export async function readRefundFreezeEntries(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleReader,
   refundIds: string[],
 ): Promise<RefundFreezeEntry[]> {
   if (refundIds.length === 0) return [];
 
-  const entries = await tx.ledgerEntry.findMany({
-    where: { transactionId: { in: refundIds.map((id) => refundFreezeTransactionId(id)) } },
-    select: { transactionId: true, account: true, direction: true, amount: true },
-  });
+  const transactionIds = refundIds.map((id) => refundFreezeTransactionId(id));
+  const entries: RefundFreezeEntry[] = await tx
+    .select({
+      transactionId: ledgerEntry.transactionId,
+      account: ledgerEntry.account,
+      direction: ledgerEntry.direction,
+      amount: ledgerEntry.amount,
+    })
+    .from(ledgerEntry)
+    .where(inArray(ledgerEntry.transactionId, transactionIds));
 
   const posted = new Set(entries.map((e) => e.transactionId));
   const missing = refundIds.filter((id) => !posted.has(refundFreezeTransactionId(id)));

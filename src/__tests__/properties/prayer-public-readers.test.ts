@@ -6,9 +6,8 @@ import { join } from 'node:path';
  * A hidden or deleted Prayer never reaches a visitor (PKS pemenuhan 10, Pasal
  * 3.7c). Every application file that reads the Prayer table is listed here
  * with the reason it may, and each PUBLIC reader must go through the one rule
- * in src/lib/prayer-moderation.ts (`publicPrayerCondition` for a Drizzle query,
- * `publicPrayerWhere` for a Prisma one). A new reader is a reviewer's call, made
- * visibly in this diff.
+ * in src/lib/prayer-moderation.ts, `publicPrayerCondition`. A new reader is a
+ * reviewer's call, made visibly in this diff.
  */
 const PUBLIC_READERS: Record<string, RegExp> = {
   // The Campaign page's Prayer list and the platform-wide feed.
@@ -17,10 +16,10 @@ const PUBLIC_READERS: Record<string, RegExp> = {
   // behind the latter (PKS pemenuhan 15). Each reader is pinned below.
   'src/lib/home-curation.ts': /\bpublicPrayerCondition\(/,
   // Aamiin on a Prayer a visitor can no longer see is refused as not found.
-  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerWhere\(/,
+  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerCondition\(/,
   // The Admin's curation screen offers only Prayers a visitor can see today as
   // candidates for "Sorotan doa" (PKS pemenuhan 15).
-  'src/app/admin/kurasi/page.tsx': /\bpublicPrayerWhere\(/,
+  'src/app/admin/kurasi/page.tsx': /\.where\(publicPrayerCondition\(\)\)/,
 };
 
 const NON_PUBLIC_READERS = [
@@ -100,14 +99,29 @@ describe('the home page shows only Prayers that pass the public rule', () => {
     expect(reader).toMatch(/\.where\(and\(publicPrayerCondition\(\), prayerCampaign\)\)/);
   });
 
+  // listCuration is the Admin's own list of marks: it shows hidden Prayers by
+  // design, and only the ADMIN route and page call it. setPrayerHighlights
+  // only checks that the ids it was sent exist.
   it('no other public reader hides in that module', () => {
     const source = readFileSync('src/lib/home-curation.ts', 'utf8');
     const readers = source
       .split(/\nexport async function /)
       .slice(1)
-      .filter((body) => /\b(?:from|\w*[jJ]oin)\(prayer\b/.test(body))
+      .filter((body) => /\b(?:from|\w*[jJ]oin)\(prayer\b|\bprayer:\s*\{/.test(body))
       .map((body) => /^\w+/.exec(body)![0]);
-    expect(readers.sort()).toEqual(['loadHighlightedPrayers', 'loadRecentPrayers']);
+    expect(readers.sort()).toEqual([
+      'listCuration',
+      'loadHighlightedPrayers',
+      'loadRecentPrayers',
+      'setPrayerHighlights',
+    ]);
+  });
+
+  it('only Admin files call listCuration', () => {
+    const callers = applicationFiles().filter(
+      (file) => file !== join('src', 'lib', 'home-curation.ts') && /\blistCuration\b/.test(readFileSync(file, 'utf8')),
+    );
+    expect(callers.sort()).toEqual(['src/app/admin/kurasi/page.tsx', 'src/app/api/admin/kurasi/route.ts']);
   });
 
   it('the page reads Prayers through those two alone', () => {

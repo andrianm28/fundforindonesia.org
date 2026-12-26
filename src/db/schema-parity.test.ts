@@ -4,7 +4,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client, Pool } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -14,7 +13,7 @@ import { endPool } from '../../tests/support/end-pool';
 
 /**
  * src/db/schema.ts against the database prisma/migrations builds (ADR 0029,
- * drizzle-migration ticket 01). Prisma owns the migrations until ticket 09, so
+ * drizzle-migration ticket 01). prisma/migrations owns the schema, so
  * the Drizzle schema is a description that can drift. Two throwaway
  * databases are built side by side:
  *
@@ -54,6 +53,9 @@ async function readCatalog(client: Client): Promise<Catalog> {
   const columns = await client.query<{ line: string }>(
     `SELECT c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
             || CASE WHEN a.attnotnull THEN ' not null' ELSE '' END
+            -- A generated or identity column is not a column with a default.
+            || CASE WHEN a.attidentity <> '' THEN ' identity ' || a.attidentity::text ELSE '' END
+            || CASE WHEN a.attgenerated <> '' THEN ' generated' ELSE '' END
             || COALESCE(' default ' || pg_get_expr(d.adbin, d.adrelid), '') AS line
        FROM pg_attribute a
        JOIN pg_class c ON c.oid = a.attrelid
@@ -178,29 +180,19 @@ describe.skipIf(!DATABASE_URL)('Drizzle schema matches the migrated database (AD
     expect(fromMigrations.constraints['LedgerEntry.LedgerEntry_amount_positive']).toBe('CHECK ((amount > 0))');
   });
 
-  it('reads through Drizzle the row Prisma wrote, with the same values and Date timestamps', async () => {
+  it('reads a row of the migrated database with its values, and timestamps as Date in UTC', async () => {
     const pool = new Pool({ connectionString: databaseUrlFor(prismaDb) });
-    const { PrismaClient } = await import('@/generated/prisma/client');
-    const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
     try {
-      const written = await prisma.user.create({
-        data: {
-          id: 'u-parity',
-          name: 'Parity',
-          emailHmac: 'h',
-          emailHmacKeyId: 'k',
-          emailCiphertext: 'c',
-          emailKeyId: 'k',
-        },
-      });
+      await pool.query(
+        `INSERT INTO "User" (id, name, "emailHmac", "emailHmacKeyId", "emailCiphertext", "emailKeyId", "createdAt", "updatedAt")
+         VALUES ('u-parity', 'Parity', 'h', 'k', 'c', 'k', '2026-03-04 05:06:07.089', '2026-03-04 05:06:07.089')`,
+      );
       const db = drizzle({ client: pool, schema });
       const [read] = await db.select().from(schema.user).where(eq(schema.user.id, 'u-parity'));
-      expect(read.createdAt).toBeInstanceOf(Date);
-      expect(read.createdAt.getTime()).toBe(written.createdAt.getTime());
-      expect(read.name).toBe(written.name);
-      expect(read.emailHmac).toBe(written.emailHmac);
+      expect(read.createdAt).toEqual(new Date('2026-03-04T05:06:07.089Z'));
+      expect(read.name).toBe('Parity');
+      expect(read.emailHmac).toBe('h');
     } finally {
-      await prisma.$disconnect();
       await endPool(pool);
     }
   });

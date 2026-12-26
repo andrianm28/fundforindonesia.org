@@ -1,7 +1,8 @@
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { listAdminPrograms } from '@/lib/program-admin';
 import { parseSector, SECTORS, SECTOR_LABEL } from '@/lib/programs';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -20,10 +21,7 @@ export default async function AdminProgramsPage({
   await requireAssignmentPage(Assignment.ADMIN);
   const asked = (await searchParams)?.sector;
   const sector = parseSector(asked);
-  const programs = await prisma.program.findMany({
-    where: sector === null ? {} : { sector },
-    orderBy: { createdAt: 'desc' },
-  });
+  const programs = await listAdminPrograms(db, sector);
 
   return (
     <div>

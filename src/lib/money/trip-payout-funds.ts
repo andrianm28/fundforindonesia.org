@@ -1,4 +1,5 @@
-import type { Prisma } from '@/generated/prisma/client';
+import { sql } from 'drizzle-orm';
+import type { DrizzleTransaction } from '@/db/reader';
 import { tripBalance } from './ledger';
 import { TripPayoutFundsNotCompletedError } from '@/lib/volunteer-trip-errors';
 
@@ -27,11 +28,11 @@ import { TripPayoutFundsNotCompletedError } from '@/lib/volunteer-trip-errors';
  * with the read.
  */
 export async function tripHeldBalance(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   tripId: string,
   sandbox = false,
 ): Promise<number> {
-  const rows = await tx.$queryRaw<Array<{ held: bigint | number | string | null }>>`
+  const { rows } = await tx.execute<{ held: string | null }>(sql`
     SELECT COALESCE(SUM(CASE WHEN le."direction" = 'CREDIT' THEN le."amount" ELSE -le."amount" END), 0) AS held
     FROM "LedgerEntry" le
     LEFT JOIN "Refund" r ON r."id" = le."refundId"
@@ -42,7 +43,7 @@ export async function tripHeldBalance(
       AND le."volunteerTripId" = ${tripId}
       AND le."sandbox" = ${sandbox}
       AND b."status" <> 'COMPLETED'
-  `;
+  `);
   const held = Number(rows[0]?.held ?? 0);
   // A figure that is not a finite number is a broken read, not "nothing held":
   // rounding it to 0 would lift the ceiling on money that may still be refunded.
@@ -54,7 +55,7 @@ export async function tripHeldBalance(
 
 /** What a Trip may pay out now: its balance less the part still refundable. Never above the balance. */
 export async function tripWithdrawableBalance(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   tripId: string,
   sandbox = false,
 ): Promise<number> {
@@ -71,7 +72,7 @@ export async function tripWithdrawableBalance(
  * there would only block recording the transfer proof for money already gone.
  */
 export async function requireTripFundsFromCompletedBatches(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   tripId: string,
   amount: number,
   sandbox = false,

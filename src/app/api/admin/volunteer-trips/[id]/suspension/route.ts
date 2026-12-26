@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { refusalResponse } from '@/lib/refusal-response';
 import { liftTripSuspension, suspendTrip } from '@/lib/volunteer/trip';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 
 /**
  * Suspension of a Volunteer Trip as a resource, like a Campaign's
@@ -32,7 +32,7 @@ function handle(command: typeof suspendTrip | typeof liftTripSuspension) {
     }
     try {
       const { id } = await context.params;
-      const { trip } = await command(prisma, {
+      const { trip } = await command(db, {
         tripId: id,
         actor: { userId: session.user.id, assignments: session.user.assignments ?? [] },
         reason: await readReason(req),

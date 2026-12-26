@@ -31,7 +31,7 @@ import {
   type ManualContributionSubject,
 } from './ledger';
 import { canonicalPaymentProviderName } from '@/lib/payments/provider-names';
-import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
+import { ledgerReader, ledgerTx } from '../../../tests/support/ledger-drizzle';
 
 /**
  * These tests are about legs, balances and idempotency, not about which merchant
@@ -77,38 +77,19 @@ type Row = {
 const CLAIM_INDEX = 'LedgerEntry_transactionId_claim_key';
 
 /**
- * The unique violation Postgres raises, shaped the way Prisma reports it.
- *
- * Recorded from a real run against Postgres (Prisma 7 over the pg driver
- * adapter): `code` P2002, and the index named under the driver adapter's own
- * nesting -- there is no `meta.target` or `meta.field_name` in this shape. The
- * fake below is that object, so the unit tests here meet the same error the
- * database produces rather than one invented to suit them; the real one is
+ * The unique violation Postgres raises, shaped the way drizzle reports it: the
+ * driver's error, SQLSTATE and constraint, under `cause`. The real one is
  * checked against a real database in
  * src/__tests__/ledger-transaction-claim-migration.test.ts.
  */
 function uniqueViolation(): Error {
-  return Object.assign(
-    new Error('Unique constraint failed on the constraint: `LedgerEntry_transactionId_claim_key`'),
-    {
-      code: 'P2002',
-      meta: {
-        modelName: 'LedgerEntry',
-        driverAdapterError: {
-          cause: {
-            originalCode: '23505',
-            kind: 'UniqueConstraintViolation',
-            constraint: { index: CLAIM_INDEX },
-            table: 'LedgerEntry',
-          },
-        },
-      },
-    },
-  );
+  return new Error('Failed query: insert into "LedgerEntry"', {
+    cause: { code: '23505', constraint: CLAIM_INDEX },
+  });
 }
 
 /**
- * Minimal in-memory stand-in for the Prisma transaction client.
+ * Minimal in-memory stand-in for a Drizzle transaction.
  *
  * `createMany` models the one thing the database does that no application code
  * can: the partial unique index `LedgerEntry_transactionId_claim_key` (WHERE
@@ -118,22 +99,17 @@ function uniqueViolation(): Error {
  */
 function makeTx(seed: Row[] = []) {
   const rows: Row[] = [...seed];
-  return {
-    rows,
-    ledgerEntry: {
-      createMany: vi.fn(async ({ data }: { data: Row[] }) => {
-        for (const row of data) {
-          if (row.legIndex !== 0) continue;
-          if (rows.some((r) => r.legIndex === 0 && r.transactionId === row.transactionId)) {
-            throw uniqueViolation();
-          }
-        }
-        rows.push(...data);
-        return { count: data.length };
-      }),
-      groupBy: vi.fn(ledgerGroupBy(rows)),
-    },
-  };
+  const createMany = vi.fn(async ({ data }: { data: Row[] }) => {
+    for (const row of data) {
+      if (row.legIndex !== 0) continue;
+      if (rows.some((r) => r.legIndex === 0 && r.transactionId === row.transactionId)) {
+        throw uniqueViolation();
+      }
+    }
+    rows.push(...data);
+    return { count: data.length };
+  });
+  return { rows, ledgerEntry: { createMany }, ...ledgerTx(rows, createMany) };
 }
 
 const BALANCED: LedgerLeg[] = [
@@ -345,7 +321,7 @@ describe('postTransaction', () => {
     expect(tx.rows.every((r) => r.transactionId === 'race-1')).toBe(true);
     // One balanced transaction, not two halves of one: the loser's statement
     // wrote nothing at all.
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 });
 
@@ -471,7 +447,7 @@ describe('payoutCompletedLegs', () => {
     // is exactly the gross settled less what has left it.
     expect(netOf(tx.rows, 'PAYOUT_CLEARING')).toBe(0);
     expect(netOf(tx.rows, 'GATEWAY_CLEARING')).toBe(-300_000);
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 
   it('refuses an amount of zero -- a zero-amount leg is rejected by postTransaction, and a zero transfer is not a transfer', async () => {
@@ -518,7 +494,7 @@ describe('collectionAccountWithdrawalLegs', () => {
 
     expect(heldOf(tx.rows, 'GATEWAY_CLEARING')).toBe(-250_000);
     expect(heldOf(tx.rows, 'COLLECTION_ACCOUNT')).toBe(750_000);
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 
   it('refuses a zero sweep: a zero-amount leg is rejected, and transferring nothing is not a transfer', async () => {
@@ -691,7 +667,7 @@ describe('collectionAccountBalance', () => {
   });
 
   /**
-   * The claim is written in TWO places -- the enum member in schema.prisma and
+   * The claim is written in TWO places -- the enum member in src/db/enums.ts and
    * the reader in ledger.ts -- and it was contradicted in BOTH. A guard that
    * reads one of them is green while the other copy says the opposite, which is
    * how "only ever grows" was deleted from the schema and survived two lines
@@ -706,13 +682,11 @@ describe('collectionAccountBalance', () => {
    */
   const DOC_BLOCKS = [
     {
-      place: 'the enum member in prisma/schema.prisma',
-      source: `${process.cwd()}/prisma/schema.prisma`,
-      // The enum member's OWN doc block: every `///` line between the last
-      // non-comment line and the member, not one of the paragraphs on the way
-      // up to it. A bare `///` paragraph break is part of the block, so the
-      // run matches `///` with or without text after it.
-      pattern: /\n((?: {2}\/\/\/.*\n)+) {2}COLLECTION_ACCOUNT\n/,
+      place: 'the enum member in src/db/enums.ts',
+      source: `${process.cwd()}/src/db/enums.ts`,
+      // The enum member's OWN doc block: the `/** ... */` right above it, with
+      // no other comment's end in between.
+      pattern: /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*COLLECTION_ACCOUNT:/,
     },
     {
       place: 'collectionAccountBalance in src/lib/money/ledger.ts',
@@ -782,7 +756,7 @@ describe('providerBalances', () => {
     // Named providers in name order, the unnamed bucket last -- which is the
     // order providerBalances sorts to, so the expectation is the documented
     // one and not the order the rows happen to be posted in.
-    expect(await providerBalances(tx as never)).toEqual([
+    expect(await providerBalances(ledgerReader(tx.rows))).toEqual([
       { provider: 'mock', debited: 200_000, credited: 0, balance: 200_000 },
       { provider: 'sumopod', debited: 500_000, credited: 0, balance: 500_000 },
       { provider: null, debited: 0, credited: 120_000, balance: -120_000 },
@@ -807,7 +781,7 @@ describe('providerBalances', () => {
     );
     await postTransaction(tx as never, collectionAccountWithdrawalLegs({ amount: 300_000 }), { provider: 'sumopod' });
 
-    const pots = await providerBalances(tx as never);
+    const pots = await providerBalances(ledgerReader(tx.rows));
     expect(pots.find((p) => p.provider === 'sumopod')).toEqual({
       provider: 'sumopod',
       debited: 500_000,
@@ -829,7 +803,7 @@ describe('providerBalances', () => {
       paymentSettledLegs({ subject: { type: 'campaign', campaignId: 'c1' }, grossAmount: 500_000, providerFee: 0 }),
       { provider: 'sumopod' },
     );
-    expect((await providerBalances(tx as never))[0].balance).toBe(500_000);
+    expect((await providerBalances(ledgerReader(tx.rows)))[0].balance).toBe(500_000);
   });
 
   it('takes the Provider Fee out of the pot, because the provider never held it for us', async () => {
@@ -841,7 +815,7 @@ describe('providerBalances', () => {
     );
 
     // What the provider's own dashboard shows for this one Donation.
-    expect(await providerBalances(tx as never)).toEqual([
+    expect(await providerBalances(ledgerReader(tx.rows))).toEqual([
       { provider: 'sumopod', debited: 100_000, credited: 1_000, balance: 99_000 },
     ]);
   });
@@ -858,13 +832,13 @@ describe('providerBalances', () => {
       paymentSettledLegs({ subject: { type: 'campaign', campaignId: 'c1' }, grossAmount: 500_000, providerFee: 15_000 }),
       { provider: 'sumopod' },
     );
-    expect(await providerBalances(tx as never)).toEqual([
+    expect(await providerBalances(ledgerReader(tx.rows))).toEqual([
       { provider: 'sumopod', debited: 500_000, credited: 15_000, balance: 485_000 },
     ]);
   });
 
   it('is empty when the provider has never been touched, rather than reporting a zero pot as a finding', async () => {
-    expect(await providerBalances(makeTx() as never)).toEqual([]);
+    expect(await providerBalances(ledgerReader([]))).toEqual([]);
   });
 
   it('stamps only names this build has a provider for, because a pot split by an unknown name is a pot nothing can settle', async () => {
@@ -1066,7 +1040,7 @@ describe('a Refund and the fee money it returns (prd-compliance 28c)', () => {
     ].reduce((total, amount) => total + amount, 0);
     expect(heldOf(tx.rows, 'GATEWAY_CLEARING') + heldOf(tx.rows, 'REFUND_COST')).toBe(owedToThePot);
     expect(owedToThePot).toBe(403_000);
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 
   it('books a shortfall on REFUND_COST, so the platform money covering it is named too', async () => {
@@ -1100,7 +1074,7 @@ describe('a Refund and the fee money it returns (prd-compliance 28c)', () => {
     expect(await campaignBalance(tx as never, 'c1')).toBe(0);
     expect(heldOf(tx.rows, 'GATEWAY_CLEARING')).toBe(100_000);
     expect(netOf(tx.rows, 'PLATFORM_FEE')).toBe(0); // 2.500 charged, 2.500 returned
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 });
 
@@ -1444,7 +1418,7 @@ describe('ledger invariants (property-based)', () => {
         await postTransaction(tx as never, payoutCompletedLegs({ amount: 1_000 }));
       }
     }
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 
   it('the full lifecycle lands on the arithmetic everyone expects', async () => {
@@ -1477,7 +1451,7 @@ describe('ledger invariants (property-based)', () => {
     expect(await campaignBalance(tx as never, 'c1')).toBe(188_000);
     expect(netOf(tx.rows, 'PAYOUT_CLEARING')).toBe(0);
     expect(netOf(tx.rows, 'GATEWAY_CLEARING')).toBe(-300_000);
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 });
 
@@ -1492,7 +1466,7 @@ describe('findUnbalancedTransactions already covers trip-scoped entries', () => 
       { transactionId: 'trip-tx-1', legIndex: 1, direction: 'CREDIT', amount: 9_000, account: 'TRIP_BALANCE', campaignId: null, volunteerTripId: 'trip-9', programId: null, provider: null },
     );
 
-    const result = await findUnbalancedTransactions(tx as never);
+    const result = await findUnbalancedTransactions(ledgerReader(tx.rows));
 
     expect(result).toEqual([{ transactionId: 'trip-tx-1', debits: 10_000, credits: 9_000 }]);
   });
@@ -1693,7 +1667,7 @@ describe('manualContributionReceivedLegs / manualContributionReversedLegs', () =
     await postTransaction(tx as never, manualContributionReversedLegs({ subject: CAMPAIGN, amount: 60_000 }));
 
     expect(await campaignBalance(tx as never, 'camp-1')).toBe(0);
-    expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+    expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
   });
 
   it('keeps each Program balance to its own Program', async () => {
@@ -1816,7 +1790,7 @@ describe('ledger invariants with a Manual Contribution (property-based)', () => 
           const debits = tx.rows.filter((r) => r.direction === 'DEBIT').reduce((s, r) => s + r.amount, 0);
           const credits = tx.rows.filter((r) => r.direction === 'CREDIT').reduce((s, r) => s + r.amount, 0);
           expect(debits).toBe(credits);
-          expect(await findUnbalancedTransactions(tx as never)).toEqual([]);
+          expect(await findUnbalancedTransactions(ledgerReader(tx.rows))).toEqual([]);
         },
       ),
       { numRuns: 100 },

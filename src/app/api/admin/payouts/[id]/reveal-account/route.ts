@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { revealPayoutAccountNumber } from '@/lib/money/payout-reveal';
 
@@ -21,7 +21,7 @@ export const POST = withHiddenAssignmentCheck(
     const revealedById = session!.user!.id as string;
 
     try {
-      const accountNumber = await revealPayoutAccountNumber(prisma, { payoutId: id, revealedById });
+      const accountNumber = await revealPayoutAccountNumber(db, { payoutId: id, revealedById });
       return NextResponse.json({ accountNumber }, { headers: { 'Cache-Control': 'no-store' } });
     } catch (error) {
       const refusal = refusalResponse(error);

@@ -3,10 +3,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    $transaction: vi.fn((fn: (tx: unknown) => unknown) => fn({})),
-    partnerOrganisation: { findMany: vi.fn() },
+const entities = vi.hoisted(() => vi.fn());
+vi.mock('@/db', () => ({
+  db: {
+    transaction: (fn: (tx: unknown) => unknown) => Promise.resolve(fn({})),
+    select: () => ({ from: () => ({ orderBy: entities }) }),
   },
 }));
 vi.mock('@/lib/money/reconciliation-report', () => ({ buildReconciliationReport: vi.fn() }));
@@ -18,7 +19,6 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { buildReconciliationReport, type ReconciliationReport } from '@/lib/money/reconciliation-report';
 import { listReconciliationQueue, type ReconciliationQueue } from '@/lib/money/payment-reconciliation';
 import AdminReconciliationPage from './page';
@@ -92,7 +92,7 @@ function emptyQueue(over: Partial<ReconciliationQueue> = {}): ReconciliationQueu
 async function renderPage(report: ReconciliationReport, queue: ReconciliationQueue = emptyQueue()) {
   vi.mocked(buildReconciliationReport).mockResolvedValue(report);
   vi.mocked(listReconciliationQueue).mockResolvedValue(queue);
-  vi.mocked(prisma.partnerOrganisation.findMany).mockResolvedValue([{ id: 'po-1', name: 'Yayasan Indonesia Emas' }] as never);
+  entities.mockResolvedValue([{ id: 'po-1', name: 'Yayasan Indonesia Emas' }]);
   render(await AdminReconciliationPage());
 }
 

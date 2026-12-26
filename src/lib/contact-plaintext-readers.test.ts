@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, it, expect } from 'vitest';
-import { findPrismaFieldReferences } from '../../tests/support/prisma-field-references';
+import { columnNames, columns, table } from '../../tests/support/schema-facts';
 
 /**
  * The contract step of ADR 0012 (prd-compliance 16): the plaintext columns for
@@ -9,61 +10,51 @@ import { findPrismaFieldReferences } from '../../tests/support/prisma-field-refe
  * no longer hands over a Donor address.
  *
  * Two things hold that in place and they are checked in different places. CI's
- * `migrations` job runs `prisma migrate diff` and fails if prisma/schema.prisma
+ * `migrations` job runs schema-parity.test.ts and fails if src/db/schema.ts
  * and prisma/migrations disagree, so a column re-added to the schema without a
  * migration fails there. What is here is the rest: that the drop is real rather
  * than nominal, and that nothing in the application quietly writes a contact
  * detail in the clear.
  */
 
-const schema = readFileSync('prisma/schema.prisma', 'utf8');
 const CONTRACT_MIGRATION = 'prisma/migrations/20260930010000_drop_contact_plaintext/migration.sql';
 
-/** The model body, so a field name elsewhere in the file is not mistaken for it. */
-function model(name: string): string {
-  const start = schema.indexOf(`model ${name} {`);
-  expect(start, `model ${name} is missing from prisma/schema.prisma`).toBeGreaterThan(-1);
-  return schema.slice(start, schema.indexOf('\n}', start));
-}
+/** Declared as a required, or optional, text column. */
+const isText = (table: string, name: string, required: boolean) => {
+  const column = columns(table)[name];
+  expect(column?.getSQLType(), `${table}.${name}`).toBe('text');
+  expect(column.notNull, `${table}.${name} required`).toBe(required);
+};
 
 describe('the plaintext contact columns', () => {
   // Uniqueness moves with the address, and this is the one assertion that says
-  // so. The old `email @unique` was case-sensitive, so one person could hold
-  // `Andi@x.id` and `andi@x.id` as two accounts; the lookup HMAC is computed from
-  // the lowercased address, so those two collide now and the pair is one account.
-  // `@unique` on the column is the declaration itself, which is what CI's
-  // `migrations` job compares against the database -- an index name in the
-  // schema file would say nothing about either.
+  // so. The old unique `email` column was case-sensitive, so one person could
+  // hold `Andi@x.id` and `andi@x.id` as two accounts; the lookup HMAC is computed
+  // from the lowercased address, so those two collide now and the pair is one account.
   it('are gone from User, and the lookup that replaced its unique is the HMAC', () => {
-    const user = model('User');
-
-    expect(user).not.toMatch(/^\s*email\s+String/m);
-    expect(user).not.toMatch(/^\s*phone\s+String/m);
-    expect(user).toMatch(/^\s*emailHmac\s+String\s+@unique/m);
+    expect(columnNames('User')).not.toContain('email');
+    expect(columnNames('User')).not.toContain('phone');
+    isText('User', 'emailHmac', true);
+    const unique = getTableConfig(table('User')).indexes.filter((i) => i.config.unique);
+    expect(unique.map((i) => i.config.columns.map((c) => ('name' in c ? c.name : '')))).toContainEqual(['emailHmac']);
   });
 
   it('are gone from BankAccount, while the account name stays readable for Refund', () => {
-    const bankAccount = model('BankAccount');
-
-    expect(bankAccount).not.toMatch(/^\s*accountNumber\s+String/m);
-    expect(bankAccount).toMatch(/accountNumberCiphertext\s+String\s*$/m);
-    expect(bankAccount).toMatch(/^\s*accountName\s+String/m);
+    expect(columnNames('BankAccount')).not.toContain('accountNumber');
+    isText('BankAccount', 'accountNumberCiphertext', true);
+    isText('BankAccount', 'accountName', true);
   });
 
   it('are gone from a Guest Donor contact, while the guest name stays readable', () => {
-    const donation = model('Donation');
-
-    expect(donation).not.toMatch(/^\s*guestEmail\s+String/m);
-    expect(donation).not.toMatch(/^\s*guestPhone\s+String/m);
-    expect(donation).toMatch(/^\s*guestName\s+String\?/m);
+    expect(columnNames('Donation')).not.toContain('guestEmail');
+    expect(columnNames('Donation')).not.toContain('guestPhone');
+    isText('Donation', 'guestName', false);
   });
 
   it('are gone from a Partnership Inquiry contact, while the contact name stays readable', () => {
-    const inquiry = model('PartnershipInquiry');
-
-    expect(inquiry).not.toMatch(/^\s*contactEmail\s+String/m);
-    expect(inquiry).not.toMatch(/^\s*contactPhone\s+String/m);
-    expect(inquiry).toMatch(/^\s*contactName\s+String/m);
+    expect(columnNames('PartnershipInquiry')).not.toContain('contactEmail');
+    expect(columnNames('PartnershipInquiry')).not.toContain('contactPhone');
+    isText('PartnershipInquiry', 'contactName', true);
   });
 });
 
@@ -112,38 +103,14 @@ describe('application code', () => {
   const source = (file: string) => readFileSync(file, 'utf8');
 
   it('reaches a contact detail only through the one module that seals it', () => {
-    // A text scan cannot tell `email:` in a Prisma `data` from `email:` in a
+    // A text scan cannot tell `email:` in a written row from `email:` in a
     // form body or a mail template, so it is not used to decide this. What is
     // checked here is the shape of the two modules the contract depends on, and
     // the type-checker guard below is what actually proves no reader names a
     // dropped column.
     expect(source('src/lib/contact-fields.ts')).toMatch(/export function sealUserEmail/);
-    // The seal both write boundaries share: the Prisma hook and the Drizzle
-    // repository (drizzle-migration 02).
+    // The seal, and the repository every write goes through (contact-writes.test.ts).
     expect(source('src/lib/contact-write-seal.ts')).toMatch(/sealUserEmail/);
-    expect(source('src/lib/field-protection.ts')).toMatch(/protectContactWrite/);
     expect(source('src/db/contact-writes.ts')).toMatch(/protectContactWrite/);
   });
-
-  // The real guard, and the one that starts biting the moment a column comes
-  // back: the type checker resolves each name against Prisma's generated types,
-  // so this is a statement about the database surface rather than about text.
-  // It passes vacuously while the columns are gone -- which is the point, and is
-  // why the schema assertions above carry the same contract.
-  it('names none of the dropped columns in any application file or the seed', () => {
-    const references = [
-      { model: 'User', fields: ['email', 'phone'] },
-      { model: 'BankAccount', fields: ['accountNumber'] },
-      { model: 'Donation', fields: ['guestEmail', 'guestPhone'] },
-      { model: 'PartnershipInquiry', fields: ['contactEmail', 'contactPhone'] },
-    ].flatMap(({ model: modelName, fields }) =>
-      findPrismaFieldReferences({
-        model: modelName,
-        fields,
-        alsoScan: ['prisma/seed.ts', 'prisma/backfill-contact-fields.ts'],
-      }),
-    );
-
-    expect(references).toEqual([]);
-  }, 240_000);
 });

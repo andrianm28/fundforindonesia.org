@@ -8,16 +8,14 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { duplicateSimilarityThreshold: { create: vi.fn(), findFirst: vi.fn() } },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockCreate = prisma.duplicateSimilarityThreshold.create as unknown as Mock;
+const mockCreate = statements.insert;
 const URL = 'http://localhost:3000/api/admin/duplicate-similarity';
 
 function post(body: unknown): Promise<Response> {
@@ -28,7 +26,7 @@ describe('POST /api/admin/duplicate-similarity', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
-    mockCreate.mockImplementation(async ({ data }) => ({ id: 'threshold-1', ...data }));
+    mockCreate.mockImplementation(async ({ values }) => [{ id: 'threshold-1', ...values }]);
   });
 
   it('sets the threshold as the acting Admin', async () => {
@@ -36,9 +34,12 @@ describe('POST /api/admin/duplicate-similarity', () => {
 
     expect(res.status).toBe(201);
     expect(await res.json()).toMatchObject({ threshold: { threshold: 0.75, setById: 'admin-1' } });
-    expect(mockCreate).toHaveBeenCalledWith({
-      data: expect.objectContaining({ threshold: 0.75, setById: 'admin-1' }),
-    });
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        table: 'DuplicateSimilarityThreshold',
+        values: expect.objectContaining({ threshold: 0.75, setById: 'admin-1' }),
+      }),
+    );
   });
 
   it('answers 401 with no session, and 404 for anyone who is not an Admin', async () => {

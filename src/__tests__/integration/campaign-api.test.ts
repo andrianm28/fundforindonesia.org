@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-// Mock Prisma
-vi.mock('@/lib/prisma', () => ({
+// Mock the database
+vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {
       findMany: vi.fn(),
@@ -48,14 +48,14 @@ vi.mock('@/lib/prisma', () => ({
 vi.mock('@/db', async () => {
   const { publicDbStub } = await import('../../../tests/support/public-db-stub');
   const { drizzleOverPrismaMocks } = await import('../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../tests/support/model-mocks');
   const writes = drizzleOverPrismaMocks(() => prisma as never);
   const reads = publicDbStub({ operations: null });
   // The sandbox Payments are read with a join; every other select asks the mocks.
   return {
     db: {
       ...writes,
-      query: reads.query,
+      query: { ...reads.query, category: writes.query.category, platformFeeRule: prisma.platformFeeRule, platformFeeThreshold: prisma.platformFeeThreshold, escrowHoldSetting: prisma.escrowHoldSetting },
       select: (fields?: Record<string, unknown>) => ({
         from: (table: never) => ({ ...reads.select().from(), ...writes.select(fields).from(table) }),
       }),
@@ -73,7 +73,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 import { campaignDetail } from '@/db/campaign-detail';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 // Import route handlers

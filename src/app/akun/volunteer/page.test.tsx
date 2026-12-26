@@ -8,7 +8,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
  * flag: someone who already registered can always see their records.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 const view = vi.hoisted(() => ({ listVolunteerRegistrations: vi.fn() }));
 vi.mock('@/lib/volunteer/registration-view', () => view);
 const auth = vi.hoisted(() => ({ getServerSession: vi.fn() }));

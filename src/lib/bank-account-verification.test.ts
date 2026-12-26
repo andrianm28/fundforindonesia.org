@@ -772,26 +772,13 @@ describe.skipIf(!TEST_DATABASE_URL)("locks and conditional writes", () => {
     expect(await world.revocations()).toHaveLength(2);
   });
 
-  it("the Drizzle member guard refuses the same people as the Prisma one money code still calls", async () => {
+  it("the member guard refuses a person on a team and nobody else", async () => {
     const store = await db({ organisationMembers: [{ userId: "owner-1" }] });
-    const { requireNotTeamMemberLocked, requireNotTeamMemberLockedDrizzle } = await import("./organisation-member-guard");
-    const { PrismaPg } = await import("@prisma/adapter-pg");
-    const { PrismaClient } = await import("@/generated/prisma/client");
-    const url = world.pool().options.connectionString!;
-    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
-    try {
-      for (const [userId, member] of [["owner-1", true], ["someone-else", false], ["nobody", false]] as const) {
-        const outcomes = await Promise.allSettled([
-          prisma.$transaction((tx) => requireNotTeamMemberLocked(tx, userId)),
-          store.transaction((tx) => requireNotTeamMemberLockedDrizzle(tx, userId)),
-        ]);
-        for (const outcome of outcomes) {
-          expect(outcome.status).toBe(member ? "rejected" : "fulfilled");
-          if (outcome.status === "rejected") expect(outcome.reason).toBeInstanceOf(TeamMemberMoneyAccessError);
-        }
-      }
-    } finally {
-      await prisma.$disconnect();
+    const { requireNotTeamMemberLockedDrizzle } = await import("./organisation-member-guard");
+    for (const [userId, member] of [["owner-1", true], ["someone-else", false], ["nobody", false]] as const) {
+      const [outcome] = await Promise.allSettled([store.transaction((tx) => requireNotTeamMemberLockedDrizzle(tx, userId))]);
+      expect(outcome!.status).toBe(member ? "rejected" : "fulfilled");
+      if (outcome!.status === "rejected") expect(outcome.reason).toBeInstanceOf(TeamMemberMoneyAccessError);
     }
   });
 });

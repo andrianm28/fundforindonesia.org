@@ -7,7 +7,7 @@ import { NextRequest } from 'next/server';
  * the module is OFF; a record only, so it never reaches the ledger or Payouts.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 const switchedOn = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/operations', async (orig) => ({

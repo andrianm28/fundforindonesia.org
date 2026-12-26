@@ -1,7 +1,9 @@
-import { and, inArray, isNull, lt, or, type SQL } from 'drizzle-orm';
-import { webhookEvent } from '@/db/schema';
-import type { Prisma, PrismaClient } from '@/generated/prisma/client';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { and, asc, eq, inArray, isNull, lt, or, type SQL } from 'drizzle-orm';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import type { Database } from '@/db';
+import type { DrizzleWriter } from '@/db/reader';
+import { chargeWriteFailure, webhookEvent } from '@/db/schema';
+import { PaymentStatus } from '@/db/enums';
 import {
   WebhookEventNotFoundError,
   WebhookEventNotOpenError,
@@ -14,7 +16,7 @@ import {
  * (`WebhookEvent.outcome`) and records charges the provider holds but this
  * database has no Payment for (`ChargeWriteFailure`).
  *
- * Server-only: it takes a Prisma client. Never import it from a client component.
+ * Server-only: it takes a database client. Never import it from a client component.
  */
 
 export const WEBHOOK_OUTCOME = {
@@ -73,22 +75,6 @@ const UNFINISHED_EVENT_GRACE_MS = 15 * 60 * 1000;
  * either decided with an outcome that needs review, or received and never
  * finished (`processedAt` null): the Donor may have paid and nothing says so.
  */
-export function webhookEventNeedsReviewWhere(now: Date) {
-  return {
-    resolvedAt: null,
-    OR: [
-      { outcome: { in: [...WEBHOOK_OUTCOMES_NEEDING_REVIEW] } },
-      { processedAt: null, receivedAt: { lt: new Date(now.getTime() - UNFINISHED_EVENT_GRACE_MS) } },
-    ],
-  } satisfies Prisma.WebhookEventWhereInput;
-}
-
-/**
- * The Drizzle twin of webhookEventNeedsReviewWhere, for the Admin alert
- * (src/lib/failed-notifications.ts). The Prisma one goes with
- * drizzle-migration 07, which moves this module; until then the two must
- * select the same rows.
- */
 export function webhookEventNeedsReviewCondition(now: Date): SQL {
   return and(
     isNull(webhookEvent.resolvedAt),
@@ -112,9 +98,13 @@ const MAX_SANITIZED_ERROR_LENGTH = 200;
  */
 export function sanitizeError(error: unknown): string {
   const name = error instanceof Error ? error.name : typeof error;
-  const rawCode = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  // Drizzle's own message is the statement and its values: the SQLSTATE, the
+  // Postgres message and the constraint are on the cause (src/db/safeguards.ts).
+  const source = error instanceof DrizzleQueryError ? error.cause : error;
+  const { code: rawCode, constraint } =
+    typeof source === 'object' && source !== null ? (source as { code?: unknown; constraint?: unknown }) : {};
   const code = typeof rawCode === 'string' || typeof rawCode === 'number' ? ` [${String(rawCode).slice(0, 40)}]` : '';
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const raw = source instanceof Error ? source.message : typeof source === 'string' ? source : '';
   const message = raw
     .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[email]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
@@ -122,7 +112,9 @@ export function sanitizeError(error: unknown): string {
     .replace(/(https?:\/\/[^\s?]+)\?\S*/gi, '$1?[redacted]')
     .replace(/\b[A-Za-z0-9_\-+/=]{24,}\b/g, '[redacted]')
     .slice(0, MAX_SANITIZED_ERROR_LENGTH);
-  return message ? `${name}${code}: ${message}` : `${name}${code}`;
+  // A schema name, not a value: left unmasked, or the long ones would be.
+  const violated = typeof constraint === 'string' ? ` (constraint ${constraint.slice(0, 63)})` : '';
+  return `${name}${code}${message ? `: ${message}` : ''}${violated}`;
 }
 
 /**
@@ -152,24 +144,26 @@ export interface ChargeWriteFailureParams {
  * the database is the thing that is down, the structured log line is the record.
  */
 export async function recordChargeWriteFailure(
-  db: Pick<PrismaClient, 'chargeWriteFailure'>,
+  db: DrizzleWriter,
   params: ChargeWriteFailureParams,
 ): Promise<void> {
-  const errorMessage = sanitizeError(params.error);
+  // Drizzle's error message is the whole statement; the refusal itself is its cause.
+  const cause = params.error instanceof DrizzleQueryError ? (params.error.cause ?? params.error) : params.error;
+  const errorMessage = sanitizeError(cause);
+  // One line per charge, whatever the values hold.
   console.error(
-    `[reconciliation] CHARGE WITHOUT PAYMENT: provider=${params.provider} ref=${params.providerRef} ${params.subjectType}=${params.subjectId} amount=${params.amount} -- cancel or refund at the provider: ${errorMessage}`,
+    `[reconciliation] CHARGE WITHOUT PAYMENT: provider=${params.provider} ref=${params.providerRef} ${params.subjectType}=${params.subjectId} amount=${params.amount} -- cancel or refund at the provider: ${errorMessage}`.replace(/[\r\n]+/g, ' '),
   );
+  const row = {
+    provider: params.provider,
+    providerRef: params.providerRef,
+    subjectType: params.subjectType,
+    subjectId: params.subjectId,
+    amount: params.amount,
+    errorMessage,
+  };
   try {
-    await db.chargeWriteFailure.create({
-      data: {
-        provider: params.provider,
-        providerRef: params.providerRef,
-        subjectType: params.subjectType,
-        subjectId: params.subjectId,
-        amount: params.amount,
-        errorMessage,
-      },
-    });
+    await db.insert(chargeWriteFailure).values({ ...row, createdAt: new Date() });
   } catch (err) {
     console.error(
       `[reconciliation] could not record the charge without a Payment (ref=${params.providerRef}); the line above is the only record: ${sanitizeError(err)}`,
@@ -179,33 +173,37 @@ export async function recordChargeWriteFailure(
 
 /**
  * The Admin's work list for money that may sit at a provider with no booking
- * (ticket 63): webhook events that need review (webhookEventNeedsReviewWhere)
+ * (ticket 63): webhook events that need review (webhookEventNeedsReviewCondition)
  * and unresolved ChargeWriteFailure rows, oldest first. Read-only, and the
  * webhook payload is left out on purpose: it can carry a Donor's details, and the
  * provider, outcome and event id are what an Admin matches in the dashboard.
  */
-export async function listReconciliationQueue(
-  db: Pick<PrismaClient, 'webhookEvent' | 'chargeWriteFailure'>,
-  now: Date = new Date(),
-) {
+export async function listReconciliationQueue(db: Pick<Database, 'select'>, now: Date = new Date()) {
   const [webhookEvents, chargeWriteFailures] = await Promise.all([
-    db.webhookEvent.findMany({
-      where: webhookEventNeedsReviewWhere(now),
-      orderBy: { receivedAt: 'asc' },
-      select: { id: true, provider: true, providerEventId: true, outcome: true, receivedAt: true, processedAt: true },
-    }),
-    db.chargeWriteFailure.findMany({
-      where: { resolvedAt: null },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        provider: true,
-        providerRef: true,
-        subjectType: true,
-        amount: true,
-        createdAt: true,
-      },
-    }),
+    db
+      .select({
+        id: webhookEvent.id,
+        provider: webhookEvent.provider,
+        providerEventId: webhookEvent.providerEventId,
+        outcome: webhookEvent.outcome,
+        receivedAt: webhookEvent.receivedAt,
+        processedAt: webhookEvent.processedAt,
+      })
+      .from(webhookEvent)
+      .where(webhookEventNeedsReviewCondition(now))
+      .orderBy(asc(webhookEvent.receivedAt)),
+    db
+      .select({
+        id: chargeWriteFailure.id,
+        provider: chargeWriteFailure.provider,
+        providerRef: chargeWriteFailure.providerRef,
+        subjectType: chargeWriteFailure.subjectType,
+        amount: chargeWriteFailure.amount,
+        createdAt: chargeWriteFailure.createdAt,
+      })
+      .from(chargeWriteFailure)
+      .where(isNull(chargeWriteFailure.resolvedAt))
+      .orderBy(asc(chargeWriteFailure.createdAt)),
   ]);
   return { webhookEvents, chargeWriteFailures };
 }
@@ -228,7 +226,7 @@ const MAX_RESOLUTION_NOTE_LENGTH = 1000;
  * money and posts nothing to the ledger.
  */
 export async function resolveWebhookEvent(
-  db: Pick<PrismaClient, 'webhookEvent'>,
+  db: Pick<Database, 'select' | 'update'>,
   params: { eventId: string; actorId: string; note: string; now?: Date },
 ): Promise<void> {
   const note = typeof params.note === 'string' ? params.note.trim() : '';
@@ -239,11 +237,12 @@ export async function resolveWebhookEvent(
     throw new WebhookResolutionInvalidError(`Catatan paling banyak ${MAX_RESOLUTION_NOTE_LENGTH} karakter.`);
   }
   const now = params.now ?? new Date();
-  const closed = await db.webhookEvent.updateMany({
-    where: { id: params.eventId, ...webhookEventNeedsReviewWhere(now) },
-    data: { resolvedAt: now, resolvedById: params.actorId, resolutionNote: note },
-  });
-  if (closed.count === 1) return;
-  const exists = await db.webhookEvent.findUnique({ where: { id: params.eventId }, select: { id: true } });
+  const closed = await db
+    .update(webhookEvent)
+    .set({ resolvedAt: now, resolvedById: params.actorId, resolutionNote: note })
+    .where(and(eq(webhookEvent.id, params.eventId), webhookEventNeedsReviewCondition(now)))
+    .returning({ id: webhookEvent.id });
+  if (closed.length === 1) return;
+  const [exists] = await db.select({ id: webhookEvent.id }).from(webhookEvent).where(eq(webhookEvent.id, params.eventId));
   throw exists ? new WebhookEventNotOpenError(params.eventId) : new WebhookEventNotFoundError(params.eventId);
 }

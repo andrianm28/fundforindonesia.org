@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST, PATCH } from './route';
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn() },
@@ -14,7 +14,13 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
+  return { db: payoutDb(prisma) };
+});
+
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;

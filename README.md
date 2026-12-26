@@ -7,7 +7,7 @@ Repo ini publik. Tidak ada host, IP, kredensial, atau data pribadi di dalamnya; 
 ## Stack
 
 - Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4, next-intl
-- Prisma 7 dengan PostgreSQL (`@prisma/adapter-pg`); skema di `prisma/schema.prisma`
+- Drizzle ORM (`pg`) dengan PostgreSQL; skema di `src/db/schema.ts`, migrasi SQL di `prisma/migrations` ([ADR 0029](docs/adr/0029-drizzle-replaces-prisma.md))
 - next-auth 4 (kredensial, plus Google bila dikonfigurasi)
 - Nodemailer untuk email (SMTP), Sentry-kompatibel (GlitchTip) untuk pemantauan galat
 - Vitest (unit dan integrasi), Playwright (e2e)
@@ -20,7 +20,7 @@ Repo ini publik. Tidak ada host, IP, kredensial, atau data pribadi di dalamnya; 
 | `src/app/` | Halaman dan route handler. `admin/` (panel Admin), `moderasi/` (panel Verifier), `akun/` (akun Fundraiser, organisasi, CSR), `api/` (REST internal, `api/webhooks/[provider]` untuk webhook penyedia, `api/internal/jobs/run` untuk pekerjaan terjadwal, `api/health`) |
 | `src/lib/` | Logika domain. `money/` memegang buku besar, Escrow Hold, Payout, Refund, rekonsiliasi; `mail/` mailer; `site-identity.ts` identitas operator |
 | `src/components/` | Komponen UI per area (`admin/`, `moderasi/`, `campaign/`, dst.) |
-| `prisma/` | `schema.prisma`, `migrations/`, `seed.ts`, `backfill-contact-fields.ts` |
+| `prisma/` | `migrations/`, `seed.ts` |
 | `tests/e2e/` | Spesifikasi Playwright dan seed e2e |
 | `ci/` | `local.sh`, `ratchet.mjs`, `baselines.json`, `deploy-gate.sh` |
 | `ops/` | `deploy.sh` (skrip deploy di host produksi), `mcp-ops/` |
@@ -35,12 +35,21 @@ Prasyarat: Node 26 LTS (`engines`: `>=26 <27`), npm, PostgreSQL.
 ```bash
 npm ci
 cp .env.example .env          # lalu isi nilai lokal; lihat bagian Variabel lingkungan
-# DATABASE_URL harus menunjuk ke Postgres lokal (dibaca prisma.config.ts)
-npx prisma generate
-npx prisma migrate deploy     # atau `npx prisma migrate dev` saat mengubah skema
-npx prisma db seed            # data demo (prisma/seed.ts); hanya untuk database kosong
+# DATABASE_URL harus menunjuk ke Postgres lokal (dibaca dari .env)
+node scripts/migrate.mjs      # menerapkan migrasi; `node scripts/migrate.mjs status` hanya membaca
+npx tsx prisma/seed.ts        # data demo; hanya untuk database kosong
 npm run dev                   # http://localhost:3000
 ```
+
+## Menulis migrasi baru
+
+Migrasi diterapkan oleh `scripts/migrate.mjs` (ADR 0029).
+
+1. Ubah `src/db/schema.ts` (dan `src/db/relations.ts` bila ada relasi).
+2. Tulis `prisma/migrations/<YYYYMMDDHHMMSS>_<nama>/migration.sql` dengan tangan. Stempel waktunya harus lebih besar dari semua folder yang ada. Sebagai contekan DDL, `npx drizzle-kit generate --dialect postgresql --schema src/db/schema.ts --out /tmp/<folder-kosong>` menulis seluruh skema ke folder sementara; salin bagian yang perlu saja. Jangan pernah `drizzle-kit push`, dan jangan mengubah migrasi yang sudah diterapkan.
+3. `TEST_DATABASE_URL=... npx vitest run src/db/schema-parity.test.ts` membuktikan `migration.sql` dan `src/db/schema.ts` sepakat. Migrasi data atau penjaga tetap butuh tes database-asli sendiri (lihat `docs/agents/verification.md`).
+
+Cara runner mengirim berkas sama dengan `prisma migrate deploy`: satu query per pernyataan, masing-masing langsung commit (tulis `BEGIN;` ... `COMMIT;` bila harus atomik; `CREATE INDEX CONCURRENTLY` dan `ALTER TYPE ... ADD VALUE` jalan seperti biasa). Berkas yang memuat blok `DO` dikirim utuh sebagai satu transaksi. Bila gagal, baris di `_prisma_migrations` tertinggal sebagai gagal dan tidak ada migrasi baru yang jalan sampai database diperbaiki dan baris itu diberi `rolled_back_at`.
 
 Alternatif dengan Docker: `./deploy.sh` (build, database, migrasi, app; `SEED=1 ./deploy.sh` memuat seed demo ke database kosong). Hanya untuk lokal dan bootstrap.
 
@@ -95,8 +104,8 @@ Deploy ke produksi **bukan otomatis**.
 2. Owner menjalankan **Actions > Deploy > Run workflow** di `main`, dengan SHA commit (kosong berarti kepala `main`). Agent cloud tidak pernah men-dispatch; agent di host produksi hanya dengan izin eksplisit owner per deploy.
 3. Job `gate` (`ci/deploy-gate.sh`) memastikan commit ada di `main`, CI lulus, dan provenance image cocok. Digest diambil dari GHCR, bukan dari form.
 4. Owner (satu-satunya reviewer environment `production`) menyetujui job `deploy`.
-5. `ops/deploy.sh <sha> <app-digest> <migrate-digest>` di host: kunci anti-tumpang-tindih, tarik image, dump database ke `backups/` (7 terakhir), `prisma migrate deploy`, ganti app, poll `/api/health` sekitar 60 detik, catat rilis di `state/`. Kode keluar: 0 sukses, 1 gagal, 2 argumen salah, 3 app baru tidak sehat dan rilis sebelumnya dipulihkan, 4 tidak sehat dan tidak ada rilis sehat (perlu manusia).
-6. Sebelum deploy yang memuat migrasi pengisian kolom (mis. `prisma/backfill-contact-fields.ts`), jalankan skripnya lebih dulu; lihat catatan di `ops/deploy.sh` dan `.env.example`.
+5. `ops/deploy.sh <sha> <app-digest> <migrate-digest>` di host: kunci anti-tumpang-tindih, tarik image, dump database ke `backups/` (7 terakhir), `scripts/migrate.mjs`, ganti app, poll `/api/health` sekitar 60 detik, catat rilis di `state/`. Kode keluar: 0 sukses, 1 gagal, 2 argumen salah, 3 app baru tidak sehat dan rilis sebelumnya dipulihkan, 4 tidak sehat dan tidak ada rilis sehat (perlu manusia).
+6. Sebelum deploy yang memuat migrasi pengisian kolom (skripnya disertakan di perubahan itu), jalankan skripnya lebih dulu; lihat catatan di `ops/deploy.sh` dan `.env.example`.
 
 **Rollback.** Bila health check gagal, `ops/deploy.sh` otomatis memulihkan rilis sebelumnya (kode keluar 3). Bila masalah baru terlihat belakangan: dispatch deploy lagi dengan SHA rilis sebelumnya (image-nya masih di GHCR dan CI-nya lulus). **Migrasi tidak dibalik** (hanya maju); bila skema atau data rusak, jalan mundurnya adalah dump pra-migrasi atau backup: [docs/runbooks/restore.md](docs/runbooks/restore.md). Untuk menutup uang masuk seketika tanpa deploy: saklar donasi di **Admin > Operasional** ([insiden.md](docs/runbooks/insiden.md)).
 

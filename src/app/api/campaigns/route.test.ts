@@ -5,8 +5,8 @@ import { NextRequest } from 'next/server';
 // The public list (GET) is pinned in route.listing.test.ts and route.sort.test.ts,
 // against a real Postgres.
 
-// Mock Prisma
-vi.mock('@/lib/prisma', () => ({
+// Mock the database
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {
       create: vi.fn(),
@@ -23,7 +23,7 @@ vi.mock('@/lib/prisma', () => ({
 // Mock auth
 vi.mock('@/db', async () => {
   const { drizzleOverPrismaMocks } = await import('../../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 vi.mock('@/lib/auth', () => ({
@@ -32,7 +32,7 @@ vi.mock('@/lib/auth', () => ({
 
 import { getServerSession } from '@/lib/auth';
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../tests/support/model-mocks';
 
 const mockCreate = vi.mocked(prisma.campaign.create);
 const mockGetServerSession = vi.mocked(getServerSession);

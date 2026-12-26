@@ -1,7 +1,10 @@
 import Link from 'next/link';
-import { Assignment, type PaymentStatus } from '@/generated/prisma/client';
-import { prisma } from '@/lib/prisma';
-import { countedPaymentWhere, withCountedCollectedAmount } from '@/lib/money/counted-payment';
+import { Assignment, type PaymentStatus } from '@/db/enums';
+import { and, desc, eq, exists, inArray } from 'drizzle-orm';
+import { QueryBuilder } from 'drizzle-orm/pg-core';
+import { db } from '@/db';
+import { campaign, campaignAuditMarker, donationReviewMarker, payment } from '@/db/schema';
+import { countedPaymentCondition, withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { formatRupiah } from '@/lib/utils/currency';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
@@ -15,15 +18,14 @@ export const dynamic = 'force-dynamic';
  * the platform noticed a size, so this page has no button that dismisses,
  * blocks or reverses one, and opening it changes no Campaign.
  *
- * Read through Prisma like the other Admin pages. The route stays the JSON
- * view of the same rows; it does not apply this page's rules about beta data
+ * The route stays the JSON view of the same rows; it does not apply this page's rules about beta data
  * and Donors below, so the two are not interchangeable.
  *
  * ADMIN ONLY, AND 404 OTHERWISE. The /admin proxy and layout already turn
  * everyone else away, but a layout does not run again on a client navigation,
  * so the page asks for itself, before it reads anything.
  *
- * NO DONOR ANYWHERE. Neither `select` below names a Donor column (no name, no
+ * NO DONOR ANYWHERE. Neither select below names a Donor column (no name, no
  * email, no phone, no link to an account), so an anonymous Donation's name
  * stays hidden because this page never holds one. What identifies a Donation
  * is its id, a reference to look the row up by.
@@ -39,7 +41,7 @@ export const dynamic = 'force-dynamic';
  * collectedAmount; sorting that by mode is ticket 94's, and markers written
  * before it stay as they are). So:
  *   - a Penanda Donasi is listed only when its Donation settled with a Payment
- *     that counts. That is decided in the query, by countedPaymentWhere, so the
+ *     that counts. That is decided in the query, by countedPaymentCondition, so the
  *     100-row cut-off applies to the markers that are shown;
  *   - a Penanda Audit shows the Gross as withCountedCollectedAmount reads it,
  *     never the marker's own cumulativeGross snapshot, which cannot be sorted
@@ -80,33 +82,48 @@ export default async function AdminScrutinyPage() {
   await requireAssignmentPage(Assignment.ADMIN);
 
   const [auditRows, donationMarkers] = await Promise.all([
-    prisma.campaignAuditMarker.findMany({
-      orderBy: { placedAt: 'desc' },
-      take: LIST_LIMIT,
-      select: {
-        id: true,
-        threshold: true,
-        placedAt: true,
-        campaign: { select: { id: true, title: true, slug: true, collectedAmount: true } },
-      },
-    }),
-    prisma.donationReviewMarker.findMany({
-      where: { donation: { payments: { some: { ...countedPaymentWhere(), status: { in: SETTLED } } } } },
-      orderBy: { flaggedAt: 'desc' },
-      take: LIST_LIMIT,
-      select: {
-        id: true,
-        donationId: true,
-        amount: true,
-        threshold: true,
-        flaggedAt: true,
-        campaign: { select: { title: true, slug: true } },
-      },
-    }),
+    db
+      .select({
+        id: campaignAuditMarker.id,
+        threshold: campaignAuditMarker.threshold,
+        placedAt: campaignAuditMarker.placedAt,
+        campaign: { id: campaign.id, title: campaign.title, slug: campaign.slug, collectedAmount: campaign.collectedAmount },
+      })
+      .from(campaignAuditMarker)
+      .innerJoin(campaign, eq(campaign.id, campaignAuditMarker.campaignId))
+      .orderBy(desc(campaignAuditMarker.placedAt))
+      .limit(LIST_LIMIT),
+    db
+      .select({
+        id: donationReviewMarker.id,
+        donationId: donationReviewMarker.donationId,
+        amount: donationReviewMarker.amount,
+        threshold: donationReviewMarker.threshold,
+        flaggedAt: donationReviewMarker.flaggedAt,
+        campaign: { title: campaign.title, slug: campaign.slug },
+      })
+      .from(donationReviewMarker)
+      .innerJoin(campaign, eq(campaign.id, donationReviewMarker.campaignId))
+      .where(
+        exists(
+          new QueryBuilder()
+            .select({ id: payment.id })
+            .from(payment)
+            .where(
+              and(
+                eq(payment.donationId, donationReviewMarker.donationId),
+                countedPaymentCondition(),
+                inArray(payment.status, SETTLED),
+              ),
+            ),
+        ),
+      )
+      .orderBy(desc(donationReviewMarker.flaggedAt))
+      .limit(LIST_LIMIT),
   ]);
 
   const counted = await withCountedCollectedAmount(
-    prisma,
+    db,
     auditRows.map((row) => row.campaign),
   );
   const grossByCampaign = new Map(counted.map((campaign) => [campaign.id, campaign.collectedAmount]));

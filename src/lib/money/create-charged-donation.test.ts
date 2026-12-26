@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 
 const db = vi.hoisted(() => ({ donation: { create: vi.fn(), update: vi.fn() }, payment: { count: vi.fn() } }));
-vi.mock('@/lib/prisma', () => ({ prisma: db }));
+vi.mock('@/db', async () => {
+  const { checkoutDbOver } = await import('../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => db as never) };
+});
 vi.mock('@/lib/money/donation-charge', () => ({ chargeDonation: vi.fn() }));
 
 import { createChargedDonation } from './create-charged-donation';

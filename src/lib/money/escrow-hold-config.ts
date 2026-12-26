@@ -1,4 +1,8 @@
-import type { EscrowHoldScope, PrismaClient } from '@/generated/prisma/client';
+import { and, desc, eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader } from '@/db/reader';
+import { escrowHoldSetting } from '@/db/schema';
+import type { EscrowHoldScope } from '@/db/enums';
 import { ESCROW_HOLD_DAYS } from './escrow';
 
 /**
@@ -13,8 +17,6 @@ import { ESCROW_HOLD_DAYS } from './escrow';
  * change here moves no Payment that already exists.
  */
 
-type ReadDb = Pick<PrismaClient, 'escrowHoldSetting'>;
-
 /** Shortest hold an Admin may set: a Campaign for disaster relief may be shortened, never to zero. */
 export const MIN_ESCROW_HOLD_DAYS = 1;
 /** Longest hold an Admin may set: money stays locked from a Fundraiser for at most about a month. */
@@ -27,6 +29,17 @@ export class InvalidEscrowHoldError extends Error {
   }
 }
 
+/** The latest setting of one scope, newest id first when two were set at the same instant. */
+function latestHold(db: DrizzleReader, where: { scope: 'DEFAULT' } | { scope: 'CATEGORY'; category: string }) {
+  return db.query.escrowHoldSetting.findFirst({
+    where: and(
+      eq(escrowHoldSetting.scope, where.scope),
+      'category' in where ? eq(escrowHoldSetting.category, where.category) : undefined,
+    ),
+    orderBy: [desc(escrowHoldSetting.setAt), desc(escrowHoldSetting.id)],
+  });
+}
+
 /**
  * The hold length a Payment created now would freeze: the Category override
  * when one is set, else the Admin default, else the ESCROW_HOLD_DAYS fallback.
@@ -34,18 +47,16 @@ export class InvalidEscrowHoldError extends Error {
  * Campaign scope). `category` is omitted for a Trip Fee, which has none.
  * Reads the LATEST row for each scope+key, since rows are append-only.
  */
-export async function resolveEscrowHoldDays(db: ReadDb, params: { category?: string | null } = {}): Promise<number> {
+export async function resolveEscrowHoldDays(
+  db: DrizzleReader,
+  params: { category?: string | null } = {},
+): Promise<number> {
   // Trimmed like setEscrowHoldSetting trims what it stores, so a Category with
   // stray whitespace still finds its override.
   const category = params.category?.trim();
   const [categoryRow, defaultRow] = await Promise.all([
-    category
-      ? db.escrowHoldSetting.findFirst({
-          where: { scope: 'CATEGORY', category },
-          orderBy: [{ setAt: 'desc' }, { id: 'desc' }],
-        })
-      : Promise.resolve(null),
-    db.escrowHoldSetting.findFirst({ where: { scope: 'DEFAULT' }, orderBy: [{ setAt: 'desc' }, { id: 'desc' }] }),
+    category ? latestHold(db, { scope: 'CATEGORY', category }) : Promise.resolve(null),
+    latestHold(db, { scope: 'DEFAULT' }),
   ]);
   return categoryRow?.days ?? defaultRow?.days ?? ESCROW_HOLD_DAYS;
 }
@@ -64,7 +75,7 @@ function assertValidDays(days: unknown): asserts days is number {
  * itself; applies only to Payments created afterwards.
  */
 export async function setEscrowHoldSetting(
-  db: Pick<PrismaClient, 'escrowHoldSetting'>,
+  db: Pick<Database, 'insert'>,
   params: { scope: EscrowHoldScope; category?: string | null; days: number; actorId: string },
 ) {
   assertValidDays(params.days);
@@ -77,14 +88,18 @@ export async function setEscrowHoldSetting(
     throw new InvalidEscrowHoldError('scope CATEGORY membutuhkan category.');
   }
 
-  return db.escrowHoldSetting.create({
-    data: {
+  const [row] = await db
+    .insert(escrowHoldSetting)
+    .values({
       scope: params.scope,
       category: params.scope === 'CATEGORY' ? category : null,
       days: params.days,
       setById: params.actorId,
-    },
-  });
+      // Stamped here, as Prisma stamped `@default(now())`.
+      setAt: new Date(),
+    })
+    .returning();
+  return row!;
 }
 
 /** The HTTP answer for a refusal from this module, or null for anything else. */

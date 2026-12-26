@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { withAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { db } from "@/db";
-import { prisma } from "@/lib/prisma";
-import { createProgram, listProgramPortfolio, programErrorToHttp, type ProgramCreateInput } from "@/lib/programs";
+import { createProgram } from "@/lib/program-admin";
+import { listProgramPortfolio, programErrorToHttp, type ProgramCreateInput } from "@/lib/programs";
 
 /**
  * GET /api/programs: the public CSR portfolio (ticket csr-04; PRD FFI-09),
@@ -48,7 +48,7 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (req: NextReques
   try {
     // The module checks every field itself and refuses with 400, so the body
     // only has to be known to be a JSON object here (as in platform-fee).
-    const program = await createProgram(prisma, parsed as ProgramCreateInput);
+    const program = await createProgram(db, parsed as ProgramCreateInput);
     return NextResponse.json({ program }, { status: 201 });
   } catch (error) {
     const refusal = programErrorToHttp(error);

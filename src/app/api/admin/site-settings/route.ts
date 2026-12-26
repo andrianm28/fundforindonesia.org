@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { hasAssignment } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
-import { setSiteSetting, siteSettingErrorToHttp } from '@/lib/site-settings';
+import { db } from '@/db';
+import { siteSettingErrorToHttp } from '@/lib/site-settings';
+import { setSiteSetting } from '@/lib/site-setting-write';
 
 /**
  * POST /api/admin/site-settings: an Admin replaces one section of the public
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
 
   const { key, value } = parsed as Record<string, unknown>;
   try {
-    const setting = await setSiteSetting(prisma, { key, value, actorId });
+    const setting = await setSiteSetting(db, { key, value, actorId });
     return NextResponse.json({ setting }, { status: 200 });
   } catch (error) {
     const refusal = siteSettingErrorToHttp(error);

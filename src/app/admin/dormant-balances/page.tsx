@@ -1,8 +1,8 @@
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { formatRupiah } from '@/lib/utils/currency';
 import { dormantBalanceReport, type DormantBalanceRow } from '@/lib/money/dormant-balances';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: it reads the ledger, which changes with every Payout.
@@ -33,7 +33,7 @@ function formatDate(date: Date): string {
 
 export default async function AdminDormantBalancesPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const rows = await dormantBalanceReport(prisma);
+  const rows = await dormantBalanceReport(db);
 
   return (
     <div>

@@ -1,4 +1,4 @@
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { formatRupiah } from '@/lib/utils/currency';
 import {
   financeRecap,
@@ -9,7 +9,7 @@ import {
   type FinanceRecap,
 } from '@/lib/money/finance-recap';
 import { FINANCE_RECAP_HEADERS, NO_CAMPAIGN_LABEL } from '@/lib/money/finance-recap-csv';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: it reads the ledger, which changes with every Payment.
@@ -35,7 +35,7 @@ export default async function AdminFinancePage({ searchParams }: RouteContext) {
   let recap: FinanceRecap | null = null;
   let error: string | null = null;
   try {
-    recap = await financeRecap(prisma, { from, to });
+    recap = await financeRecap(db, { from, to });
   } catch (err) {
     if (!(err instanceof InvalidRecapPeriodError)) throw err;
     error = err.message;

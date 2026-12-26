@@ -6,7 +6,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * copy, renders it as text, and answers every unknown code the same way.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 const lookup = vi.hoisted(() => ({ getCertificateByCode: vi.fn() }));
 vi.mock('@/lib/volunteer/certificate', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/volunteer/certificate')>()),

@@ -1,8 +1,10 @@
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { manualContribution } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminManualContributionDecisionForm } from '@/components/admin/AdminManualContributionDecisionForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -30,9 +32,8 @@ const STATUS_LABEL: Record<string, string> = {
  * decider); REJECTED and REVERSED are read-only -- a decision already made.
  *
  * CAMPAIGN AND PROGRAM, THROUGH REAL RELATIONS. Unlike Payout/Refund,
- * ManualContribution.campaignId/programId carry actual Prisma relations, so
- * the subject's title is read with one .include() rather than a batched
- * lookup.
+ * ManualContribution.campaignId/programId carry actual foreign keys, so the
+ * subject's title is read with the row rather than a batched lookup.
  */
 export default async function AdminManualContributionDetailPage({ params }: RouteContext) {
   const { id } = await params;
@@ -40,14 +41,14 @@ export default async function AdminManualContributionDetailPage({ params }: Rout
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const contribution = await prisma.manualContribution.findUnique({
-    where: { id },
-    include: {
-      recordedBy: { select: { name: true } },
-      decidedBy: { select: { name: true } },
-      reversedBy: { select: { name: true } },
-      campaign: { select: { title: true } },
-      program: { select: { title: true } },
+  const contribution = await db.query.manualContribution.findFirst({
+    where: eq(manualContribution.id, id),
+    with: {
+      user_recordedById: { columns: { name: true } },
+      user_decidedById: { columns: { name: true } },
+      user_reversedById: { columns: { name: true } },
+      campaign: { columns: { title: true } },
+      program: { columns: { title: true } },
     },
   });
   if (!contribution) {
@@ -70,7 +71,7 @@ export default async function AdminManualContributionDetailPage({ params }: Rout
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-4">
           <p className="text-xs text-gray-500">Dicatat oleh</p>
-          <p className="text-lg font-semibold text-gray-900">{contribution.recordedBy.name}</p>
+          <p className="text-lg font-semibold text-gray-900">{contribution.user_recordedById.name}</p>
         </div>
         <div className="rounded-xl border border-gray-200 bg-white p-4 sm:col-span-2">
           <p className="text-xs text-gray-500">Bukti transfer</p>
@@ -89,7 +90,7 @@ export default async function AdminManualContributionDetailPage({ params }: Rout
             <p className="text-xs text-gray-500">
               {contribution.status === 'REJECTED' ? 'Ditolak oleh' : 'Disetujui oleh'}
             </p>
-            <p className="text-sm font-medium text-gray-900">{contribution.decidedBy?.name}</p>
+            <p className="text-sm font-medium text-gray-900">{contribution.user_decidedById?.name}</p>
             {contribution.decisionReason && contribution.status === 'REJECTED' && (
               <p className="mt-1 text-sm text-gray-500">{contribution.decisionReason}</p>
             )}
@@ -99,7 +100,7 @@ export default async function AdminManualContributionDetailPage({ params }: Rout
         {contribution.reversedById && (
           <div className="rounded-xl border border-gray-200 bg-white p-4 sm:col-span-2">
             <p className="text-xs text-gray-500">Dibalikkan oleh</p>
-            <p className="text-sm font-medium text-gray-900">{contribution.reversedBy?.name}</p>
+            <p className="text-sm font-medium text-gray-900">{contribution.user_reversedById?.name}</p>
             {contribution.decisionReason && (
               <p className="mt-1 text-sm text-gray-500">{contribution.decisionReason}</p>
             )}

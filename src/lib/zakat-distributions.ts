@@ -1,6 +1,11 @@
-import type { PrismaClient } from "@/generated/prisma/client";
+import { and, desc, eq, exists, inArray, sql, sum } from "drizzle-orm";
+import type { Database } from "@/db";
+import type { DrizzleReader } from "@/db/reader";
+import { campaign, donation, payment, refund, user, zakatDistribution } from "@/db/schema";
+import { transactionWithin } from "@/db/transaction-limits";
 import { resolveOperations } from "@/lib/operations";
-import { countedPaymentWhere } from "@/lib/money/counted-payment";
+import { countedPaymentCondition } from "@/lib/money/counted-payment";
+import { MAX_RUPIAH_AMOUNT } from "@/lib/money/ledger";
 import { formatRupiah } from "@/lib/utils/currency";
 import { ZAKAT_ASNAF, ZAKAT_ASNAF_LABEL, type ZakatAsnafValue } from "@/lib/zakat-asnaf";
 
@@ -50,39 +55,60 @@ export class ZakatDistributionExceedsReceivedError extends Error {
   }
 }
 
-type Db = Pick<PrismaClient, "donation" | "refund" | "zakatDistribution">;
+/** The Refunds that take money back from the muzaki's zakat. */
+const REFUNDED_STATUSES: Array<"APPROVED" | "PROCESSING" | "COMPLETED"> = ["APPROVED", "PROCESSING", "COMPLETED"];
+
+/**
+ * The three sums of zakatPosition: received, refunded and distributed. A Refund
+ * hands money back to the muzaki, and Donation.paymentStatus stays "confirmed"
+ * through any Refund (the Payment turns REFUNDED only on a full one), so Refund
+ * rows that are approved or paid are subtracted.
+ */
+async function zakatSums(db: DrizzleReader, organisationId: string): Promise<[number, number, number]> {
+  const zakatOf = and(eq(campaign.kind, "ZAKAT"), eq(campaign.collectingEntityId, organisationId));
+  const sums = await Promise.all([
+    db
+      .select({ total: sum(donation.amount) })
+      .from(donation)
+      .innerJoin(campaign, eq(campaign.id, donation.campaignId))
+      .where(
+        and(
+          eq(donation.paymentStatus, "confirmed"),
+          exists(
+            db
+              .select({ id: payment.id })
+              .from(payment)
+              .where(and(eq(payment.donationId, donation.id), countedPaymentCondition())),
+          ),
+          zakatOf,
+        ),
+      ),
+    db
+      .select({ total: sum(refund.amount) })
+      .from(refund)
+      .innerJoin(payment, eq(payment.id, refund.paymentId))
+      .innerJoin(donation, eq(donation.id, payment.donationId))
+      .innerJoin(campaign, eq(campaign.id, donation.campaignId))
+      .where(and(inArray(refund.status, REFUNDED_STATUSES), countedPaymentCondition(), zakatOf)),
+    db
+      .select({ total: sum(zakatDistribution.amount) })
+      .from(zakatDistribution)
+      .where(eq(zakatDistribution.organisationId, organisationId)),
+  ]);
+  return sums.map(([row]) => Number(row?.total ?? 0)) as [number, number, number];
+}
 
 /** What the institution received as zakat, what has been recorded as distributed, and the difference. */
 export async function zakatPosition(
-  db: Db,
+  db: DrizzleReader,
   organisationId: string,
 ): Promise<{ received: number; distributed: number; remaining: number }> {
-  const zakatOf = { kind: "ZAKAT", collectingEntityId: organisationId } as const;
-  const [received, refunded, distributed] = await Promise.all([
-    db.donation.aggregate({
-      where: {
-        paymentStatus: "confirmed",
-        payments: { some: countedPaymentWhere() },
-        campaign: zakatOf,
-      },
-      _sum: { amount: true },
-    }),
-    // A Refund hands money back to the muzaki. Donation.paymentStatus stays
-    // "confirmed" through any Refund (the Payment turns REFUNDED only on a full
-    // one), so Refund rows that are approved or paid are subtracted.
-    db.refund.aggregate({
-      where: {
-        status: { in: ["APPROVED", "PROCESSING", "COMPLETED"] },
-        payment: { ...countedPaymentWhere(), donation: { campaign: zakatOf } },
-      },
-      _sum: { amount: true },
-    }),
-    db.zakatDistribution.aggregate({ where: { organisationId }, _sum: { amount: true } }),
-  ]);
-  const r = Math.max(0, (received._sum.amount ?? 0) - (refunded._sum.amount ?? 0));
-  const d = distributed._sum.amount ?? 0;
+  const [received, refunded, d] = await zakatSums(db, organisationId);
+  const r = Math.max(0, received - refunded);
   return { received: r, distributed: d, remaining: r - d };
 }
+
+const INVALID_AMOUNT = "Nominal penyaluran harus bilangan bulat rupiah, minimal Rp1.";
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -109,7 +135,7 @@ function cleanInput(input: unknown, now: Date) {
   const raw = input as Record<string, unknown>;
   const { amount, asnaf } = raw;
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 1) {
-    throw new InvalidZakatDistributionError("Nominal penyaluran harus bilangan bulat rupiah, minimal Rp1.");
+    throw new InvalidZakatDistributionError(INVALID_AMOUNT);
   }
   if (typeof asnaf !== "string" || !(ZAKAT_ASNAF as readonly string[]).includes(asnaf)) {
     throw new InvalidZakatDistributionError("Golongan penerima (asnaf) tidak dikenal.");
@@ -134,42 +160,49 @@ function cleanInput(input: unknown, now: Date) {
  * ZakatDistribution row and nothing else.
  */
 export async function recordZakatDistribution(
-  db: Db & Pick<PrismaClient, "$transaction" | "siteSetting">,
+  db: Database,
   params: { actorId: string; input: unknown; now?: Date },
 ) {
   const now = params.now ?? new Date();
   const data = cleanInput(params.input, now);
 
-  return db.$transaction(async (tx) => {
+  return transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
     const { zakat } = await resolveOperations(tx);
     if (zakat.recipientOrganisationId === null) throw new ZakatRecipientNotConfiguredError();
     const organisationId = zakat.recipientOrganisationId;
 
     // One recording at a time per institution: the check below and the write
     // must not interleave with another Admin's, or both could spend the same remainder.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`zakat-distribution:${organisationId}`}::text))`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`zakat-distribution:${organisationId}`}::text))`);
     const position = await zakatPosition(tx, organisationId);
     if (data.amount > position.remaining) throw new ZakatDistributionExceedsReceivedError(Math.max(0, position.remaining));
+    // The sum received can pass what the int4 column of one record holds.
+    if (data.amount > MAX_RUPIAH_AMOUNT) throw new InvalidZakatDistributionError(INVALID_AMOUNT);
 
-    return tx.zakatDistribution.create({ data: { organisationId, ...data, recordedById: params.actorId } });
+    const [recorded] = await tx
+      .insert(zakatDistribution)
+      .values({ organisationId, ...data, recordedById: params.actorId, recordedAt: new Date() })
+      .returning();
+    return recorded!;
   });
 }
 
-export function listZakatDistributions(db: Pick<PrismaClient, "zakatDistribution">, organisationId: string) {
-  return db.zakatDistribution.findMany({
-    where: { organisationId },
-    orderBy: [{ distributedAt: "desc" }, { recordedAt: "desc" }],
-    select: {
-      id: true,
-      amount: true,
-      asnaf: true,
-      distributedAt: true,
-      recipientSummary: true,
-      note: true,
-      recordedAt: true,
-      recordedBy: { select: { name: true } },
-    },
-  });
+export function listZakatDistributions(db: DrizzleReader, organisationId: string) {
+  return db
+    .select({
+      id: zakatDistribution.id,
+      amount: zakatDistribution.amount,
+      asnaf: zakatDistribution.asnaf,
+      distributedAt: zakatDistribution.distributedAt,
+      recipientSummary: zakatDistribution.recipientSummary,
+      note: zakatDistribution.note,
+      recordedAt: zakatDistribution.recordedAt,
+      recordedBy: { name: user.name },
+    })
+    .from(zakatDistribution)
+    .innerJoin(user, eq(user.id, zakatDistribution.recordedById))
+    .where(eq(zakatDistribution.organisationId, organisationId))
+    .orderBy(desc(zakatDistribution.distributedAt), desc(zakatDistribution.recordedAt));
 }
 
 export function zakatDistributionErrorToHttp(error: unknown): { status: number; error: string } | null {

@@ -28,7 +28,7 @@ terpisah total** dari produksi. Uang di staging selalu sandbox.
    tiap 5 menit sebagai user `deploy`. Bila `:staging` tidak berubah dan app
    sehat, skrip langsung keluar tanpa menulis apa pun.
 3. Bila berubah: tarik image migrate commit yang sama, dump DB staging
-   (simpan 3), `prisma migrate deploy`, recreate app, cek `/api/health` 60
+   (simpan 3), `scripts/migrate.mjs` (image migrate), recreate app, cek `/api/health` 60
    detik. Gagal sehat: kembali ke rilis sebelumnya (exit 3).
 4. Build yang alamatnya bukan domain kanonik otomatis `noindex`
    (`isCanonicalSite()` di `src/lib/public-url.ts`).
@@ -97,6 +97,25 @@ demi langkah ada di folder proyek owner, bukan di sini.
   eksternal tidak ikut terhapus).
 - Reset data staging: hentikan stack, `docker volume rm ffi_stg_postgres19_data`,
   buat ulang, deploy ulang. **Pastikan nama volume berawalan `ffi_stg_`.**
+
+## Rollback ke image lama: database lebih baru dari rilis
+
+Migrasi tidak pernah dibatalkan. Saat image lama di-deploy (staging maupun
+produksi), `scripts/migrate.mjs` menemukan migrasi yang sudah diterapkan tetapi
+tidak ada di rilis itu. Bila tidak ada migrasi yang tertunda, deploy berlanjut
+dan log memuat blok:
+
+```
+!!! WARNING: THE DATABASE HAS <n> APPLIED MIGRATION(S) THAT THIS RELEASE DOES NOT HAVE !!!
+!!!   <nama migrasi>
+```
+
+Itu wajar **hanya** setelah rollback yang disengaja: periksa daftar namanya,
+dan pastikan app lama memang bisa berjalan di skema baru (cek `/api/health` dan
+alur yang menyentuh tabel yang diubah). Di luar rollback, hentikan dan cari tahu
+rilis mana yang salah. Bila masih ada migrasi tertunda, runner menolak dan tidak
+menerapkan apa pun. `node scripts/migrate.mjs status` mencantumkan nama yang
+sama di bawah `missing`.
 
 ## Staging sebagai syarat deploy produksi
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     // Setelan operasional (src/lib/operations.ts): no row, so donations are open.
     siteSetting: { findUnique: vi.fn().mockResolvedValue(null) },
@@ -34,6 +34,12 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../../tests/support/model-mocks');
+  const { checkoutDbOver } = await import('../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never) };
+});
+
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
@@ -62,7 +68,7 @@ vi.mock('@/lib/donations', async () => {
 });
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
 

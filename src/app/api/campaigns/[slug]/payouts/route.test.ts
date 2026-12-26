@@ -6,7 +6,7 @@ import { POST } from './route';
 // implements ledgerEntry.groupBy for real, so campaignBalance (not mocked)
 // actually runs against it -- these tests assert on what requestPayout
 // decided, not on whether some function was merely called.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     payment: { findMany: vi.fn() },
@@ -18,7 +18,14 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+// The escrow sweep the route runs first reaches the same mocks as the request.
+vi.mock('@/db', async () => {
+  const { payoutRouteDb } = await import('../../../../../../tests/support/escrow-db');
+  const { prisma } = await import('../../../../../../tests/support/model-mocks');
+  return { db: payoutRouteDb(prisma) };
+});
+
+import { prisma } from '../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { ledgerGroupBy } from '../../../../../../tests/support/ledger-group-by';
 

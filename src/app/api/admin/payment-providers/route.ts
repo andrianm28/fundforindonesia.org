@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import {
   paymentProviderSettingErrorToHttp,
   setPaymentProviderSetting,
@@ -34,7 +34,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
 
   const { provider, methods } = parsed as Record<string, unknown>;
   try {
-    const setting = await setPaymentProviderSetting(prisma, { provider, methods, actorId });
+    const setting = await setPaymentProviderSetting(db, { provider, methods, actorId });
     return NextResponse.json({ setting }, { status: 201 });
   } catch (error) {
     const refusal = paymentProviderSettingErrorToHttp(error);

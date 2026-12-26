@@ -5,7 +5,7 @@ import {
 } from "@/lib/campaign-lifecycle";
 import { lifecycleRoute } from "@/lib/lifecycle-route";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 
 /**
  * A Verifier decides the Campaign's PENDING Verification Request:

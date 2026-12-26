@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { CANONICAL_PUBLIC_URL } from "@/lib/public-url";
 
 /**
@@ -9,8 +11,8 @@ import { CANONICAL_PUBLIC_URL } from "@/lib/public-url";
  *
  * The image is built once in Actions and deployed as-is, so everything Next
  * inlines at build time must be a build arg that cd.yml can set, not a value
- * hardcoded here. The migrate target must be able to run `prisma migrate
- * deploy` on its own, and neither image may run as root.
+ * hardcoded here. The migrate target must be able to run the migration runner
+ * on its own, and neither image may run as root.
  */
 const dockerfile = readFileSync(resolve("Dockerfile"), "utf8");
 
@@ -64,19 +66,45 @@ describe("Dockerfile", () => {
     expect(hardcoded).toEqual([]);
   });
 
-  it("has a migrate target that runs prisma migrate deploy as a non-root user", () => {
+  it("has a migrate target that runs the migration runner as a non-root user, with only pg's tree from the lock", () => {
     const migrate = stage("migrate");
-    expect(migrate).toContain("COPY --chown=node:node prisma ./prisma");
-    expect(migrate).toContain("COPY --chown=node:node prisma.config.ts ./");
+    expect(migrate).toContain("COPY --chown=node:node scripts/migrate.mjs ./scripts/");
+    expect(migrate).toContain("COPY --chown=node:node prisma/migrations ./prisma/migrations");
     expect(migrate).toContain("USER node");
-    expect(migrate).toContain('CMD ["node_modules/.bin/prisma", "migrate", "deploy"]');
+    expect(migrate).toContain('CMD ["node", "scripts/migrate.mjs"]');
+    const install = migrate.filter((l) => /\bnpm (install|ci|i)\b/.test(l)).join("\n");
+    expect(migrate).toContain("COPY package-lock.json scripts/pg-lock.mjs /tmp/");
+    expect(install).toMatch(/node \/tmp\/pg-lock\.mjs \/tmp\/package-lock\.json \/app\s+&& npm ci /);
+    // Nothing is resolved afresh: no `npm install`, no package named.
+    expect(install).not.toMatch(/\bnpm (install|i)\b|\bpg@/);
+  });
+
+  it("cuts the lock down to pg's whole tree, at the locked versions and hashes", () => {
+    const out = mkdtempSync(join(tmpdir(), "pg-lock-"));
+    try {
+      execFileSync(process.execPath, ["scripts/pg-lock.mjs", "package-lock.json", out]);
+      const read = (file: string) => JSON.parse(readFileSync(join(out, file), "utf8"));
+      const locked = JSON.parse(readFileSync("package-lock.json", "utf8")).packages;
+      const { packages } = read("package-lock.json");
+      const paths = Object.keys(packages).filter(Boolean);
+
+      for (const path of paths) expect(packages[path]).toEqual(locked[path]);
+      // Direct, transitive and optional dependencies.
+      for (const name of ["pg", "pg-types", "postgres-interval", "xtend", "pg-cloudflare"]) {
+        expect(paths).toContain(`node_modules/${name}`);
+      }
+      expect(paths).not.toContain("node_modules/next");
+      expect(read("package.json").dependencies).toEqual({ pg: locked["node_modules/pg"].version });
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 
   // Ticket 14: an `npm install` in the runner reifies the whole dependency
-  // tree (next's SWC compiler, prisma's CLI and studio, typescript, …), which
+  // tree (next's SWC compiler, typescript, …), which
   // made the image over a gigabyte. The standalone output already holds every
-  // runtime file the server needs, the Prisma client included (webpack
-  // bundles it), so the runner installs nothing and copies no node_modules.
+  // runtime file the server needs, so the runner installs nothing and copies no
+  // node_modules.
   it("runs the app from the standalone output alone, installing no packages in the runner", () => {
     const runner = stage("runner");
     expect(runner.filter((l) => /\bnpm (install|ci|i|exec|run)\b|\bnpx /.test(l) && !/rm -rf/.test(l))).toEqual([]);

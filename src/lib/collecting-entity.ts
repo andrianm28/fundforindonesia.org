@@ -1,11 +1,11 @@
-import type { Kind } from "@/generated/prisma/client";
+import type { Kind } from "@/db/enums";
 
 /**
  * The Collecting Entity of a Campaign, its Fundraising Permit, and its Kind
  * Authorisation (CONTEXT.md, Collecting Entity, Fundraising Permit, Kind
  * Authorisation; ADR 0010, 0013), as pure rules both the server and the
- * browser can use. A type-only import of the Prisma enum, so the generated
- * client never reaches a browser bundle.
+ * browser can use. A type-only import of the database enum, so no database code reaches a
+ * browser bundle.
  *
  * A Collecting Entity is always a Partner Organisation: the column is a
  * foreign key to that table, and the Platform Operator is not a row in it,

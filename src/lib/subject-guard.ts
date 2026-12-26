@@ -1,15 +1,14 @@
 import { and, eq, gte, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@/db";
-import type { DrizzleReader } from "@/db/reader";
-import { campaign as campaignTable } from "@/db/schema";
+import type { DrizzleReader, DrizzleTransaction } from "@/db/reader";
+import { campaign as campaignTable, volunteerTrip as volunteerTripTable } from "@/db/schema";
 import {
   Assignment,
   CampaignStatus,
   StatusChangeCapacity,
   VolunteerTripStatus,
   type Kind,
-  type Prisma,
-} from "@/generated/prisma/client";
+} from "@/db/enums";
 import {
   CampaignLifecycleError,
   CollectingEntityNotEditableError,
@@ -310,6 +309,14 @@ function campaignState(
   };
 }
 
+/** The guard's answer about a Trip, from the columns both lock functions below read. */
+function tripState(
+  id: string,
+  trip: { fundraiserId: string; status: VolunteerTripStatus }
+): Extract<SubjectState, { kind: "trip" }> {
+  return { kind: "trip", id, ownerId: trip.fundraiserId, isDemo: false, effectiveStatus: trip.status };
+}
+
 /**
  * Takes the row lock on the subject, then reads it, in the caller's
  * transaction. The lock is held until that transaction ends, so the state
@@ -318,46 +325,18 @@ function campaignState(
  * exists; what that means is the caller's to decide.
  */
 export async function lockAndLoad(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   subject: LedgerSubject,
   now: Date
 ): Promise<SubjectState | null> {
-  if (subject.type === "campaign") {
-    const id = subject.campaignId;
-    await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`;
-    const campaign = await tx.campaign.findUnique({
-      where: { id },
-      select: {
-        creatorId: true,
-        isDemo: true,
-        lifecycleStatus: true,
-        deadline: true,
-        kind: true,
-        collectingEntityId: true,
-        rejectionFinal: true,
-      },
-    });
-    return campaign && campaignState(id, campaign, now);
-  }
-  const id = subject.tripId;
-  await tx.$queryRaw`SELECT id FROM "VolunteerTrip" WHERE id = ${id} FOR UPDATE`;
-  const trip = await tx.volunteerTrip.findUnique({
-    where: { id },
-    select: { fundraiserId: true, status: true },
-  });
-  if (!trip) return null;
-  return {
-    kind: "trip",
-    id,
-    ownerId: trip.fundraiserId,
-    isDemo: false,
-    effectiveStatus: trip.status,
-  };
+  return subject.type === "campaign"
+    ? lockAndLoadCampaignDrizzle(tx, subject.campaignId, now)
+    : lockAndLoadTripDrizzle(tx, subject.tripId);
 }
 
 /**
- * The Drizzle twin of `lockAndLoad` for a Campaign, for the lifecycle
- * commands and the content edit: the same row lock first, then the same read.
+ * `lockAndLoad` for a Campaign, for the lifecycle commands and the content
+ * edit: the row lock first, then the read.
  */
 export async function lockAndLoadCampaignDrizzle(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
@@ -380,11 +359,24 @@ export async function lockAndLoadCampaignDrizzle(
   return campaign ? campaignState(id, campaign, now) : null;
 }
 
+/** `lockAndLoad` for a Volunteer Trip: the row lock first, then the read. */
+export async function lockAndLoadTripDrizzle(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  id: string
+): Promise<Extract<SubjectState, { kind: "trip" }> | null> {
+  await tx.execute(sql`SELECT id FROM "VolunteerTrip" WHERE id = ${id} FOR UPDATE`);
+  const [trip] = await tx
+    .select({ fundraiserId: volunteerTripTable.fundraiserId, status: volunteerTripTable.status })
+    .from(volunteerTripTable)
+    .where(eq(volunteerTripTable.id, id));
+  return trip ? tripState(id, trip) : null;
+}
+
 /**
  * The Campaign effective statuses a Payout may be requested or approved in.
  *
  * The list itself lives in ./payout-requestable-statuses.ts, which imports no
- * Prisma values so a browser bundle can ask the same question this guard
+ * database values so a browser bundle can ask the same question this guard
  * answers. Written against it here rather than kept as a second copy, so a
  * status a screen offers and a status the money layer accepts cannot drift
  * apart.

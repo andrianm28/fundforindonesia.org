@@ -1,8 +1,6 @@
 // @vitest-environment node
 import { eq, sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { PrismaClient } from '@/generated/prisma/client';
 import {
   abuseThreshold,
   bankAccount,
@@ -45,26 +43,21 @@ import {
   type LifecycleActor,
 } from './campaign-lifecycle';
 import {
-  activeCampaignCountsByFundraiser,
   activeCampaignCountsByFundraiserDrizzle,
-  fundraisersExemptFromActiveLimit,
   fundraisersExemptFromActiveLimitDrizzle,
-  resolveAbuseThresholds,
   resolveAbuseThresholdsDrizzle,
 } from './abuse-thresholds';
-import { organisationOf, organisationOfDrizzle } from './collecting-entity-guard';
-import { lockAndLoad, lockAndLoadCampaignDrizzle } from './subject-guard';
 import { loadCampaignStatusHistory } from './campaign-status-history';
 import { sealUserEmail } from './contact-fields';
 import { MockMailer } from './mail';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../tests/support/rows';
 
 /**
  * The lifecycle commands on a real Postgres: that every statement they build is
  * accepted by the schema, that the Campaign row lock serialises two commands,
- * and that the Drizzle twins of the reads money code still makes through Prisma
- * judge the same rows the same way. What each command decides is pinned by the
- * campaign-lifecycle.*.test.ts files.
+ * and that the reads money code makes judge the rows as the commands do. What
+ * each command decides is pinned by the campaign-lifecycle.*.test.ts files.
  */
 const NOW = new Date('2026-09-25T10:00:00Z');
 const LATER = new Date('2027-03-01T00:00:00Z');
@@ -80,14 +73,14 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   const mailer = new MockMailer();
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('lifecycle');
-    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
   }, 120_000);
 
   afterAll(async () => {
@@ -260,31 +253,24 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
     });
 
     const ids = ['creator-1', 'creator-2'];
-    expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, ids)).toEqual(await fundraisersExemptFromActiveLimit(prisma, ids));
     expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, ids)).toEqual(new Set(['creator-1']));
-    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual(await resolveAbuseThresholds(prisma));
-    for (const params of [{ now: NOW }, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }]) {
-      expect(await activeCampaignCountsByFundraiserDrizzle(world.db, params)).toEqual(
-        await activeCampaignCountsByFundraiser(prisma, params),
-      );
-    }
+    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual({
+      campaignReviewGross: 100_000_000,
+      campaignAuditGross: 500_000_000,
+      donationReviewAmount: 50_000_000,
+      // The newer of the two rows set above.
+      activeCampaignsPerFundraiser: 1,
+    });
+    expect(await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW })).toEqual(new Map([['creator-1', 1]]));
+    expect(
+      await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }),
+    ).toEqual(new Map());
     expect((await approve(request.id)).campaign.lifecycleStatus).toBe('ACTIVE');
   });
 
-  it('judges the same rows the same way through the Prisma and Drizzle twins', async () => {
-    for (const id of ['org-user', 'creator-1']) {
-      expect(await organisationOfDrizzle(world.db, id)).toEqual(await organisationOf(prisma, id));
-    }
-    for (const id of ['campaign-1', 'missing']) {
-      const drizzle = await world.db.transaction((tx) => lockAndLoadCampaignDrizzle(tx, id, LATER));
-      const fromPrisma = await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'campaign', campaignId: id }, LATER));
-      expect(drizzle).toEqual(fromPrisma);
-    }
-  });
-
-  it('snapshots the same checklist for an amount review, raised in Prisma, as for a submission', async () => {
+  it('snapshots the same checklist for an amount review as for a submission', async () => {
     await world.db.update(campaign).set({ lifecycleStatus: 'ACTIVE' });
-    const raised = await prisma.$transaction((tx) =>
+    const raised = await world.db.transaction((tx) =>
       raiseAmountReviewVerificationRequest(tx, { campaignId: 'campaign-1', cumulativeGross: 2, threshold: 1, now: NOW }),
     );
     await world.db.update(campaign).set({ lifecycleStatus: 'DRAFT' });

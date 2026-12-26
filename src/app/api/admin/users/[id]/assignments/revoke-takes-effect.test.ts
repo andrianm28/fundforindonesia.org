@@ -1,9 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { PrismaPg } from "@prisma/adapter-pg";
 import type { Database } from "@/db";
-import { PrismaClient } from "@/generated/prisma/client";
 import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../../../tests/support/assignment-world";
 
 /**
@@ -19,15 +17,10 @@ import { setUpAssignmentDb, TEST_DATABASE_URL } from "../../../../../../../tests
  * never rebuilt, which is the stale-session case the ticket worries about.
  */
 
-const holder = vi.hoisted(() => ({}) as { db: Database; prisma: PrismaClient });
+const holder = vi.hoisted(() => ({}) as { db: Database; prisma: Rows });
 vi.mock("@/db", () => ({
   get db() {
     return holder.db;
-  },
-}));
-vi.mock("@/lib/prisma", () => ({
-  get prisma() {
-    return holder.prisma;
   },
 }));
 
@@ -36,9 +29,7 @@ const world = setUpAssignmentDb("revoke_effect", holder);
 beforeAll(() => {
   if (!TEST_DATABASE_URL) return;
   // The same database the Drizzle writes go to.
-  holder.prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: world.pool().options.connectionString! }),
-  });
+  holder.prisma = rowsOver(world.pool().options.connectionString!);
 });
 
 afterAll(async () => {
@@ -74,6 +65,7 @@ vi.mock("@/lib/auth", async () => {
 
 import { DELETE, GET as auditTrail } from "./route";
 import { GET as verifierQueue } from "@/app/api/moderasi/bank-accounts/route";
+import { rowsOver, type Rows } from '../../../../../../../tests/support/rows';
 
 function revokeRequest(userId: string, assignment: string) {
   return DELETE(

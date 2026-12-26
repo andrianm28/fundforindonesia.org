@@ -5,13 +5,6 @@ import { NextRequest } from 'next/server';
 
 const holder = vi.hoisted(() => ({ operations: null as unknown }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    platformFeeRule: { findFirst: vi.fn().mockResolvedValue(null) },
-    platformFeeThreshold: { findFirst: vi.fn().mockResolvedValue(null) },
-    escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-  },
-}));
 vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/public-db-stub')).publicDbStub(holder) }));
 vi.mock('@/db/campaign-detail', async (original) => ({
   ...(await original<typeof import('@/db/campaign-detail')>()),

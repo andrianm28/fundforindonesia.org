@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { proposeLateSettlementRefund } from '@/lib/money/campaign-refund-proposals';
 
@@ -31,7 +31,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   }
 
   try {
-    const refund = await proposeLateSettlementRefund(prisma, { paymentId, actorAdminId });
+    const refund = await proposeLateSettlementRefund(db, { paymentId, actorAdminId });
     return NextResponse.json(
       { id: refund.id, paymentId: refund.paymentId, amount: refund.amount, status: refund.status },
       { status: 201 },

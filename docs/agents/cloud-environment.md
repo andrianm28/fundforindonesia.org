@@ -13,7 +13,6 @@ https://code.claude.com/docs/en/cloud-environments.
   host this repo needs:
   - `registry.npmjs.org`, for npm;
   - `nodejs.org`, for the Node 26 download;
-  - `binaries.prisma.sh`, for Prisma;
   - `ghcr.io` and Docker Hub;
   - `fonts.googleapis.com`.
 
@@ -44,7 +43,7 @@ BASH_DEFAULT_TIMEOUT_MS=300000
 BASH_MAX_TIMEOUT_MS=600000
 ```
 
-- The dummy `DATABASE_URL` makes `src/lib/prisma.ts` use its build-time mock,
+- The dummy `DATABASE_URL` makes `src/db/index.ts` use its build-time mock,
   as CI's build job does.
 - The timeouts cover the full vitest suite, which takes about 3–4 minutes.
   The default command timeout is 2 minutes.
@@ -91,14 +90,13 @@ cloud sessions only:
 - it puts `/opt/node26/bin` first on `PATH`, for the hook and, through
   `$CLAUDE_ENV_FILE`, for every command in the session;
 - it runs `npm ci` (never rewrites the lockfile), but only when `package-lock.json` or the Node
-  version changed;
-- it always runs `npx prisma generate`.
+  version changed.
 
 To try a migration:
 
 ```sh
 service postgresql start
-DATABASE_URL='postgresql://ffi:ffi@localhost:5432/ffi?schema=public' npx prisma migrate deploy
+DATABASE_URL='postgresql://ffi:ffi@localhost:5432/ffi?schema=public' node scripts/migrate.mjs
 ```
 
 To run the whole app against that database (migrate, demo seed, `next dev`

@@ -1,7 +1,11 @@
+import { asc, eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
+import type { DrizzleReader } from '@/db/reader';
+import { partnerOrganisation, providerWithdrawal } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { isBetaSandbox } from '@/lib/deploy-environment';
-import type { Prisma, PrismaClient, ProviderWithdrawal } from '@/generated/prisma/client';
 import { collectionAccountWithdrawalLegs, MAX_RUPIAH_AMOUNT, postTransaction, providerBalances, type ProviderBalance } from './ledger';
-import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
 import { canonicalPaymentProviderName, UnknownPaymentProviderError } from '@/lib/payments/provider-names';
 import { canonicalMerchantEntity, UnknownMerchantEntityError, type MerchantEntity } from '@/lib/payments/merchant';
 import {
@@ -68,6 +72,8 @@ export {
   ProviderWithdrawalNotFoundError,
   ProviderWithdrawalProofRequiredError,
 };
+
+type ProviderWithdrawal = typeof providerWithdrawal.$inferSelect;
 
 const MAX_TEXT_LENGTH = 500;
 
@@ -194,7 +200,7 @@ function cleanProofReference(value: unknown): string {
  * second post of the same id is unreachable in normal operation.
  */
 export async function recordProviderWithdrawal(
-  prisma: PrismaClient,
+  db: Database,
   params: RecordProviderWithdrawalParams,
 ): Promise<ProviderWithdrawal> {
   // The sweep to the bank is a real-money movement with no mode of its own
@@ -230,22 +236,23 @@ export async function recordProviderWithdrawal(
   // Every input checked before the transaction opens, because these are
   // properties of the request and not of any row: no amount of validation after
   // this point can turn a blank proof into a good one.
-  return prisma.$transaction(async (tx) => {
+  return transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
     if (collectingEntityId) {
       // A collecting entity that is not registered would leave the row naming
       // an id that resolves to nothing, and "whose account received this
       // money" is the one question this row exists to answer.
-      const entity = await tx.partnerOrganisation.findUnique({
-        where: { id: collectingEntityId },
-        select: { id: true },
-      });
+      const [entity] = await tx
+        .select({ id: partnerOrganisation.id })
+        .from(partnerOrganisation)
+        .where(eq(partnerOrganisation.id, collectingEntityId));
       if (!entity) throw new ProviderWithdrawalNotFoundError(collectingEntityId);
     }
 
     let withdrawal: ProviderWithdrawal;
     try {
-      withdrawal = await tx.providerWithdrawal.create({
-        data: {
+      const [created] = await tx
+        .insert(providerWithdrawal)
+        .values({
           provider,
           merchantEntity,
           reference,
@@ -256,14 +263,15 @@ export async function recordProviderWithdrawal(
           providerBalanceAfter,
           proofReference,
           recordedById,
-        },
-      });
+          recordedAt: new Date(),
+        })
+        .returning();
+      withdrawal = created!;
     } catch (err) {
-      // Only the reference is unique on this table, so a P2002 here can only
-      // mean the claim is already taken. Asked by code rather than by index
-      // name for the same reason postTransaction does: `code` is the part of
-      // Prisma's error shape that does not move with a driver adapter.
-      if (isPrismaUniqueConstraintViolation(err)) {
+      // Only the reference is unique on this table, so a unique violation here
+      // can only mean the claim is already taken. Asked by SQLSTATE rather than
+      // by index name, as postTransaction does.
+      if (isUniqueViolation(err)) {
         throw new ProviderWithdrawalDuplicateError(reference);
       }
       throw err;
@@ -356,7 +364,7 @@ export interface ProviderReconciliation {
  * including the unnamed bucket.
  */
 export async function reconcileProviderBalances(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleReader,
   /**
    * Reconcile one merchant account only (ADR 0027): its sweeps against its pots.
    * Omitted, every entity is read together, as before. Per entity is the honest
@@ -365,17 +373,18 @@ export async function reconcileProviderBalances(
    */
   merchantEntity?: MerchantEntity,
 ): Promise<ProviderReconciliation[]> {
-  const withdrawals = await tx.providerWithdrawal.findMany({
-    ...(merchantEntity ? { where: { merchantEntity } } : {}),
-    orderBy: { recordedAt: 'asc' },
-  });
+  const withdrawals = await tx
+    .select()
+    .from(providerWithdrawal)
+    .where(merchantEntity ? eq(providerWithdrawal.merchantEntity, merchantEntity) : undefined)
+    .orderBy(asc(providerWithdrawal.recordedAt));
   if (withdrawals.length === 0) return [];
 
   const pots = await providerBalances(tx, false, merchantEntity);
   const potOf = (provider: string): ProviderBalance =>
     pots.find((p) => p.provider === provider) ?? { provider, debited: 0, credited: 0, balance: 0 };
 
-  // Keyed by provider, not in findMany order: two sweeps of one provider are
+  // Keyed by provider, not in query order: two sweeps of one provider are
   // one line of this report, and the report's shape must not depend on the
   // order a query happens to answer in.
   const byProvider = new Map<string, ProviderReconciliation>();

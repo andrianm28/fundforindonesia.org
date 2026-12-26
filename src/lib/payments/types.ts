@@ -4,7 +4,7 @@ import type { MerchantEntity } from './merchant';
  *
  * Ported from the FFI repo's `packages/payments`, with one deliberate change:
  * amounts are `number`, not `bigint`. FFI used bigint because its Drizzle
- * schema did; this repo stores rupiah as Prisma `Int`, and mixing the two
+ * schema did; this repo stores rupiah as an integer column, and mixing the two
  * numeric types across the boundary is how a conversion gets forgotten.
  *
  * Every method here is something a real provider does. Nothing in the app

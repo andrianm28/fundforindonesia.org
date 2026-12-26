@@ -1,4 +1,4 @@
-import type { RefundStatus } from '@/generated/prisma/client';
+import type { RefundStatus } from '@/db/enums';
 
 /**
  * The one name for each Refund Status, following the same total-Record

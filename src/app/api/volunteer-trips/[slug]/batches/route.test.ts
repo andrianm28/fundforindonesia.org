@@ -1,9 +1,18 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findUnique: vi.fn() },
+// The slug lookup answers what `mockTripFindUnique` holds; the commands get `db` itself.
+const { mockTripFindUnique } = vi.hoisted(() => ({ mockTripFindUnique: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          const row = await mockTripFindUnique();
+          return row ? [row] : [];
+        },
+      }),
+    }),
   },
 }));
 
@@ -15,14 +24,13 @@ vi.mock('@/lib/volunteer/trip', () => ({
   createBatch: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { createBatch } from '@/lib/volunteer/trip';
 import { BatchFieldsInvalidError, TripNotAcceptingBatchesError } from '@/lib/volunteer-trip-errors';
 import { NotAuthorizedError } from '@/lib/capacity';
 import { POST } from './route';
 
-const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
 const mockCreateBatch = createBatch as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 
@@ -84,7 +92,7 @@ describe('POST /api/volunteer-trips/[slug]/batches', () => {
     const response = await POST(createRequest(VALID_BATCH), routeContext());
     expect(response.status).toBe(201);
     expect(mockCreateBatch).toHaveBeenCalledWith(
-      prisma,
+      db,
       expect.objectContaining({ actor: { userId: 'ops-1', assignments: ['ADMIN'] } }),
     );
   });
@@ -102,7 +110,7 @@ describe('POST /api/volunteer-trips/[slug]/batches', () => {
 
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: 'batch-1', tripId: 'trip-1', status: 'OPEN' });
-    expect(mockCreateBatch).toHaveBeenCalledWith(prisma, {
+    expect(mockCreateBatch).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       actor: { userId: 'owner-1', assignments: [] },
       fields: {
