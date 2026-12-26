@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { signOut } from 'next-auth/react';
 import DesktopHeader from './DesktopHeader';
@@ -74,6 +74,19 @@ describe('DesktopHeader', () => {
     expect(galangDanaLink).toHaveAttribute('href', '/campaign/create');
 
     expect(screen.queryByRole('link', { name: 'Zakat' })).toBeNull();
+  });
+
+  it('carries the five main-menu entries of the PRD (section 3), in its order', () => {
+    render(<DesktopHeader user={null} onSearch={vi.fn()} />);
+
+    const nav = screen.getByRole('navigation', { name: 'Menu utama' });
+    expect(within(nav).getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['Donasi', '/explore/all'],
+      ['Galang Dana', '/campaign/create'],
+      ['Kolaborasi CSR', '/kolaborasi-csr'],
+      ['Wakaf', '/wakaf'],
+      ['Hibah', '/hibah'],
+    ]);
   });
 
   it('shows "Masuk" login button when user is null', () => {

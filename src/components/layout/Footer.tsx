@@ -13,8 +13,9 @@ export function Footer({
   zakatOpen?: boolean;
 }) {
   return (
-    <footer className="hidden lg:block bg-bg-secondary border-t border-border mt-auto">
-      <div className="max-w-6xl mx-auto px-6 py-8">
+    <footer className="bg-bg-secondary border-t border-border mt-auto">
+      {/* Below lg the bottom navigation (or a Campaign's donate bar) is fixed over the page's end. */}
+      <div className="max-w-6xl mx-auto px-6 pt-8 pb-28 lg:pb-8">
         <div className="mb-6">
           <img
             src="/brand/logo.webp"

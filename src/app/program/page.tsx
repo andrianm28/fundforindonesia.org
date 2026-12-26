@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { db } from '@/db';
+import { conversationLink } from '@/lib/contact-links';
 import { listProgramPortfolio, sectorAnchor } from '@/lib/programs';
+import { resolveSiteSettingsOrDefaults } from '@/lib/site-settings';
 import { formatRupiah } from '@/lib/utils/currency';
 
 /**
@@ -30,7 +32,7 @@ export const metadata: Metadata = {
 };
 
 export default async function ProgramPortfolioPage() {
-  const portfolio = await listProgramPortfolio(db);
+  const [portfolio, { contact }] = await Promise.all([listProgramPortfolio(db), resolveSiteSettingsOrDefaults(db)]);
 
   return (
     <article className="max-w-5xl mx-auto px-4 py-8 md:py-12">
@@ -57,7 +59,21 @@ export default async function ProgramPortfolioPage() {
           <p className="text-sm text-text-secondary mb-4">{group.programs.length} Program</p>
 
           {group.programs.length === 0 ? (
-            <p className="text-text-secondary">Belum ada Program di sektor ini.</p>
+            // A Partnership Inquiry belongs to a Program, so a Sector without one
+            // opens a conversation with the team instead of being a dead end.
+            <p className="text-text-secondary">
+              Belum ada Program di sektor ini.{' '}
+              <a
+                href={conversationLink(
+                  contact,
+                  `Kolaborasi CSR ${group.label}`,
+                  `Halo tim Fund for Indonesia, perusahaan kami ingin membahas kolaborasi CSR di pilar ${group.label}.`,
+                )}
+                className="font-semibold text-primary hover:underline"
+              >
+                Diskusikan kolaborasi {group.label}
+              </a>
+            </p>
           ) : (
             <ul className="grid gap-4 sm:grid-cols-2">
               {group.programs.map((program) => (

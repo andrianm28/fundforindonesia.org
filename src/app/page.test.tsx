@@ -16,6 +16,8 @@ import HomePage from './page';
 import { UrgentCampaigns } from '@/components/home/UrgentCampaigns';
 import { CampaignGrid } from '@/components/campaign/CampaignGrid';
 import { CategoryFeatured } from '@/components/home/CategoryFeatured';
+import { HeroBanner } from '@/components/home/HeroBanner';
+import { TrustPoints } from '@/components/home/TrustPoints';
 import { PrayerWall } from '@/components/home/PrayerWall';
 import { PrayerHighlights } from '@/components/home/PrayerHighlights';
 
@@ -72,6 +74,18 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describeDb('home page message', () => {
+  it('opens with the main message and the trust elements (PRD section 1)', async () => {
+    const page = await HomePage();
+    const [hero] = elementsOf<{ slides: Array<{ headline: string; cta: { href: string } }> }>(page, HeroBanner);
+    expect(hero.slides[0]).toMatchObject({
+      headline: 'Connecting Generosity with Real Impact in Indonesia.',
+      cta: { href: '/explore/all' },
+    });
+    expect(elementsOf(page, TrustPoints)).toHaveLength(1);
+  });
 });
 
 describeDb('home page Campaign lists', () => {

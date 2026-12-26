@@ -123,7 +123,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     slides: [
       {
         image: "/images/hero/banner-1.jpg",
-        headline: "Bantu mereka yang membutuhkan, salurkan donasimu sekarang",
+        headline: "Connecting Generosity with Real Impact in Indonesia.",
         ctaLabel: "Donasi Sekarang",
         ctaHref: "/explore/all",
       },

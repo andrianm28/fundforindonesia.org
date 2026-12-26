@@ -76,6 +76,22 @@ describe('/program', () => {
     expect(environment.textContent).toContain('Belum ada Program');
   });
 
+  it('offers a conversation about a Sector that has no Program yet, and only there', async () => {
+    holder.db = makeProgramDb({ programs: [program('klinik-keliling', 'HEALTH')] });
+
+    await renderPage();
+
+    const discuss = screen.getAllByRole('link', { name: /^Diskusikan kolaborasi/ });
+    expect(discuss.map((a) => a.textContent)).toEqual([
+      'Diskusikan kolaborasi Pendidikan',
+      'Diskusikan kolaborasi Lingkungan',
+      'Diskusikan kolaborasi Inklusi Penyandang Disabilitas',
+    ]);
+    expect(discuss[0].getAttribute('href')).toMatch(
+      /^mailto:halo@fundforindonesia\.org\?subject=Kolaborasi%20CSR%20Pendidikan&body=/,
+    );
+  });
+
   it('shows the budget, location and timeline a CSR team reads first', async () => {
     holder.db = makeProgramDb({
       programs: [
