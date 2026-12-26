@@ -80,12 +80,25 @@ export function checkoutDbOver(mocks: () => CheckoutMocks, lifecycle?: () => { t
       platformFeeRule: relational('platformFeeRule', 'findFirst'),
       platformFeeThreshold: relational('platformFeeThreshold', 'findFirst'),
       escrowHoldSetting: relational('escrowHoldSetting', 'findFirst'),
+      recurringDonation: {
+        findMany: async () => {
+          const rows = (await call('recurringDonation', 'findMany')) as Array<Record<string, unknown>>;
+          return rows.map(({ campaign, donor, cycles, ...row }) => ({
+            ...row,
+            campaign: asRow(campaign as Record<string, unknown>),
+            user: donor,
+            recurringDonationCycles: cycles,
+          }));
+        },
+      },
       siteSetting: { findFirst: async () => (await call('siteSetting', 'findUnique')) ?? undefined },
     },
-    select: () => ({
+    select: (fields: Record<string, unknown>) => ({
       from: (table: Table) => ({
         where: (where: SQL) =>
-          lazy(async () => [{ issued: await call(modelOf(table), 'count', { where: equalities(where) }) }]),
+          lazy(async () => [
+            { [Object.keys(fields)[0]!]: await call(modelOf(table), 'count', { where: equalities(where) }) },
+          ]),
       }),
     }),
     insert: (table: Table) => ({

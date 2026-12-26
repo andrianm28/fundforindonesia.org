@@ -1,10 +1,13 @@
-import { prisma } from '@/lib/prisma';
-import { readUserEmail, SELECT_USER_EMAIL } from '@/lib/contact-fields';
-import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
+import { and, asc, desc, eq, lte } from 'drizzle-orm';
+import { db } from '@/db';
+import { CHECKOUT_CAMPAIGN, toCheckoutCampaign } from '@/db/checkout-campaign';
+import { isUniqueViolation } from '@/db/errors';
+import { notification, payment, recurringDonation, recurringDonationCycle } from '@/db/schema';
+import { readUserEmail } from '@/lib/contact-fields';
 import { donationsEnabled, sandboxInProductionReason } from '@/lib/donations';
 import { donationsSwitchedOff } from '@/lib/operations';
 import { zakatCheckoutRefusal } from '@/lib/zakat';
-import { campaignRetryRefusal, RETRY_CAMPAIGN_SELECT } from '@/lib/donation-retry';
+import { campaignRetryRefusal } from '@/lib/donation-retry';
 import { PaymentProviderNotConfiguredError } from '@/lib/payments';
 import { resolveActivePaymentProvider } from '@/lib/payments/active-provider';
 import { createChargedDonation } from '@/lib/money/create-charged-donation';
@@ -97,11 +100,11 @@ export async function runRecurringDonationBilling(
     console.error(`[recurring-donations] issuing no bills: ${blocked}`);
     return { ...NOTHING };
   }
-  if (await donationsSwitchedOff(prisma)) return { ...NOTHING };
+  if (await donationsSwitchedOff(db)) return { ...NOTHING };
 
   let provider;
   try {
-    const active = await resolveActivePaymentProvider(prisma);
+    const active = await resolveActivePaymentProvider(db);
     if (!active.enabledMethods.includes(BILL_METHOD)) return { ...NOTHING };
     provider = active.provider;
   } catch (err) {
@@ -109,35 +112,7 @@ export async function runRecurringDonationBilling(
     throw err;
   }
 
-  const due = await prisma.recurringDonation.findMany({
-    where: { status: 'ACTIVE', startDate: { lte: now } },
-    orderBy: { createdAt: 'asc' },
-    take: RECURRING_BILLING_BATCH,
-    select: {
-      id: true,
-      amount: true,
-      period: true,
-      startDate: true,
-      donorId: true,
-      campaign: { select: RETRY_CAMPAIGN_SELECT },
-      donor: { select: { name: true, ...SELECT_USER_EMAIL } },
-      cycles: {
-        orderBy: { cycleIndex: 'desc' },
-        take: 1,
-        select: {
-          cycleIndex: true,
-          createdAt: true,
-          donation: {
-            select: {
-              paymentStatus: true,
-              // For the time-based overdue fallback (cycleStatus).
-              payments: { where: { status: 'PENDING' }, select: { expiresAt: true } },
-            },
-          },
-        },
-      },
-    },
-  });
+  const due = await dueForBilling(now);
 
   const result: RecurringBillingResult = { ...NOTHING, consideredCount: due.length };
 
@@ -162,7 +137,7 @@ export async function runRecurringDonationBilling(
       // Zakat's own gate (ADR 0028), the one POST /api/donations applies: module
       // off, or the Campaign no longer collects under the configured recipient.
       // A bill is a checkout, so it is refused the same way, and logged.
-      const zakatRefusal = await zakatCheckoutRefusal(prisma, recurring.campaign);
+      const zakatRefusal = await zakatCheckoutRefusal(db, recurring.campaign);
       if (zakatRefusal) {
         console.error(`[recurring-donations] recurring ${recurring.id} not billed: zakat gate refuses (${zakatRefusal.status})`);
         result.skippedCount += 1;
@@ -176,13 +151,13 @@ export async function runRecurringDonationBilling(
       const dueDate = cycleDueDate(recurring.startDate, recurring.period, index);
       let cycleId: string;
       try {
-        const claim = await prisma.recurringDonationCycle.create({
-          data: { recurringId: recurring.id, cycleIndex: index, dueDate },
-          select: { id: true },
-        });
-        cycleId = claim.id;
+        const [claim] = await db
+          .insert(recurringDonationCycle)
+          .values({ recurringId: recurring.id, cycleIndex: index, dueDate, createdAt: new Date() })
+          .returning({ id: recurringDonationCycle.id });
+        cycleId = claim!.id;
       } catch (err) {
-        if (!isPrismaUniqueConstraintViolation(err)) throw err;
+        if (!isUniqueViolation(err)) throw err;
         result.skippedCount += 1; // another run won this cycle
         continue;
       }
@@ -192,8 +167,14 @@ export async function runRecurringDonationBilling(
       // cycle already points at a Donation that createChargedDonation closes
       // out as failed, so no orphan pending row and no second bill this cycle.
       let donationId: string | null = null;
-      const link = (id: string) =>
-        prisma.recurringDonationCycle.update({ where: { id: cycleId }, data: { donationId: id } });
+      const link = async (id: string) => {
+        const linked = await db
+          .update(recurringDonationCycle)
+          .set({ donationId: id })
+          .where(eq(recurringDonationCycle.id, cycleId))
+          .returning({ id: recurringDonationCycle.id });
+        if (linked.length === 0) throw new Error(`cycle ${cycleId} is gone`);
+      };
       let created: Awaited<ReturnType<typeof createChargedDonation>>;
       try {
         created = await createChargedDonation({
@@ -252,6 +233,38 @@ export async function runRecurringDonationBilling(
   return result;
 }
 
+/** Each ACTIVE recurring donation already started, oldest first, with its latest cycle. */
+async function dueForBilling(now: Date) {
+  const rows = await db.query.recurringDonation.findMany({
+    where: and(eq(recurringDonation.status, 'ACTIVE'), lte(recurringDonation.startDate, now)),
+    orderBy: asc(recurringDonation.createdAt),
+    limit: RECURRING_BILLING_BATCH,
+    columns: { id: true, amount: true, period: true, startDate: true, donorId: true },
+    with: {
+      campaign: CHECKOUT_CAMPAIGN,
+      user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+      recurringDonationCycles: {
+        orderBy: desc(recurringDonationCycle.cycleIndex),
+        limit: 1,
+        columns: { cycleIndex: true, createdAt: true },
+        with: {
+          donation: {
+            columns: { paymentStatus: true },
+            // For the time-based overdue fallback (cycleStatus).
+            with: { payments: { where: eq(payment.status, 'PENDING'), columns: { expiresAt: true } } },
+          },
+        },
+      },
+    },
+  });
+  return rows.map(({ campaign, user, recurringDonationCycles, ...row }) => ({
+    ...row,
+    campaign: toCheckoutCampaign(campaign),
+    donor: user,
+    cycles: recurringDonationCycles,
+  }));
+}
+
 /** The email and the inbox notice. Neither can undo the bill, so neither throws. */
 async function tellDonor(params: {
   recurring: { id: string; amount: number; donorId: string; campaign: { id: string; title: string }; donor: Parameters<typeof readUserEmail>[0] & { name: string } };
@@ -264,14 +277,13 @@ async function tellDonor(params: {
   const { recurring, dueDate, payUrl, payBefore, stopUrl, mailer } = params;
 
   try {
-    await prisma.notification.create({
-      data: {
-        type: 'recurring_donation_bill',
-        title: 'Tagihan Donasi Rutin',
-        message: `Donasi rutin Anda untuk "${recurring.campaign.title}" sudah bisa dibayar. Buka halaman donasi rutin untuk membayar atau menghentikannya.`,
-        userId: recurring.donorId,
-        link: '/akun/donasi-rutin',
-      },
+    await db.insert(notification).values({
+      type: 'recurring_donation_bill',
+      title: 'Tagihan Donasi Rutin',
+      message: `Donasi rutin Anda untuk "${recurring.campaign.title}" sudah bisa dibayar. Buka halaman donasi rutin untuk membayar atau menghentikannya.`,
+      userId: recurring.donorId,
+      link: '/akun/donasi-rutin',
+      createdAt: new Date(),
     });
   } catch (err) {
     console.error(`[recurring-donations] inbox notice for recurring ${recurring.id} failed:`, err);
