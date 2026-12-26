@@ -3,9 +3,12 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    paymentProviderSetting: { findFirst: vi.fn(), findMany: vi.fn() },
+// Nobody has chosen yet: no setting in force, no history row. The reads
+// themselves run on a real Postgres in payment-providers.real-db.test.tsx.
+vi.mock('@/db', () => ({
+  db: {
+    query: { paymentProviderSetting: { findFirst: async () => undefined } },
+    select: () => ({ from: () => ({ innerJoin: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }),
   },
 }));
 
@@ -13,7 +16,6 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import AdminPaymentProvidersPage from './page';
 
 beforeEach(() => {
@@ -22,8 +24,6 @@ beforeEach(() => {
   vi.stubEnv('SUMOPOD_API_KEY', 'k');
   vi.stubEnv('SUMOPOD_WEBHOOK_SECRET', 'test-webhook-secret');
   vi.stubEnv('SUMOPOD_BASE_URL', 'https://api-pay.sumopod.com/api/v1');
-  vi.mocked(prisma.paymentProviderSetting.findFirst).mockResolvedValue(null);
-  vi.mocked(prisma.paymentProviderSetting.findMany).mockResolvedValue([] as never);
 });
 
 afterEach(() => {

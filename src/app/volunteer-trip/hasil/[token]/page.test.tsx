@@ -8,11 +8,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * redirect, and shows nothing about the Volunteer.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    registration: { findUnique: vi.fn() },
-  },
-}));
+const { mockFindFirst } = vi.hoisted(() => ({ mockFindFirst: vi.fn() }));
+vi.mock('@/db', () => ({ db: { query: { registration: { findFirst: mockFindFirst } } } }));
 
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -20,12 +17,11 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { registration as registrationTable } from '@/db/schema';
 import { signRegistrationResultToken } from '@/lib/money/registration-result-token';
 import { signPaymentResultToken } from '@/lib/money/payment-result-token';
 import RegistrationResultPage from './page';
-
-const mockFindUnique = prisma.registration.findUnique as unknown as ReturnType<typeof vi.fn>;
 
 function makePayment(overrides: Record<string, unknown> = {}) {
   return {
@@ -45,12 +41,12 @@ function makePayment(overrides: Record<string, unknown> = {}) {
 function makeRegistration(payment: Record<string, unknown> | null = makePayment()) {
   return {
     id: 'registration-1',
-    batch: {
+    volunteerBatch: {
       startDate: new Date('2027-01-10T00:00:00Z'),
       endDate: new Date('2027-01-14T00:00:00Z'),
-      trip: { slug: 'mengajar-di-flores', title: 'Mengajar di Flores', tripFeeAmount: 1_500_000 },
+      volunteerTrip: { slug: 'mengajar-di-flores', title: 'Mengajar di Flores', tripFeeAmount: 1_500_000 },
     },
-    payment,
+    payments: payment ? [payment] : [],
   };
 }
 
@@ -72,27 +68,27 @@ afterEach(() => {
 describe('registration payment result page', () => {
   it('is a 404 for a token this server did not sign, without reading the database', async () => {
     await expect(renderPage('registration-1')).rejects.toThrow('NEXT_NOT_FOUND');
-    expect(mockFindUnique).not.toHaveBeenCalled();
+    expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
   it('is a 404 for a Donation result token, which has another domain', async () => {
     await expect(renderPage(signPaymentResultToken('registration-1', Date.now()))).rejects.toThrow('NEXT_NOT_FOUND');
-    expect(mockFindUnique).not.toHaveBeenCalled();
+    expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
   it('is a 404 when the Registration no longer exists', async () => {
-    mockFindUnique.mockResolvedValue(null);
+    mockFindFirst.mockResolvedValue(undefined);
     await expect(renderPage(validToken())).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
   it('looks the Registration up by the id inside the token', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration());
+    mockFindFirst.mockResolvedValue(makeRegistration());
     await renderPage(validToken());
-    expect(mockFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'registration-1' } }));
+    expect(mockFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: eq(registrationTable.id, 'registration-1') }));
   });
 
   it('shows the Trip, the amount and a waiting state while the Payment is PENDING', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration());
+    mockFindFirst.mockResolvedValue(makeRegistration());
     await renderPage(validToken());
     expect(screen.getByText('Mengajar di Flores')).toBeTruthy();
     expect(screen.getByText(/1\.500\.000/)).toBeTruthy();
@@ -101,7 +97,7 @@ describe('registration payment result page', () => {
   });
 
   it('says paid only when the Payment is PAID, and offers no way back into the charge', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration(makePayment({ status: 'PAID', paidAt: new Date() })));
+    mockFindFirst.mockResolvedValue(makeRegistration(makePayment({ status: 'PAID', paidAt: new Date() })));
     await renderPage(validToken());
     expect(screen.getByRole('heading', { name: 'Pembayaran berhasil' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Lanjutkan pembayaran' })).toBeNull();
@@ -112,26 +108,26 @@ describe('registration payment result page', () => {
     ['EXPIRED', 'Waktu pembayaran habis'],
     ['REFUNDED', 'Dana dikembalikan'],
   ])('shows a %s Payment as it is', async (status, title) => {
-    mockFindUnique.mockResolvedValue(makeRegistration(makePayment({ status })));
+    mockFindFirst.mockResolvedValue(makeRegistration(makePayment({ status })));
     await renderPage(validToken());
     expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Lanjutkan pembayaran' })).toBeNull();
   });
 
   it('does not offer the payment link of a PENDING charge past its expiry', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration(makePayment({ expiresAt: new Date(Date.now() - 1000) })));
+    mockFindFirst.mockResolvedValue(makeRegistration(makePayment({ expiresAt: new Date(Date.now() - 1000) })));
     await renderPage(validToken());
     expect(screen.queryByRole('link', { name: 'Lanjutkan pembayaran' })).toBeNull();
   });
 
   it('drops a payment link that is not https', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration(makePayment({ redirectUrl: 'javascript:alert(1)' })));
+    mockFindFirst.mockResolvedValue(makeRegistration(makePayment({ redirectUrl: 'javascript:alert(1)' })));
     await renderPage(validToken());
     expect(screen.queryByRole('link', { name: 'Lanjutkan pembayaran' })).toBeNull();
   });
 
   it('shows the Virtual Account number of an open bank transfer', async () => {
-    mockFindUnique.mockResolvedValue(
+    mockFindFirst.mockResolvedValue(
       makeRegistration(makePayment({ method: 'bank_transfer_va', redirectUrl: null, vaNumber: '8800123456' })),
     );
     await renderPage(validToken());
@@ -139,27 +135,30 @@ describe('registration payment result page', () => {
   });
 
   it('says no payment is recorded when the Registration has no Payment', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration(null));
+    mockFindFirst.mockResolvedValue(makeRegistration(null));
     await renderPage(validToken());
     expect(screen.getByRole('heading', { name: 'Pembayaran belum tercatat' })).toBeTruthy();
   });
 
   it('notes that the Volunteer left the payment page when the cancel marker is present', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration());
+    mockFindFirst.mockResolvedValue(makeRegistration());
     await renderPage(validToken(), { batal: '1' });
     expect(screen.getByText('Anda keluar dari halaman pembayaran sebelum selesai.')).toBeTruthy();
   });
 
   it('ignores the cancel marker once the Payment is PAID', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration(makePayment({ status: 'PAID', paidAt: new Date() })));
+    mockFindFirst.mockResolvedValue(makeRegistration(makePayment({ status: 'PAID', paidAt: new Date() })));
     await renderPage(validToken(), { batal: '1' });
     expect(screen.queryByText('Anda keluar dari halaman pembayaran sebelum selesai.')).toBeNull();
   });
 
   it('reads nothing about the Volunteer from the database', async () => {
-    mockFindUnique.mockResolvedValue(makeRegistration());
+    mockFindFirst.mockResolvedValue(makeRegistration());
     await renderPage(validToken());
-    const select = JSON.stringify(mockFindUnique.mock.calls[0][0].select);
-    expect(select).not.toMatch(/volunteer|email|name"/i);
+    const { columns, with: relations } = mockFindFirst.mock.calls[0][0];
+    const { volunteerBatch, payments } = relations;
+    expect(Object.keys(relations)).toEqual(['volunteerBatch', 'payments']);
+    const asked = JSON.stringify([columns, volunteerBatch.columns, volunteerBatch.with, payments.columns]);
+    expect(asked).not.toMatch(/volunteerId|user|email|name"/i);
   });
 });

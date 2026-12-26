@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { payment, refund, registration, volunteerCertificate } from '@/db/schema';
-import { PrismaClient } from '@/generated/prisma/client';
-import { liveRegistrationCondition, liveRegistrationWhere } from './trip';
+import { liveRegistrationCondition } from './trip';
 import { setUpVolunteerReadDb, TEST_DATABASE_URL } from '../../../tests/support/volunteer-read-world';
 import { findOwnLiveRegistration, getVolunteerRegistration, listVolunteerRegistrations } from './registration-view';
 
@@ -234,7 +232,7 @@ describe.skipIf(!TEST_DATABASE_URL)('findOwnLiveRegistration', () => {
 });
 
 describe.skipIf(!TEST_DATABASE_URL)('liveRegistrationCondition', () => {
-  it('selects the same Registrations as the Prisma liveRegistrationWhere', async () => {
+  it('selects the CONFIRMED and the unexpired HOLD Registrations, and no others', async () => {
     await db();
     const seeds = [
       ['confirmed', 'CONFIRMED', NOW.getTime() - DAY],
@@ -247,19 +245,12 @@ describe.skipIf(!TEST_DATABASE_URL)('liveRegistrationCondition', () => {
     for (const [id, status, expires] of seeds) {
       await world.registration({ id, status, holdExpiresAt: new Date(expires) });
     }
-    const prisma = new PrismaClient({ adapter: new PrismaPg(world.pool()) });
-    try {
-      const viaPrisma = await prisma.registration.findMany({ where: liveRegistrationWhere(NOW), select: { id: true } });
-      const viaDrizzle = await world
-        .db()
-        .select({ id: registration.id })
-        .from(registration)
-        .where(liveRegistrationCondition(registration, NOW));
+    const rows = await world
+      .db()
+      .select({ id: registration.id })
+      .from(registration)
+      .where(liveRegistrationCondition(registration, NOW));
 
-      expect(viaDrizzle.map((r) => r.id).sort()).toEqual(['confirmed', 'live']);
-      expect(viaPrisma.map((r) => r.id).sort()).toEqual(['confirmed', 'live']);
-    } finally {
-      await prisma.$disconnect();
-    }
+    expect(rows.map((r) => r.id).sort()).toEqual(['confirmed', 'live']);
   });
 });

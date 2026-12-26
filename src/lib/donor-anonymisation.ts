@@ -1,5 +1,10 @@
-import { Prisma, RefundStatus, type PrismaClient } from '@/generated/prisma/client';
 import { timingSafeEqual } from 'node:crypto';
+import { and, asc, eq, inArray, isNotNull, isNull, notInArray, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { updateWithContactReturning } from '@/db/contact-writes';
+import { donation as donationTable, payment, prayer, receipt as receiptTable, refund } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
+import type { RefundStatus } from '@/generated/prisma/client';
 import { CLEAR_DONATION_GUEST_CONTACT, lookupDonationGuestEmail } from '@/lib/contact-fields';
 import { AnonymisationBlockedByOpenRefundError } from '@/lib/money/errors';
 
@@ -50,7 +55,7 @@ import { AnonymisationBlockedByOpenRefundError } from '@/lib/money/errors';
  * anonymisation racing on one Donation cannot both succeed.
  */
 
-const FINISHED_REFUND_STATUSES: RefundStatus[] = [RefundStatus.COMPLETED, RefundStatus.REJECTED, RefundStatus.FAILED];
+const FINISHED_REFUND_STATUSES: RefundStatus[] = ['COMPLETED', 'REJECTED', 'FAILED'];
 
 export type AnonymisationResult = {
   status: 'anonymised' | 'already-anonymised';
@@ -61,34 +66,43 @@ export type AnonymisationResult = {
 export type GuestAnonymisationResult =
   AnonymisationResult | { status: 'not-found' } | { status: 'account-owned' } | { status: 'email-mismatch' };
 
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
 async function anonymiseDonations(
-  client: PrismaClient,
-  select: (tx: Prisma.TransactionClient) => Promise<string[]>,
+  client: Database,
+  select: (tx: Transaction) => Promise<string[]>,
   now: Date,
 ): Promise<AnonymisationResult> {
-  return client.$transaction(async (tx) => {
+  return transactionWithin(client, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
     const donationIds = await select(tx);
     if (donationIds.length === 0) return { status: 'already-anonymised', anonymisedCount: 0 };
 
     // The lock createRefund takes before it reads the Donation, in id order so
     // two anonymisations cannot deadlock each other.
-    await tx.$queryRaw`SELECT id FROM "Payment" WHERE "donationId" IN (${Prisma.join(donationIds)}) ORDER BY id FOR UPDATE`;
+    const ids = sql.join(donationIds.map((id) => sql`${id}`), sql`, `);
+    await tx.execute(sql`SELECT id FROM "Payment" WHERE "donationId" IN (${ids}) ORDER BY id FOR UPDATE`);
 
-    const open = await tx.refund.findFirst({
-      where: { payment: { donationId: { in: donationIds } }, status: { notIn: FINISHED_REFUND_STATUSES } },
-      select: { id: true },
-    });
+    const [open] = await tx
+      .select({ id: refund.id })
+      .from(refund)
+      .innerJoin(payment, eq(payment.id, refund.paymentId))
+      .where(and(inArray(payment.donationId, donationIds), notInArray(refund.status, FINISHED_REFUND_STATUSES)))
+      .limit(1);
     if (open) throw new AnonymisationBlockedByOpenRefundError();
 
-    const changed = await tx.donation.updateMany({
-      where: { id: { in: donationIds }, anonymisedAt: null },
-      data: { ...CLEAR_DONATION_GUEST_CONTACT, donorId: null, isAnonymous: true, anonymisedAt: now },
-    });
-    await tx.prayer.updateMany({
-      where: { donationId: { in: donationIds }, userId: { not: null } },
-      data: { userId: null },
-    });
-    return { status: changed.count > 0 ? 'anonymised' : 'already-anonymised', anonymisedCount: changed.count };
+    const changed = await updateWithContactReturning(
+      tx,
+      'donation',
+      and(inArray(donationTable.id, donationIds), isNull(donationTable.anonymisedAt)),
+      // The sealed columns are only ever nulled here, never written by hand.
+      { ...CLEAR_DONATION_GUEST_CONTACT, donorId: null, isAnonymous: true, anonymisedAt: now } as never,
+      { id: donationTable.id },
+    );
+    await tx
+      .update(prayer)
+      .set({ userId: null })
+      .where(and(inArray(prayer.donationId, donationIds), isNotNull(prayer.userId)));
+    return { status: changed.length > 0 ? 'anonymised' : 'already-anonymised', anonymisedCount: changed.length };
   });
 }
 
@@ -108,15 +122,16 @@ async function anonymiseDonations(
  * proof for that Donor.
  */
 export async function anonymiseGuestDonor(
-  client: PrismaClient,
+  client: Database,
   params: { token: string; email: string; now?: Date },
 ): Promise<GuestAnonymisationResult> {
   const now = params.now ?? new Date();
-  const receipt = await client.receipt.findUnique({
-    where: { token: params.token },
-    select: {
+  const receipt = await client.query.receipt.findFirst({
+    where: eq(receiptTable.token, params.token),
+    columns: { id: true },
+    with: {
       donation: {
-        select: { id: true, donorId: true, anonymisedAt: true, guestEmailHmac: true, guestEmailHmacKeyId: true },
+        columns: { id: true, donorId: true, anonymisedAt: true, guestEmailHmac: true, guestEmailHmacKeyId: true },
       },
     },
   });
@@ -131,10 +146,10 @@ export async function anonymiseGuestDonor(
   return anonymiseDonations(
     client,
     async (tx) => {
-      const rows = await tx.donation.findMany({
-        where: { id: donation.id, anonymisedAt: null, donorId: null },
-        select: { id: true },
-      });
+      const rows = await tx
+        .select({ id: donationTable.id })
+        .from(donationTable)
+        .where(and(eq(donationTable.id, donation.id), isNull(donationTable.anonymisedAt), isNull(donationTable.donorId)));
       return rows.map((r) => r.id);
     },
     now,
@@ -159,18 +174,18 @@ function emailMatches(
 
 /** A registered Donor asks from account settings, for the Donations linked to their account. */
 export async function anonymiseRegisteredDonor(
-  client: PrismaClient,
+  client: Database,
   params: { userId: string; now?: Date },
 ): Promise<AnonymisationResult> {
   const now = params.now ?? new Date();
   return anonymiseDonations(
     client,
     async (tx) => {
-      const rows = await tx.donation.findMany({
-        where: { donorId: params.userId, anonymisedAt: null },
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
+      const rows = await tx
+        .select({ id: donationTable.id })
+        .from(donationTable)
+        .where(and(eq(donationTable.donorId, params.userId), isNull(donationTable.anonymisedAt)))
+        .orderBy(asc(donationTable.id));
       return rows.map((r) => r.id);
     },
     now,

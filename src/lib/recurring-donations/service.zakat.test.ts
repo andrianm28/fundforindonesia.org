@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { checkoutDbOver } from '../../../tests/support/checkout-db-mock';
 import { findRegistrableCampaign } from './service';
 import { OPERATIONS_KEY } from '@/lib/operations';
 
@@ -40,16 +41,21 @@ function fakeDb(zakat: unknown, collectingEntityId: string | null = 'org-1') {
   } as never;
 }
 
+const dbOver = (...args: Parameters<typeof fakeDb>) => {
+  const mocks = fakeDb(...args);
+  return checkoutDbOver(() => mocks) as never;
+};
+
 describe('findRegistrableCampaign and zakat', () => {
   it('refuses a zakat Campaign while the module is off', async () => {
-    expect(await findRegistrableCampaign(fakeDb({ ...ON, enabled: false }), 'c-z', NOW)).toBeNull();
+    expect(await findRegistrableCampaign(dbOver({ ...ON, enabled: false }), 'c-z', NOW)).toBeNull();
   });
 
   it('refuses a zakat Campaign that is not collected under the configured recipient', async () => {
-    expect(await findRegistrableCampaign(fakeDb(ON, 'org-other'), 'c-z', NOW)).toBeNull();
+    expect(await findRegistrableCampaign(dbOver(ON, 'org-other'), 'c-z', NOW)).toBeNull();
   });
 
   it('accepts a zakat Campaign of the configured recipient while the module is on', async () => {
-    expect(await findRegistrableCampaign(fakeDb(ON), 'c-z', NOW)).toEqual({ id: 'c-z', title: 'Zakat' });
+    expect(await findRegistrableCampaign(dbOver(ON), 'c-z', NOW)).toEqual({ id: 'c-z', title: 'Zakat' });
   });
 });

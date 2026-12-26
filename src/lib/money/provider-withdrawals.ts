@@ -1,5 +1,8 @@
+import { asc, eq } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { providerWithdrawal } from '@/db/schema';
 import { isBetaSandbox } from '@/lib/deploy-environment';
-import type { Prisma, PrismaClient, ProviderWithdrawal } from '@/generated/prisma/client';
+import type { PrismaClient, ProviderWithdrawal } from '@/generated/prisma/client';
 import { collectionAccountWithdrawalLegs, MAX_RUPIAH_AMOUNT, postTransaction, providerBalances, type ProviderBalance } from './ledger';
 import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
 import { canonicalPaymentProviderName, UnknownPaymentProviderError } from '@/lib/payments/provider-names';
@@ -356,7 +359,7 @@ export interface ProviderReconciliation {
  * including the unnamed bucket.
  */
 export async function reconcileProviderBalances(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleReader,
   /**
    * Reconcile one merchant account only (ADR 0027): its sweeps against its pots.
    * Omitted, every entity is read together, as before. Per entity is the honest
@@ -365,10 +368,11 @@ export async function reconcileProviderBalances(
    */
   merchantEntity?: MerchantEntity,
 ): Promise<ProviderReconciliation[]> {
-  const withdrawals = await tx.providerWithdrawal.findMany({
-    ...(merchantEntity ? { where: { merchantEntity } } : {}),
-    orderBy: { recordedAt: 'asc' },
-  });
+  const withdrawals = await tx
+    .select()
+    .from(providerWithdrawal)
+    .where(merchantEntity ? eq(providerWithdrawal.merchantEntity, merchantEntity) : undefined)
+    .orderBy(asc(providerWithdrawal.recordedAt));
   if (withdrawals.length === 0) return [];
 
   const pots = await providerBalances(tx, false, merchantEntity);

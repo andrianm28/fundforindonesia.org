@@ -9,6 +9,7 @@ import {
   ProviderWithdrawalProofRequiredError,
 } from './provider-withdrawals';
 import { ledgerGroupBy, type LedgerGroupByArgs } from '../../../tests/support/ledger-group-by';
+import { ledgerReader } from '../../../tests/support/ledger-drizzle';
 
 /**
  * The sweep from the payment provider to the Collection Account, and the
@@ -80,11 +81,6 @@ function makeTx() {
         rows.push(row);
         return row;
       }),
-      findMany: vi.fn(async (args?: { where?: { merchantEntity?: string } }) =>
-        rows
-          .filter((r) => !args?.where?.merchantEntity || (r as unknown as { merchantEntity?: string }).merchantEntity === args.where.merchantEntity)
-          .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime()),
-      ),
     },
     partnerOrganisation: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -253,7 +249,7 @@ describe('recordProviderWithdrawal', () => {
 
     await recordProviderWithdrawal(prisma as never, validInput({ provider: 'Sumopod' }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
     // One provider, not two, and it is the name the ledger already used.
     expect(report.map((r) => r.provider)).toEqual(['sumopod']);
     expect(report[0].pot).toEqual({ provider: 'sumopod', debited: 1_200_000, credited: 750_000, balance: 450_000 });
@@ -350,7 +346,7 @@ describe('reconcileProviderBalances', () => {
     const tx = makeTx();
     await settleAt(tx, 'sumopod', 1_000_000);
 
-    expect(await reconcileProviderBalances(tx as never)).toEqual([]);
+    expect(await reconcileProviderBalances(ledgerReader(ledgerRows, rows))).toEqual([]);
   });
 
   it('reports a zero divergence when the provider balance moved by exactly what was swept', async () => {
@@ -359,7 +355,7 @@ describe('reconcileProviderBalances', () => {
     await settleAt(tx, 'sumopod', 1_200_000);
     await recordProviderWithdrawal(prisma as never, validInput());
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report).toEqual([
       {
@@ -399,7 +395,7 @@ describe('reconcileProviderBalances', () => {
     await settleAt(tx, 'sumopod', 1_200_000);
     await recordProviderWithdrawal(prisma as never, validInput({ providerBalanceAfter: 430_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report[0].difference).toBe(20_000);
     expect(report[0].withdrawals[0].difference).toBe(20_000);
@@ -415,7 +411,7 @@ describe('reconcileProviderBalances', () => {
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-1', amount: 1_000_000, providerBalanceBefore: 5_000_000, providerBalanceAfter: 4_000_000 }));
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-2', amount: 1_000_000, providerBalanceBefore: 4_000_000, providerBalanceAfter: 2_980_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report[0].withdrawn).toBe(2_000_000);
     expect(report[0].providerMovedBy).toBe(2_020_000);
@@ -438,7 +434,7 @@ describe('reconcileProviderBalances', () => {
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-S', amount: 500_000, providerBalanceBefore: 2_000_000, providerBalanceAfter: 1_500_000 }));
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-M', provider: 'mock', amount: 400_000, providerBalanceBefore: 900_000, providerBalanceAfter: 460_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report.map((r) => [r.provider, r.difference])).toEqual([
       ['sumopod', 0],
@@ -462,7 +458,7 @@ describe('reconcileProviderBalances', () => {
       ],
     });
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     // The sweep still reconciles exactly: the drain is not its discrepancy.
     expect(report[0].difference).toBe(0);
@@ -519,8 +515,8 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'Y-1', amount: 300_000, providerBalanceBefore: 1_000_000, providerBalanceAfter: 700_000 }));
     await recordProviderWithdrawal(prisma as never, validInput({ reference: 'B-1', merchantEntity: 'BADAN_USAHA', amount: 100_000, providerBalanceBefore: 400_000, providerBalanceAfter: 290_000 }));
 
-    const yayasan = await reconcileProviderBalances(tx as never, 'YAYASAN');
-    const badan = await reconcileProviderBalances(tx as never, 'BADAN_USAHA');
+    const yayasan = await reconcileProviderBalances(ledgerReader(ledgerRows, rows), 'YAYASAN');
+    const badan = await reconcileProviderBalances(ledgerReader(ledgerRows, rows), 'BADAN_USAHA');
 
     expect(yayasan).toHaveLength(1);
     expect(yayasan[0]).toMatchObject({ provider: 'sumopod', withdrawn: 300_000, difference: 0 });
@@ -533,7 +529,7 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
     expect(badan[0].withdrawals.map((w) => w.reference)).toEqual(['B-1']);
 
     // And with no entity named it is the whole account, as before.
-    const all = await reconcileProviderBalances(tx as never);
+    const all = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
     expect(all[0].withdrawn).toBe(400_000);
   });
 });

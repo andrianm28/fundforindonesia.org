@@ -44,7 +44,6 @@ function prismaWith(rows: {
   payout?: unknown;
   trip?: unknown;
   refund?: unknown;
-  registration?: unknown;
   campaign?: unknown;
   user?: unknown;
 }) {
@@ -52,7 +51,6 @@ function prismaWith(rows: {
     payout: { findUnique: vi.fn().mockResolvedValue(rows.payout ?? null) },
     volunteerTrip: { findUnique: vi.fn().mockResolvedValue(rows.trip ?? null) },
     refund: { findUnique: vi.fn().mockResolvedValue(rows.refund ?? null) },
-    registration: { findUnique: vi.fn().mockResolvedValue(rows.registration ?? null) },
     campaign: { findUnique: vi.fn().mockResolvedValue(rows.campaign ?? null) },
     user: { findUnique: vi.fn().mockResolvedValue(rows.user ?? null) },
   };
@@ -252,9 +250,24 @@ describe('emailRegistrationConfirmed', () => {
     },
   };
 
+  /** The same Registration as `db.query.registration.findFirst` answers it. */
+  const dbAnswering = (row: typeof registration | undefined) => ({
+    query: {
+      registration: {
+        findFirst: vi.fn().mockResolvedValue(
+          row && {
+            user: row.volunteer,
+            payments: [row.payment],
+            volunteerBatch: { startDate: row.batch.startDate, endDate: row.batch.endDate, volunteerTrip: row.batch.trip },
+          },
+        ),
+      },
+    },
+  });
+
   it('emails the Volunteer, linking the Trip page', async () => {
     const mailer = new MockMailer();
-    await emailRegistrationConfirmed(prismaWith({ registration }) as never, { registrationId: 'reg-1' }, mailer);
+    await emailRegistrationConfirmed(dbAnswering(registration) as never, { registrationId: 'reg-1' }, mailer);
 
     expect(mailer.sent).toHaveLength(1);
     expect(mailer.sent[0].to).toBe('rina@example.test');
@@ -265,10 +278,10 @@ describe('emailRegistrationConfirmed', () => {
   it('never throws and logs by id when the Registration is gone or the send fails', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(
-      emailRegistrationConfirmed(prismaWith({}) as never, { registrationId: 'reg-0' }, new MockMailer()),
+      emailRegistrationConfirmed(dbAnswering(undefined) as never, { registrationId: 'reg-0' }, new MockMailer()),
     ).resolves.toBeUndefined();
     await expect(
-      emailRegistrationConfirmed(prismaWith({ registration }) as never, { registrationId: 'reg-1' }, failing),
+      emailRegistrationConfirmed(dbAnswering(registration) as never, { registrationId: 'reg-1' }, failing),
     ).resolves.toBeUndefined();
 
     const lines = logged(errors);

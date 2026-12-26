@@ -1,4 +1,6 @@
-import { prisma } from '@/lib/prisma';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { db } from '@/db';
+import { volunteerTrip, volunteerTripStatusChange } from '@/db/schema';
 import { Assignment, VolunteerTripStatus, VolunteerTripStatusChangeAction } from '@/generated/prisma/client';
 import { AdminTripSuspensionAction } from '@/components/admin/AdminTripSuspensionAction';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
@@ -72,28 +74,38 @@ export default async function AdminVolunteerTripsPage() {
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const select = { id: true, slug: true, title: true, fundraiserId: true } as const;
+  const tripsWithStatus = (status: VolunteerTripStatus): Promise<TripRow[]> =>
+    db
+      .select({
+        id: volunteerTrip.id,
+        slug: volunteerTrip.slug,
+        title: volunteerTrip.title,
+        fundraiserId: volunteerTrip.fundraiserId,
+      })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.status, status))
+      .orderBy(asc(volunteerTrip.createdAt));
   const [active, suspended] = await Promise.all([
-    prisma.volunteerTrip.findMany({
-      where: { status: VolunteerTripStatus.ACTIVE },
-      select,
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<TripRow[]>,
-    prisma.volunteerTrip.findMany({
-      where: { status: VolunteerTripStatus.SUSPENDED },
-      select,
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<TripRow[]>,
+    tripsWithStatus(VolunteerTripStatus.ACTIVE),
+    tripsWithStatus(VolunteerTripStatus.SUSPENDED),
   ]);
 
   // The Admin who imposed each current Suspension: the newest SUSPENDED log
   // row per Trip, the same row liftTripSuspension itself reads.
   const suspensions = suspended.length
-    ? await prisma.volunteerTripStatusChange.findMany({
-        where: { tripId: { in: suspended.map((t) => t.id) }, action: VolunteerTripStatusChangeAction.SUSPENDED },
-        orderBy: { createdAt: 'desc' },
-        select: { tripId: true, actorId: true },
-      })
+    ? await db
+        .select({ tripId: volunteerTripStatusChange.tripId, actorId: volunteerTripStatusChange.actorId })
+        .from(volunteerTripStatusChange)
+        .where(
+          and(
+            inArray(
+              volunteerTripStatusChange.tripId,
+              suspended.map((t) => t.id),
+            ),
+            eq(volunteerTripStatusChange.action, VolunteerTripStatusChangeAction.SUSPENDED),
+          ),
+        )
+        .orderBy(desc(volunteerTripStatusChange.createdAt))
     : [];
   const suspendedBy = new Map<string, string | null>();
   for (const row of suspensions) {

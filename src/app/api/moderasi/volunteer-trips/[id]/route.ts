@@ -1,7 +1,7 @@
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { refusalResponse } from '@/lib/refusal-response';
 import { decideTripSubmission, isTripSubmissionDecision } from '@/lib/volunteer/trip';
 import { NextRequest, NextResponse } from 'next/server';
@@ -25,7 +25,7 @@ export const PATCH = withHiddenAssignmentCheck(Assignment.VERIFIER, async (req: 
 
   const session = await getServerSession();
   try {
-    const { trip } = await decideTripSubmission(prisma, {
+    const { trip } = await decideTripSubmission(db, {
       tripId: id,
       actor: { userId: session?.user?.id ?? '', assignments: session?.user?.assignments ?? [] },
       decision: action,

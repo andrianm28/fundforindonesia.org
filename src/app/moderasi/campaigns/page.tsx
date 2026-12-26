@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { SELECT_USER_EMAIL } from "@/lib/contact-fields";
-import { prisma } from "@/lib/prisma";
+import { asc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { campaign as campaignTable, user, verificationRequest } from "@/db/schema";
 import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
@@ -8,22 +9,23 @@ export default async function ModerasiCampaignsPage() {
   await requireAssignmentPage(Assignment.VERIFIER);
   // The queue is the open Verification Requests (CONTEXT.md, Verification
   // Request), oldest submission first.
-  const requests = await prisma.verificationRequest.findMany({
-    where: { outcome: VerificationOutcome.PENDING },
-    include: {
+  const requests = await db
+    .select({
+      id: verificationRequest.id,
+      submittedAt: verificationRequest.submittedAt,
+      isFirst: verificationRequest.isFirst,
       campaign: {
-        include: {
-          creator: {
-            // Not read on this page; selected because the queue is the
-            // Verifier's, and a ciphertext is not something to hand out by
-            // accident either (ADR 0012).
-            select: { name: true, ...SELECT_USER_EMAIL },
-          },
-        },
+        id: campaignTable.id,
+        title: campaignTable.title,
+        targetAmount: campaignTable.targetAmount,
       },
-    },
-    orderBy: { submittedAt: "asc" },
-  });
+      creatorName: user.name,
+    })
+    .from(verificationRequest)
+    .innerJoin(campaignTable, eq(campaignTable.id, verificationRequest.campaignId))
+    .innerJoin(user, eq(user.id, campaignTable.creatorId))
+    .where(eq(verificationRequest.outcome, VerificationOutcome.PENDING))
+    .orderBy(asc(verificationRequest.submittedAt));
 
   return (
     <div>
@@ -56,7 +58,7 @@ export default async function ModerasiCampaignsPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            {requests.map(({ id, campaign, submittedAt, isFirst }) => (
+            {requests.map(({ id, campaign, creatorName, submittedAt, isFirst }) => (
               <Link
                 key={id}
                 href={`/moderasi/campaigns/${campaign.id}`}
@@ -70,7 +72,7 @@ export default async function ModerasiCampaignsPage() {
                     <p className="text-xs text-text-secondary mt-1">
                       Dibuat oleh:{" "}
                       <span className="font-medium text-[#424242]">
-                        {campaign.creator.name}
+                        {creatorName}
                       </span>
                     </p>
                     <div className="flex items-center gap-4 mt-2">

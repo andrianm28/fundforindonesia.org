@@ -10,9 +10,10 @@ import {
   resolveOperations,
   resolveDonationPresetsOrDefaults,
   resolveOperationsOrDefaults,
-  setOperations,
   OperationsCorruptError,
 } from './operations';
+import { setOperations } from './operations-write';
+import { settingsDrizzle } from '../../tests/support/settings-drizzle';
 import { MAX_DONATION_AMOUNT } from './donations';
 
 /**
@@ -33,7 +34,7 @@ function fakeDb(initial?: unknown) {
     return seen;
   });
   const create = vi.fn(async ({ data }: { data: { key: string; value: unknown } }) => {
-    if (row) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+    if (row) throw Object.assign(new Error("Failed query"), { cause: { code: "23505" } });
     row = { key: data.key, value: data.value, updatedAt: new Date(++tick) };
     return row;
   });
@@ -45,7 +46,7 @@ function fakeDb(initial?: unknown) {
     },
   );
   return {
-    db: { siteSetting: { findUnique, create, updateMany } } as never,
+    db: settingsDrizzle(() => ({ siteSetting: { findUnique, create, updateMany } })),
     findUnique,
     create,
     updateMany,
@@ -75,7 +76,7 @@ describe('resolveOperations', () => {
   });
 
   it('shows the defaults rather than throwing when the database cannot be read (public pages)', async () => {
-    const db = { siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } } as never;
+    const db = settingsDrizzle(() => ({ siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } }));
     expect(await resolveOperationsOrDefaults(db)).toEqual(DEFAULT_OPERATIONS);
   });
 });
@@ -158,7 +159,7 @@ describe('donationsSwitchedOff', () => {
   });
 
   it('fails closed: a switch that cannot be read refuses the money route', async () => {
-    const db = { siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } } as never;
+    const db = settingsDrizzle(() => ({ siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } }));
     expect(await donationsSwitchedOff(db)).toBe(true);
   });
 });
@@ -206,7 +207,7 @@ describe('donation presets: what the donate page offers', () => {
   });
 
   it('show the defaults rather than throwing when the database cannot be read', async () => {
-    const db = { siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } } as never;
+    const db = settingsDrizzle(() => ({ siteSetting: { findUnique: vi.fn().mockRejectedValue(new Error('db down')) } }));
     expect(await resolveDonationPresetsOrDefaults(db)).toEqual(OLD_DEFAULT);
   });
 });
