@@ -19,9 +19,9 @@ export function publicDbStub(state: PublicDbState) {
   return {
     select: () => ({ from: () => ({ innerJoin: () => ({ where: payments }) }) }),
     query: {
-      platformFeeRule: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
-      platformFeeThreshold: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
-      escrowHoldSetting: { findFirst: vi.fn(async (_query?: unknown): Promise<unknown> => undefined) },
+      platformFeeRule: { findFirst: vi.fn<(query?: unknown) => Promise<unknown>>(async () => undefined) },
+      platformFeeThreshold: { findFirst: vi.fn<(query?: unknown) => Promise<unknown>>(async () => undefined) },
+      escrowHoldSetting: { findFirst: vi.fn<(query?: unknown) => Promise<unknown>>(async () => undefined) },
       siteSetting: {
         findFirst: vi.fn(async () =>
           state.operations ? { key: 'operations', value: state.operations, updatedAt: new Date(1) } : undefined,
