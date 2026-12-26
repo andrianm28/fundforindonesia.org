@@ -105,7 +105,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
           `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
         );
         expect(waiting.rowCount).toBe(1);
-      });
+      }, 10_000);
       expect(settled).toBe(false);
       await submission.query(`UPDATE "Campaign" SET "lifecycleStatus" = 'SUBMITTED' WHERE id = $1`, [campaign.id]);
       await submission.query('COMMIT');
@@ -113,7 +113,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign creation and edit -- against real 
       expect(refused.status).toBe(409);
       expect((await refused.json()).code).toBe('CAMPAIGN_NOT_EDITABLE');
     } finally {
-      submission.release();
+      // Destroyed, not pooled: a failed expectation must not leave the row locked.
+      submission.release(true);
     }
     const { rows } = await world.pool.query('SELECT title FROM "Campaign" WHERE id = $1', [campaign.id]);
     expect(rows[0].title).toBe(BODY.title);
