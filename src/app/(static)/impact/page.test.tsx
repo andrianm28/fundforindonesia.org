@@ -1,6 +1,7 @@
 import { render, screen, cleanup } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { ledgerFixture, makeImpactDb, type ImpactDbData } from '../../../../tests/support/in-memory-impact-db';
+import { createRealDrizzleDb, TEST_DATABASE_URL } from '../../../../tests/support/real-drizzle-db';
 
 /**
  * The public Impact & Transparency page (ticket 25; PRD FFI-14). What a
@@ -11,11 +12,13 @@ import { ledgerFixture, makeImpactDb, type ImpactDbData } from '../../../../test
 
 const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../../tests/support/in-memory-impact-db').makeImpactDb>,
+  world: null as null | import('../../../../tests/support/real-drizzle-db').RealDrizzleDb,
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
-}));
+vi.mock('@/db', async () => {
+  const { impactDb } = await import('../../../../tests/support/in-memory-impact-db');
+  return { db: impactDb(() => holder.world!, () => holder.db.data) };
+});
 
 import ImpactPage from './page';
 
@@ -64,6 +67,18 @@ function renderedLabelOf(testId: string): string {
   return screen.getByTestId(testId).closest('[data-csr-line]')?.querySelector('[data-csr-label]')?.textContent ?? '';
 }
 
+if (!TEST_DATABASE_URL) {
+  console.warn('[impact] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+}
+
+beforeAll(async () => {
+  if (TEST_DATABASE_URL) holder.world = await createRealDrizzleDb('impact_page');
+}, 120_000);
+
+afterAll(async () => {
+  await holder.world?.drop();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -74,7 +89,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('ImpactPage', () => {
+describe.skipIf(!TEST_DATABASE_URL)('ImpactPage', () => {
   it('shows the collected figure and six lines that add up to it', async () => {
     holder.db = makeImpactDb(settledOnly());
 

@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { eq } from 'drizzle-orm';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { recurringDonation } from '@/db/schema';
 import { verifyRecurringStopToken } from '@/lib/recurring-donations/stop-token';
 import { PERIOD_LABEL } from '@/lib/recurring-donations/schedule';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -35,9 +37,10 @@ export default async function StopRecurringPage({ params, searchParams }: StopPa
   const recurringId = verifyRecurringStopToken(token, Date.now());
   if (!recurringId) notFound();
 
-  const recurring = await prisma.recurringDonation.findUnique({
-    where: { id: recurringId },
-    select: { amount: true, period: true, status: true, campaign: { select: { title: true } } },
+  const recurring = await db.query.recurringDonation.findFirst({
+    where: eq(recurringDonation.id, recurringId),
+    columns: { amount: true, period: true, status: true },
+    with: { campaign: { columns: { title: true } } },
   });
   if (!recurring) notFound();
 

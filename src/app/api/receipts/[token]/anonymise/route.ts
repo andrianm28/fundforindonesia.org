@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { anonymiseGuestDonor } from '@/lib/donor-anonymisation';
 import { clientAddress } from '@/lib/client-ip';
 import { consumeRateLimit } from '@/lib/rate-limit';
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   // Fail-open like the partnership form (PR #161): a store outage must not
   // lock a Donor out of removing their own identity.
   try {
-    const attempt = await consumeRateLimit(prisma, {
+    const attempt = await consumeRateLimit(db, {
       scope: RATE_SCOPE,
       subject: `${token}|${clientAddress(request.headers)}`,
       limit: ANONYMISE_GUESS_LIMIT,
@@ -66,7 +66,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
-    const result = await anonymiseGuestDonor(prisma, { token, email });
+    const result = await anonymiseGuestDonor(db, { token, email });
 
     if (result.status === 'not-found') {
       return NextResponse.json({ error: 'Bukti donasi tidak ditemukan' }, { status: 404 });

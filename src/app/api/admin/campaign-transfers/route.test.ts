@@ -9,8 +9,8 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { $transaction: (fn: (client: unknown) => unknown) => fn({}) },
+vi.mock('@/db', () => ({
+  db: { transaction: async (fn: (client: unknown) => unknown) => fn({}) },
 }));
 vi.mock('@/lib/money/campaign-transfers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/campaign-transfers')>();

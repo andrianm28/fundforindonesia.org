@@ -1,10 +1,13 @@
+import type { SQL } from 'drizzle-orm';
 import type { Sector } from '@/generated/prisma/client';
-import { ledgerGroupBy, valueOf } from './ledger-group-by';
+import { rendered } from './db-double';
+import { valueOf } from './ledger-group-by';
+import { ledgerEntry } from '@/db/schema';
 
 /**
- * In-memory stand-in for what the Program pages and routes read: the public
- * catalog through Drizzle (`db`), and the ledger and the Admin edit through
- * Prisma (`prisma`) until those move too. The real route and page modules run
+ * In-memory stand-in for what the Program pages and routes read through `db`:
+ * the public catalog, the Admin's edit and the Program's ledger sums. The real
+ * route and page modules run
  * against it, and the tests assert on which Programs come back rather than on
  * how the query was built.
  *
@@ -57,21 +60,22 @@ export function programRow(overrides: Partial<ProgramRow> = {}): ProgramRow {
   };
 }
 
-type Where = Record<string, unknown>;
-
-/** Plain equality, the only `where` the Prisma side is asked for. */
-function matches(row: Record<string, unknown>, where: Where): boolean {
-  return Object.entries(where).every(([key, value]) => value === undefined || row[key] === value);
+/** The Program columns a condition compares, all by plain equality. */
+function equalities(condition: SQL | undefined): [string, unknown][] {
+  if (!condition) return [];
+  const { sql, params } = rendered(condition);
+  const known = /^\(*"Program"\."\w+" = \$\d+(?:\)* and \(*"Program"\."\w+" = \$\d+)*\)*$/;
+  if (!known.test(sql)) throw new Error(`in-memory Program db cannot answer: ${sql}`);
+  return Array.from(sql.matchAll(/"Program"\."(\w+)" = \$(\d+)/g), (match) => [match[1]!, params[Number(match[2]) - 1]]);
 }
 
-/** Applies a Prisma `select` to a Program row. */
-function shape(row: ProgramRow, select?: Record<string, boolean>): Record<string, unknown> {
-  if (!select) return { ...row };
-  return Object.fromEntries(
-    Object.keys(select)
-      .filter((key) => select[key])
-      .map((key) => [key, row[key as keyof ProgramRow]]),
-  );
+const matching = (condition: SQL | undefined) => (row: ProgramRow) =>
+  equalities(condition).every(([key, value]) => row[key as keyof ProgramRow] === value);
+
+/** Only the columns asked for, or the whole row. */
+function shape(row: ProgramRow, columns?: Record<string, unknown>): Record<string, unknown> {
+  if (!columns) return { ...row };
+  return Object.fromEntries(Object.keys(columns).map((key) => [key, row[key as keyof ProgramRow]]));
 }
 
 /** A ledger row as the Program page reads it: only the columns programBalance filters and sums on. */
@@ -102,33 +106,25 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
   const ledgerEntries = [...(seed.ledgerEntries ?? [])];
   const rows = (seed.programs ?? []).map((p) => ({ ...p, kpis: [...p.kpis], documentation: [...p.documentation] }));
 
-  const prisma = {
-    ledgerEntry: {
-      groupBy: ledgerGroupBy(ledgerEntries, {
-        // The page asks for `{ in: [...] }` (programId) and `{ not: null }` (manualContributionId).
-        matches: (row, where) =>
-          Object.entries(where).every(([key, value]) => {
-            if (value !== null && typeof value === 'object') {
-              if ('in' in value) return (value as { in: unknown[] }).in.includes(valueOf(row, key));
-              if ('not' in value) return valueOf(row, key) !== (value as { not: unknown }).not;
-            }
-            return valueOf(row, key) === value;
-          }),
-      }),
-    },
-    program: {
-      findUnique: async ({ where, select }: { where: Where; select?: Record<string, boolean> }) => {
-        const row = rows.find((p) => matches(p, where));
-        return row ? shape(row, select) : null;
-      },
-      count: async ({ where = {} }: { where?: Where } = {}) => rows.filter((p) => matches(p, where)).length,
-      update: async ({ where, data }: { where: { id: string }; data: Partial<ProgramRow> }) => {
-        const row = rows.find((p) => p.id === where.id);
-        if (!row) throw new Error('No Program found');
-        Object.assign(row, data);
-        return { ...row };
-      },
-    },
+  const prisma = { program: { count: async () => rows.length } };
+
+  // programBooks (manual-contributions.ts): the PROGRAM_BALANCE entries of the
+  // Programs asked for, summed per direction. Its conditions are proven on
+  // Postgres, in src/lib/money/read-reports.real-db.test.ts.
+  const ledgerSums = (condition: SQL) => {
+    const { sql, params } = rendered(condition);
+    const explainedOnly = sql.includes('"manualContributionId" is not null');
+    const wanted = ledgerEntries.filter(
+      (row) =>
+        params.includes(row.programId) &&
+        params.includes(row.account) &&
+        params.includes(valueOf(row, 'sandbox')) &&
+        (!explainedOnly || (row.manualContributionId ?? null) !== null),
+    );
+    return ['CREDIT', 'DEBIT'].map((direction) => ({
+      direction,
+      total: String(wanted.filter((row) => row.direction === direction).reduce((total, row) => total + row.amount, 0)),
+    }));
   };
 
   // The public readers' side (src/lib/programs.ts reads through `db.query`).
@@ -137,7 +133,52 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
   // is proven on Postgres, in src/lib/programs.public.test.ts.
   type Callback = (row: ProgramRow, operators: { eq: (a: unknown, b: unknown) => boolean }) => boolean;
   const equal = { eq: (a: unknown, b: unknown) => a === b };
+  let nextId = rows.length + 1;
+  const statements = {
+    select: (fields?: Record<string, unknown>) => ({
+      from: (table: unknown) => {
+        if (table === ledgerEntry) {
+          return { where: (where: SQL) => ({ groupBy: async () => ledgerSums(where) }) };
+        }
+        let condition: SQL | undefined;
+        let newestFirst = false;
+        const chain = {
+          where: (where?: SQL) => ((condition = where), chain),
+          orderBy: (order: SQL) => {
+            const { sql } = rendered(order);
+            if (sql !== '"Program"."createdAt" desc') throw new Error(`in-memory Program db cannot order by: ${sql}`);
+            newestFirst = true;
+            return chain;
+          },
+          then: (resolve: (found: unknown[]) => unknown, reject?: (error: unknown) => unknown) => {
+            const found = rows.filter(matching(condition));
+            if (newestFirst) found.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+            return Promise.resolve(found.map((row) => shape(row, fields))).then(resolve, reject);
+          },
+        };
+        return chain;
+      },
+    }),
+    insert: () => ({
+      values: (data: Omit<ProgramRow, 'id'>) => ({
+        returning: async () => {
+          if (rows.some((row) => row.slug === data.slug)) throw new Error('Unique constraint failed on Program.slug');
+          const row = { ...data, id: `program-${nextId++}` };
+          rows.push(row);
+          return [{ ...row }];
+        },
+      }),
+    }),
+    update: () => ({
+      set: (data: Partial<ProgramRow>) => ({
+        where: (condition: SQL) => ({
+          returning: async () => rows.filter(matching(condition)).map((row) => ({ ...Object.assign(row, data) })),
+        }),
+      }),
+    }),
+  };
   const db = {
+    ...statements,
     query: {
       program: {
         findMany: async ({ where, columns }: { where?: Callback; columns: Record<string, boolean> }) =>

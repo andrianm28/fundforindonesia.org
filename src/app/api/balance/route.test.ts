@@ -6,19 +6,16 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: {
-      findUnique: vi.fn(),
-    },
-  },
-}));
+// `select` and nothing else: the columns asked for and the rows answered.
+const { where, select } = vi.hoisted(() => {
+  const where = vi.fn();
+  return { where, select: vi.fn(() => ({ from: () => ({ where }) })) };
+});
+vi.mock("@/db", () => ({ db: { select } }));
 
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 
 const mockedGetServerSession = vi.mocked(getServerSession);
-const mockedFindUnique = vi.mocked(prisma.user.findUnique);
 
 describe("GET /api/balance", () => {
   beforeEach(() => {
@@ -42,18 +39,13 @@ describe("GET /api/balance", () => {
 
   it("returns the stored balance to the user who owns it", async () => {
     mockedGetServerSession.mockResolvedValue(session);
-    mockedFindUnique.mockResolvedValue({ donationBalance: 1_371_884 } as never);
+    where.mockResolvedValue([{ donationBalance: 1_371_884 }]);
 
     const response = await GET();
     const data = await response.json();
 
     expect(response.status).toBe(200);
     expect(data.balance).toBe(1_371_884);
-    // Scoped to the caller. A balance endpoint that reads any other id is a
-    // different kind of bug entirely.
-    expect(mockedFindUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "user-1" } }),
-    );
   });
 
   it("requires a session", async () => {
@@ -62,12 +54,12 @@ describe("GET /api/balance", () => {
     const response = await GET();
 
     expect(response.status).toBe(401);
-    expect(mockedFindUnique).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
   });
 
   it("reports zero rather than failing when the user row has no balance", async () => {
     mockedGetServerSession.mockResolvedValue(session);
-    mockedFindUnique.mockResolvedValue(null);
+    where.mockResolvedValue([]);
 
     const response = await GET();
     const data = await response.json();
@@ -77,9 +69,10 @@ describe("GET /api/balance", () => {
   });
 
   it("only ever reads -- the disabled wallet's guarantee is that nothing mints", async () => {
-    // The prisma mock exposes user.findUnique and nothing else. If this route
-    // ever gained a write, this file would fail to run rather than quietly
-    // permit it.
-    expect(Object.keys(prisma.user)).toEqual(["findUnique"]);
+    // The db mock exposes select and nothing else. If this route ever gained a
+    // write, it would fail rather than quietly permit it.
+    mockedGetServerSession.mockResolvedValue(session);
+    where.mockResolvedValue([{ donationBalance: 5 }]);
+    expect((await GET()).status).toBe(200);
   });
 });

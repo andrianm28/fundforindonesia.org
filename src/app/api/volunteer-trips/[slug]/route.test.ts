@@ -1,20 +1,38 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: {
-      findUnique: vi.fn(),
-      updateMany: vi.fn(),
-    },
-    volunteerBatch: {
-      findMany: vi.fn(),
-    },
-    registration: {
-      count: vi.fn(),
-    },
-  },
+// What the queries take from a real Postgres is proven in
+// src/app/volunteer-trip/trip-surfaces.real-db.test.tsx.
+const { mockFindUnique, mockUpdate, mockBatchFindMany, mockRegistrationCount } = vi.hoisted(() => ({
+  mockFindUnique: vi.fn(),
+  mockUpdate: vi.fn(),
+  mockBatchFindMany: vi.fn(),
+  mockRegistrationCount: vi.fn(),
 }));
+vi.mock('@/db', async () => {
+  const { registration } = await import('@/db/schema');
+  return {
+    db: {
+      query: { volunteerTrip: { findFirst: mockFindUnique }, volunteerBatch: { findMany: mockBatchFindMany } },
+      select: () => ({
+        from: (table: unknown) => ({
+          where: async (where: unknown) => {
+            if (table === registration) return [{ occupied: await mockRegistrationCount(where) }];
+            const row = await mockFindUnique(where);
+            return row ? [row] : [];
+          },
+        }),
+      }),
+      update: () => ({
+        set: (data: unknown) => ({
+          where: (where: unknown) => ({
+            returning: async () => ((await mockUpdate({ where, data })).count ? [{ id: 'trip-1' }] : []),
+          }),
+        }),
+      }),
+    },
+  };
+});
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -28,7 +46,9 @@ vi.mock('@/lib/volunteer/trip', async (importOriginal) => {
   return { ...actual, submitTrip: vi.fn() };
 });
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { and, eq, inArray } from 'drizzle-orm';
+import { registration, volunteerBatch, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { submitTrip } from '@/lib/volunteer/trip';
 import { NotAuthorizedError } from '@/lib/capacity';
@@ -38,11 +58,7 @@ import { PATCH, GET } from './route';
 
 const mockSubmitTrip = submitTrip as unknown as Mock;
 
-const mockFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
-const mockUpdate = prisma.volunteerTrip.updateMany as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockBatchFindMany = prisma.volunteerBatch.findMany as unknown as Mock;
-const mockRegistrationCount = prisma.registration.count as unknown as Mock;
 
 function patchRequest(body: unknown): NextRequest {
   return new NextRequest('http://localhost:3000/api/volunteer-trips/some-slug', {
@@ -149,7 +165,7 @@ describe('PATCH /api/volunteer-trips/[slug]', () => {
   it('writes an edit only while the Trip is Draft or Rejected, judged by the write itself', async () => {
     await PATCH(patchRequest({ title: 'Updated title' }), routeContext());
     expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: 'trip-1', status: { in: ['DRAFT', 'REJECTED'] } },
+      where: and(eq(volunteerTrip.id, 'trip-1'), inArray(volunteerTrip.status, ['DRAFT', 'REJECTED'])),
       data: { title: 'Updated title' },
     });
   });
@@ -176,7 +192,7 @@ describe('PATCH /api/volunteer-trips/[slug]', () => {
       mockGetServerSession.mockResolvedValue({ user: { id: 'owner-1', assignments: [] } });
       const response = await PATCH(patchRequest({ action: 'submit', title: 'Updated title' }), routeContext());
       expect(response.status).toBe(200);
-      expect(mockSubmitTrip).toHaveBeenCalledWith(prisma, {
+      expect(mockSubmitTrip).toHaveBeenCalledWith(db, {
         tripId: 'trip-1',
         actor: { userId: 'owner-1', assignments: [] },
         edits: { title: 'Updated title' },
@@ -273,11 +289,11 @@ function getRequest(slug = 'some-slug'): NextRequest {
 describe('GET /api/volunteer-trips/[slug]', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFindUnique.mockImplementation(async (args: { select?: Record<string, boolean> }) =>
-      applySelect(FULL_TRIP_ROW, args.select),
+    mockFindUnique.mockImplementation(async (args: { columns?: Record<string, boolean> }) =>
+      applySelect(FULL_TRIP_ROW, args.columns),
     );
-    mockBatchFindMany.mockImplementation(async (args: { select?: Record<string, boolean> }) => [
-      applySelect(FULL_BATCH_ROW, args.select),
+    mockBatchFindMany.mockImplementation(async (args: { columns?: Record<string, boolean> }) => [
+      applySelect(FULL_BATCH_ROW, args.columns),
     ]);
     mockRegistrationCount.mockResolvedValue(0);
   });
@@ -316,7 +332,7 @@ describe('GET /api/volunteer-trips/[slug]', () => {
       expect.objectContaining({ id: 'batch-1', maxQuota: 20, remainingQuota: 20 }),
     ]);
     expect(mockBatchFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ tripId: 'trip-1', status: 'OPEN' }) }),
+      expect.objectContaining({ where: and(eq(volunteerBatch.tripId, 'trip-1'), eq(volunteerBatch.status, 'OPEN')) }),
     );
   });
 
@@ -343,9 +359,7 @@ describe('GET /api/volunteer-trips/[slug]', () => {
 
     expect(data.trip.batches[0].remainingQuota).toBe(15);
     expect(mockRegistrationCount).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ batchId: 'batch-1', status: { in: ['HOLD', 'CONFIRMED'] } }),
-      }),
+      and(eq(registration.batchId, 'batch-1'), inArray(registration.status, ['HOLD', 'CONFIRMED'])),
     );
   });
 });

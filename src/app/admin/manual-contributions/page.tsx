@@ -1,7 +1,8 @@
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { asc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { manualContribution } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
-import type { ManualContribution } from '@/generated/prisma/client';
 import { Assignment } from '@/generated/prisma/client';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
@@ -24,16 +25,10 @@ export const dynamic = 'force-dynamic';
  * here as something pending.
  *
  * CAMPAIGN AND PROGRAM, THROUGH REAL RELATIONS. Unlike Payout/Refund,
- * ManualContribution.campaignId/programId carry actual Prisma relations
- * (schema.prisma), so the subject's title is read with one .include()
- * rather than the batched-lookup shape those two screens need.
+ * ManualContribution.campaignId/programId carry actual foreign keys, so the
+ * subject's title is read with the row rather than the batched-lookup shape
+ * those two screens need.
  */
-
-type QueueRow = Pick<ManualContribution, 'id' | 'amount' | 'proofReference' | 'status' | 'createdAt'> & {
-  recordedBy: { name: string | null };
-  campaign: { title: string } | null;
-  program: { title: string } | null;
-};
 
 function formatDate(date: Date): string {
   return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).format(
@@ -43,15 +38,16 @@ function formatDate(date: Date): string {
 
 export default async function AdminManualContributionsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const contributions = (await prisma.manualContribution.findMany({
-    where: { status: 'PENDING' },
-    orderBy: { createdAt: 'asc' },
-    include: {
-      recordedBy: { select: { name: true } },
-      campaign: { select: { title: true } },
-      program: { select: { title: true } },
+  const contributions = await db.query.manualContribution.findMany({
+    columns: { id: true, amount: true, proofReference: true, status: true, createdAt: true },
+    where: eq(manualContribution.status, 'PENDING'),
+    orderBy: asc(manualContribution.createdAt),
+    with: {
+      user_recordedById: { columns: { name: true } },
+      campaign: { columns: { title: true } },
+      program: { columns: { title: true } },
     },
-  })) as QueueRow[];
+  });
 
   return (
     <div>
@@ -97,7 +93,7 @@ export default async function AdminManualContributionsPage() {
                     <td className="px-6 py-4 text-sm font-medium text-gray-900">
                       {contribution.campaign?.title ?? contribution.program?.title ?? 'Tidak diketahui'}
                     </td>
-                    <td className="px-6 py-4 text-sm text-gray-900">{contribution.recordedBy.name}</td>
+                    <td className="px-6 py-4 text-sm text-gray-900">{contribution.user_recordedById.name}</td>
                     <td className="px-6 py-4 text-sm text-gray-900">{formatRupiah(contribution.amount)}</td>
                     <td className="px-6 py-4 text-sm text-gray-500 truncate max-w-xs">{contribution.proofReference}</td>
                     <td className="px-6 py-4 text-sm text-gray-500">{formatDate(contribution.createdAt)}</td>

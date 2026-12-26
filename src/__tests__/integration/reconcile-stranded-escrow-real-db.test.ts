@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * The reconciliation report's strandedEscrow and mismatches checks, on the
@@ -59,6 +61,8 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
 
   const databaseName = `reconcile_stranded_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report reads with, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
@@ -87,6 +91,8 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     // The route is ADMIN-only; the session is the one thing about it that is
     // not under test here.
     vi.doMock('@/lib/auth', () => ({
@@ -101,6 +107,7 @@ describe.skipIf(!DATABASE_URL)('Reconcile report on a Refund that ended without 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

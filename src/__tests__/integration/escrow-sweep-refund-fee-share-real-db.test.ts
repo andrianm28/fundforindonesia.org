@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * A Refund's fee shares are read off its freeze, never worked out again, by the
@@ -72,6 +74,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
   const databaseName = `escrow_sweep_fee_share_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the escrow sweep runs on, over the same database. */
+  let drizzle: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
@@ -99,6 +103,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    drizzle = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: drizzle.db }));
     refunds = await import('@/lib/money/refunds');
     ledger = await import('@/lib/money/ledger');
     escrow = await import('@/lib/money/escrow');
@@ -107,6 +113,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(drizzle?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

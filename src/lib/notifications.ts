@@ -1,3 +1,6 @@
+import { eq } from 'drizzle-orm';
+import { db, type Database } from '@/db';
+import { campaign, notification, payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -39,7 +42,9 @@ export async function notifyDonationConfirmed(params: {
   });
 
   if (notifications.length > 0) {
-    await prisma.notification.createMany({ data: notifications });
+    // One createdAt for the pair, as one insert.
+    const createdAt = new Date();
+    await db.insert(notification).values(notifications.map((row) => ({ ...row, createdAt })));
   }
 }
 
@@ -58,14 +63,13 @@ export async function notifyRegistrationConfirmed(params: {
 }) {
   const { volunteerId, tripSlug, tripTitle, amount } = params;
 
-  await prisma.notification.create({
-    data: {
-      type: 'registration_confirmed',
-      title: 'Registrasi Berhasil',
-      message: `Registrasi Anda untuk "${tripTitle}" sebesar ${formatRupiah(amount)} telah berhasil dikonfirmasi`,
-      userId: volunteerId,
-      link: `/volunteer-trip/${tripSlug}`,
-    },
+  await db.insert(notification).values({
+    type: 'registration_confirmed',
+    title: 'Registrasi Berhasil',
+    message: `Registrasi Anda untuk "${tripTitle}" sebesar ${formatRupiah(amount)} telah berhasil dikonfirmasi`,
+    userId: volunteerId,
+    link: `/volunteer-trip/${tripSlug}`,
+    createdAt: new Date(),
   });
 }
 
@@ -105,44 +109,6 @@ export async function notifyCampaignUpdate(params: {
 }
 
 /**
- * Create notification for a completed payout (formerly "disbursement").
- * Notifies all donors who donated to this campaign.
- *
- * The notification's `type` stays the string "disbursement" -- that value is
- * stored in the database and read back by the inbox UI, so it is external
- * behaviour, not an internal detail this rename touches.
- *
- * Validates: Requirements 17.2, 17.3
- */
-export async function notifyPayout(params: {
-  campaignId: string;
-  campaignTitle: string;
-  amount: number;
-}) {
-  const { campaignId, campaignTitle, amount } = params;
-
-  const donors = await prisma.donation.findMany({
-    where: { campaignId, paymentStatus: 'confirmed', donorId: { not: null } },
-    select: { donorId: true },
-    distinct: ['donorId'],
-  });
-
-  const notifications = donors
-    .filter((d) => d.donorId)
-    .map((d) => ({
-      type: 'disbursement',
-      title: 'Pencairan Dana',
-      message: `Pencairan dana sebesar ${formatRupiah(amount)} dari campaign "${campaignTitle}"`,
-      userId: d.donorId!,
-      link: `/campaign/${campaignId}`,
-    }));
-
-  if (notifications.length > 0) {
-    await prisma.notification.createMany({ data: notifications });
-  }
-}
-
-/**
  * Tell a registered Donor that their payment attempt lapsed (PKS pasal
  * 3.10(1)). A Guest Donor has no inbox, so donorId null creates nothing.
  * Callers invoke it only from the branch that actually moved the Payment out
@@ -159,16 +125,15 @@ export async function notifyPaymentLapsed(params: {
   if (!donorId) return;
 
   const expired = outcome === 'expired';
-  await prisma.notification.create({
-    data: {
-      type: expired ? 'payment_expired' : 'payment_failed',
-      title: expired ? 'Pembayaran Kedaluwarsa' : 'Pembayaran Gagal',
-      message: expired
-        ? `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" kedaluwarsa. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`
-        : `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" gagal. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`,
-      userId: donorId,
-      link: `/campaign/${campaignId}`,
-    },
+  await db.insert(notification).values({
+    type: expired ? 'payment_expired' : 'payment_failed',
+    title: expired ? 'Pembayaran Kedaluwarsa' : 'Pembayaran Gagal',
+    message: expired
+      ? `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" kedaluwarsa. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`
+      : `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" gagal. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`,
+    userId: donorId,
+    link: `/campaign/${campaignId}`,
+    createdAt: new Date(),
   });
 }
 
@@ -203,31 +168,31 @@ export async function notifyRefundCompleted(
  * failure: the Payout is in revision whether or not this row is written.
  */
 export async function notifyPayoutRevision(
-  client: Pick<PrismaClient, 'notification' | 'payout' | 'volunteerTrip'>,
+  client: Pick<Database, 'select' | 'insert'>,
   params: { payoutId: string; userId: string; reason: string },
 ) {
-  const payout = await client.payout.findUnique({
-    where: { id: params.payoutId },
-    select: { volunteerTripId: true, campaign: { select: { slug: true } } },
-  });
+  const [payout] = await client
+    .select({ volunteerTripId: payoutTable.volunteerTripId, campaign: { slug: campaign.slug } })
+    .from(payoutTable)
+    .leftJoin(campaign, eq(campaign.id, payoutTable.campaignId))
+    .where(eq(payoutTable.id, params.payoutId));
   let link = '/akun';
   if (payout?.campaign) {
     link = `/akun/kampanye-saya/${payout.campaign.slug}/pencairan`;
   } else if (payout?.volunteerTripId) {
-    const trip = await client.volunteerTrip.findUnique({
-      where: { id: payout.volunteerTripId },
-      select: { slug: true },
-    });
+    const [trip] = await client
+      .select({ slug: volunteerTrip.slug })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.id, payout.volunteerTripId));
     if (trip) link = `/akun/volunteer-trip/${trip.slug}`;
   }
 
-  await client.notification.create({
-    data: {
-      type: 'payout_revision',
-      title: 'Pencairan Dana Perlu Direvisi',
-      message: `Admin meminta revisi atas pengajuan pencairan dana Anda. Alasan: ${params.reason}`,
-      userId: params.userId,
-      link,
-    },
+  await client.insert(notification).values({
+    type: 'payout_revision',
+    title: 'Pencairan Dana Perlu Direvisi',
+    message: `Admin meminta revisi atas pengajuan pencairan dana Anda. Alasan: ${params.reason}`,
+    userId: params.userId,
+    link,
+    createdAt: new Date(),
   });
 }
