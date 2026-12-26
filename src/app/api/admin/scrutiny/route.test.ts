@@ -129,6 +129,27 @@ describe.skipIf(!TEST_DATABASE_URL)('GET /api/admin/scrutiny -- against real Pos
     ]);
   });
 
+  it('answers at most 100 markers of each kind, dropping the oldest', async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 8, 1, 0, n));
+    for (let n = 0; n <= 100; n += 1) {
+      await add(`c-${n}`, `c-${n}`);
+      await addDonation(world.db, `d-${n}`, `c-${n}`, {}, []);
+    }
+    const numbers = Array.from({ length: 101 }, (_, n) => n);
+    await world.db.insert(campaignAuditMarker).values(
+      numbers.map((n) => ({ campaignId: `c-${n}`, cumulativeGross: 2, threshold: 1, placedAt: at(n) })),
+    );
+    await world.db.insert(donationReviewMarker).values(
+      numbers.map((n) => ({ donationId: `d-${n}`, campaignId: `c-${n}`, amount: 2, threshold: 1, flaggedAt: at(n) })),
+    );
+
+    const body = await (await get()).json();
+
+    const newest = numbers.slice(1).reverse().map((n) => `c-${n}`);
+    expect(body.auditMarkers.map((m: { campaignId: string }) => m.campaignId)).toEqual(newest);
+    expect(body.donationReviewMarkers.map((m: { campaignId: string }) => m.campaignId)).toEqual(newest);
+  });
+
   it('lists the Fundraisers already at their Active Campaign limit, and leaves the ones below it out', async () => {
     await atLimit();
 

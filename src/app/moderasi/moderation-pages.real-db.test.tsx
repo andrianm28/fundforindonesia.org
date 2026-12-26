@@ -267,4 +267,17 @@ describe.skipIf(!TEST_DATABASE_URL)('moderation and oversight screens -- against
     expect(await open('tok-anonim')).toMatchObject({ wakifName: 'Wakif anonim', nazhirName: '' });
     await expect(open('tok-hilang')).rejects.toThrow('NEXT_NOT_FOUND');
   });
+
+  // Last in the file: it adds Campaigns the counts above do not expect.
+  it('stops the Admin list at the 50 newest Campaigns', async () => {
+    for (let n = 1; n <= 48; n += 1) {
+      await addCampaign(world.db, `isi-${n}`, `Isian ${n}`, { createdAt: new Date('2026-10-01T00:00:00Z') });
+    }
+
+    const html = renderToStaticMarkup(await AdminCampaignsPage());
+
+    expect(html).toContain('(50 kampanye)');
+    expect(html).toContain('Atap Sekolah Lain');
+    expect(html).not.toContain('Jembatan Selesai');
+  });
 });

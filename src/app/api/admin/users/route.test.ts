@@ -113,8 +113,9 @@ describe.skipIf(!TEST_DATABASE_URL)("GET /api/admin/users -- against real Postgr
     expect((await (await ask("?search=bud")).json()).pagination.total).toBe(1);
   });
 
-  it.each(["a_b", "b%c", "c\\d"])("takes %s in a name search literally", async (search) => {
-    expect(await found(`?search=${encodeURIComponent(search)}`)).toEqual(["u3"]);
+  it("keeps % and _ in a name search as wildcards, as Prisma's contains did", async () => {
+    expect(await found("?search=s_r")).toEqual(["u1"]);
+    expect(await found("?search=s%25r")).toEqual(["u1"]);
   });
 
   it.each(["?page=x", "?limit=x"])("fails %s rather than answering every account", async (query) => {

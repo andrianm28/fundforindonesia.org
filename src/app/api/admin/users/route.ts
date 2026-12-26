@@ -27,7 +27,7 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
   const where = isAddress
     ? whereLookup("user", lookupUserEmail(search.trim()))
     : search
-      ? ilike(user.name, `%${search.replace(/[\\%_]/g, "\\$&")}%`)
+      ? ilike(user.name, `%${search}%`)
       : undefined;
 
   // A page or limit that is not a number fails the request, as it did with
