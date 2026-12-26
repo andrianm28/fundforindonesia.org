@@ -4,7 +4,7 @@ import { db } from '@/db';
 import { refusalResponse } from '@/lib/refusal-response';
 import { liftTripSuspension, suspendTrip } from '@/lib/volunteer/trip';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 
 /**
  * Suspension of a Volunteer Trip as a resource, like a Campaign's

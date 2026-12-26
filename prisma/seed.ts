@@ -16,7 +16,7 @@ import {
   user as userTable,
   userAssignment,
 } from '@/db/schema';
-import { Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus } from '@/db/enums';
 import { hashPassword } from '@/lib/password-hash';
 import { PASSWORD_HASH_COST } from '@/lib/password-hash-cost';
 import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';

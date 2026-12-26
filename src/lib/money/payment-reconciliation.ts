@@ -3,7 +3,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import type { Database } from '@/db';
 import type { DrizzleWriter } from '@/db/reader';
 import { chargeWriteFailure, webhookEvent } from '@/db/schema';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { PaymentStatus } from '@/db/enums';
 import {
   WebhookEventNotFoundError,
   WebhookEventNotOpenError,

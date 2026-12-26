@@ -10,7 +10,7 @@ import { resolveActivePaymentProvider } from '@/lib/payments/active-provider';
 import { canonicalPaymentProviderName } from '@/lib/payments/provider-names';
 import { safePaymentLink } from '@/lib/payments/payment-link';
 import { PROVIDER_METHOD_FOR } from '@/lib/volunteer/payment-method';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { PaymentStatus } from '@/db/enums';
 import { publicUrl } from '@/lib/public-url';
 import { registrationResultPath, signRegistrationResultToken } from '@/lib/money/registration-result-token';
 import { refusalResponse } from '@/lib/refusal-response';

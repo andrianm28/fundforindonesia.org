@@ -4,7 +4,7 @@ import GoogleProvider from "next-auth/providers/google";
 import { isGoogleConfigured } from "@/lib/auth-providers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { buildAuthAdapter } from "@/lib/auth-adapter";
 import { isRemoteProviderPicture, providerPicture } from "@/lib/provider-picture";
 import { clientAddress } from "@/lib/client-ip";

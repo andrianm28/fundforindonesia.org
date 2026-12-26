@@ -3,7 +3,7 @@ import { db } from '@/db';
 import { campaignTransfer } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminCampaignTransferDecisionForm } from '@/components/admin/AdminCampaignTransferDecisionForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

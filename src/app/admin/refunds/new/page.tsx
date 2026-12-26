@@ -3,8 +3,8 @@ import { db } from '@/db';
 import { campaign as campaignTable, donation as donationTable, payment as paymentTable, receipt as receiptTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminRefundCreateForm } from '@/components/admin/AdminRefundCreateForm';
-import type { Kind } from '@/generated/prisma/client';
-import { Assignment } from "@/generated/prisma/client";
+import type { Kind } from '@/db/enums';
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';

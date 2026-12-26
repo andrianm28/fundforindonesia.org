@@ -2,7 +2,7 @@ import Link from "next/link";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { campaign as campaignTable, user, verificationRequest } from "@/db/schema";
-import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
+import { Assignment, VerificationOutcome } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function ModerasiCampaignsPage() {

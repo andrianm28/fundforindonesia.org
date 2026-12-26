@@ -5,7 +5,7 @@ import { db } from '@/db';
 import { payment, refund as refundTable, registration, volunteerBatch, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { completeRefund } from '@/lib/money/refunds';
 

@@ -3,7 +3,7 @@ import type { Database } from '@/db';
 import { anyOf } from '@/db/any-of';
 import { campaign as campaignTable, campaignStatusChange, ledgerEntry } from '@/db/schema';
 import { transactionWithin } from '@/db/transaction-limits';
-import { CampaignStatus } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/db/enums';
 import { effectiveStatus } from '@/lib/campaign-lifecycle';
 
 /**

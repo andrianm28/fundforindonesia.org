@@ -1,7 +1,7 @@
 import { db } from '@/db';
 import { resolveSiteSettings, type SiteSettingKey } from '@/lib/site-settings';
 import { AdminSiteSettingForm } from '@/components/admin/AdminSiteSettingForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

@@ -8,7 +8,7 @@ import { campaignDetail, latestSuspensionReason, pendingVerificationRequestId } 
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
-import { CampaignStatus } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/db/enums';
 import { donationBlock, effectiveStatus } from '@/lib/campaign-lifecycle';
 import {
   lockAndLoadCampaignDrizzle,

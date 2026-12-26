@@ -1,4 +1,4 @@
-import { Assignment, StatusChangeCapacity } from "@/generated/prisma/client";
+import { Assignment, StatusChangeCapacity } from "@/db/enums";
 import { DomainError, type CapacityErrorCode } from "./domain-errors";
 
 /**

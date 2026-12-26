@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Database } from "@/db";
 import { fundraisingPermit, kindAuthorisation, partnerOrganisation } from "@/db/schema";
-import type { Kind } from "@/generated/prisma/client";
+import type { Kind } from "@/db/enums";
 import {
   CollectingEntityNotEligibleError,
   CollectingEntityRequiredError,

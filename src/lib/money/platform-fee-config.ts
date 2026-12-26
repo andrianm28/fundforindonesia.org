@@ -2,7 +2,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { Database } from '@/db';
 import type { DrizzleReader } from '@/db/reader';
 import { platformFeeRule, platformFeeThreshold } from '@/db/schema';
-import type { Kind, PlatformFeeScope } from '@/generated/prisma/client';
+import type { Kind, PlatformFeeScope } from '@/db/enums';
 import { BPS_DENOMINATOR, type PercentBps } from './platform-fee';
 
 /**

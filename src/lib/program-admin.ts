@@ -1,7 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import type { Database } from '@/db';
 import { program } from '@/db/schema';
-import type { Program } from '@/generated/prisma/client';
+import type { Program } from '@/db/rows';
 import {
   cleanCommon,
   InvalidProgramInputError,

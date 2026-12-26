@@ -3,7 +3,7 @@ import type { Database } from '@/db';
 import { campaignCards } from '@/db/campaign-cards';
 import type { DrizzleReader } from '@/db/reader';
 import { campaign, campaignFeature, donation, prayer, prayerHighlight, user } from '@/db/schema';
-import { CampaignFeatureKind } from '@/generated/prisma/client';
+import { CampaignFeatureKind } from '@/db/enums';
 import { publicPrayerCondition } from '@/lib/prayer-moderation';
 
 /**

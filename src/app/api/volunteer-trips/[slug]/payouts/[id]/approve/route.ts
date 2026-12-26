@@ -4,7 +4,7 @@ import { db } from '@/db';
 import { payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { approvePayout } from '@/lib/money/payouts';
 

@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { anyOf } from '@/db/any-of';
 import type { DrizzleWriter } from '@/db/reader';
 import { campaign, ledgerEntry } from '@/db/schema';
-import type { Kind } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
 
 /**
  * Rekap keuangan per periode x Kind x Campaign (ticket 79; PRD section 9,

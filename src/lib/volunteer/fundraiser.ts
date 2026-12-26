@@ -1,5 +1,5 @@
 import type { DrizzleReader } from '@/db/reader';
-import type { VolunteerBatchStatus, VolunteerTripStatus } from '@/generated/prisma/client';
+import type { VolunteerBatchStatus, VolunteerTripStatus } from '@/db/enums';
 import { liveRegistrationCondition, TRIP_EDITABLE_STATUSES } from './trip';
 
 /**

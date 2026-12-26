@@ -8,7 +8,7 @@ import {
   payout as payoutTable,
   payoutBalanceCheck as payoutBalanceCheckTable,
 } from '@/db/schema';
-import type { PayoutStatus } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
 import { campaignBalance, tripBalance, MAX_RUPIAH_AMOUNT, payoutInstructedLegs, payoutCompletedLegs, postTransaction, reverseEntriesLegs, type LedgerSubject } from './ledger';
 import { currentSandboxStamp, requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { Assignment, CampaignFeatureKind } from '@/generated/prisma/client';
+import { Assignment, CampaignFeatureKind } from '@/db/enums';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { getServerSession } from '@/lib/auth';
 import { db } from '@/db';

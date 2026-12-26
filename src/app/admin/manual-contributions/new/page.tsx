@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign as campaignTable, program as programTable } from '@/db/schema';
 import { AdminManualContributionCreateForm } from '@/components/admin/AdminManualContributionCreateForm';
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';

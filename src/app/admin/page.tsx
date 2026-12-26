@@ -1,7 +1,7 @@
 import { count } from "drizzle-orm";
 import { db } from "@/db";
 import { campaign, donation, user } from "@/db/schema";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function AdminDashboardPage() {

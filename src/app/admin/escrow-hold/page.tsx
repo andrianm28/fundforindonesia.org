@@ -4,7 +4,7 @@ import { escrowHoldSetting } from '@/db/schema';
 import { AdminEscrowHoldForm } from '@/components/admin/AdminEscrowHoldForm';
 import { ESCROW_HOLD_DAYS } from '@/lib/money/escrow';
 import { MAX_ESCROW_HOLD_DAYS, MIN_ESCROW_HOLD_DAYS } from '@/lib/money/escrow-hold-config';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

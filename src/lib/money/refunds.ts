@@ -12,7 +12,7 @@ import {
   volunteerBatch,
 } from '@/db/schema';
 import { transactionWithin } from '@/db/transaction-limits';
-import { Kind, type RefundStatus } from '@/generated/prisma/client';
+import { Kind, type RefundStatus } from '@/db/enums';
 import { OwnSubjectConflictError } from '@/lib/capacity';
 import { lockAndLoad, requireNotOwnerAsAdmin } from '@/lib/subject-guard';
 import { requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';

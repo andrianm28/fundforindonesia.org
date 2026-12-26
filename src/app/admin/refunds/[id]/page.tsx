@@ -13,7 +13,7 @@ import { isDonorInitiatedRefund } from '@/lib/money/donor-refunds';
 import { AdminRefundApproveForm } from '@/components/admin/AdminRefundApproveForm';
 import { AdminRefundCompleteForm } from '@/components/admin/AdminRefundCompleteForm';
 import { AdminRefundResolveForm } from '@/components/admin/AdminRefundResolveForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

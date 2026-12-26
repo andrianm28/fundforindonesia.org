@@ -5,7 +5,7 @@ import { donationsEnabled } from '@/lib/donations';
 import { resolveOperations, type OperationsHistoryEntry } from '@/lib/operations';
 import { AdminOperationsForm } from '@/components/admin/AdminOperationsForm';
 import { AdminZakatSettingsForm } from '@/components/admin/AdminZakatSettingsForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

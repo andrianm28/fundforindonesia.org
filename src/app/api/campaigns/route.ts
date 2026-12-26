@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign as campaignTable, user } from '@/db/schema';
-import { CampaignStatus, type Kind } from '@/generated/prisma/client';
+import { CampaignStatus, type Kind } from '@/db/enums';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';

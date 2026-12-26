@@ -2,7 +2,7 @@ import { count, eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { insertWithContact, updateWithContactReturning, type ContactInsert, type ContactRow } from '@/db/contact-writes';
 import { donation as donationTable, payment } from '@/db/schema';
-import type { Kind } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
 import type { ChargeResult, PaymentMethod, PaymentProvider } from '@/lib/payments';
 import { chargeDonation, type ChargeDonationResult } from '@/lib/money/donation-charge';
 

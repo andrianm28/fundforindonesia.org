@@ -8,7 +8,7 @@ import {
   StatusChangeCapacity,
   VolunteerTripStatus,
   type Kind,
-} from "@/generated/prisma/client";
+} from "@/db/enums";
 import {
   CampaignLifecycleError,
   CollectingEntityNotEditableError,

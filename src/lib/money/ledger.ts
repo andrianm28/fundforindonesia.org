@@ -3,7 +3,7 @@ import { and, eq, inArray, sum } from 'drizzle-orm';
 import { isUniqueViolation } from '@/db/errors';
 import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
 import { ledgerEntry } from '@/db/schema';
-import type { LedgerAccount, LedgerDirection } from '@/generated/prisma/client';
+import type { LedgerAccount, LedgerDirection } from '@/db/enums';
 import { MERCHANT_ENTITIES, type MerchantEntity } from '@/lib/payments/merchant';
 
 /**

@@ -2,8 +2,8 @@ import { desc } from 'drizzle-orm';
 import { db } from '@/db';
 import { platformFeeRule, platformFeeThreshold } from '@/db/schema';
 import { AdminPlatformFeeForm } from '@/components/admin/AdminPlatformFeeForm';
-import type { Kind } from '@/generated/prisma/client';
-import { Assignment } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

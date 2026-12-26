@@ -9,7 +9,7 @@ import {
   type FinanceRecap,
 } from '@/lib/money/finance-recap';
 import { FINANCE_RECAP_HEADERS, NO_CAMPAIGN_LABEL } from '@/lib/money/finance-recap-csv';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: it reads the ledger, which changes with every Payment.

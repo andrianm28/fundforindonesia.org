@@ -24,8 +24,8 @@ import {
   VerificationOutcome,
   VerificationRequestKind,
   type Kind,
-  type Prisma,
-} from "@/generated/prisma/client";
+} from "@/db/enums";
+import type { JsonValue } from "@/db/rows";
 import {
   collectingEntityBlock,
   type CollectingEntityBlock,
@@ -557,7 +557,7 @@ export type VerificationRequestState = {
   /** Null on an AMOUNT_REVIEW: the System raises that one, no person submits it. */
   submittedById: string | null;
   submittedAt: Date;
-  checklist: Prisma.JsonValue;
+  checklist: JsonValue;
   outcome: VerificationOutcome;
   reason: string | null;
   decidedById: string | null;
@@ -565,7 +565,7 @@ export type VerificationRequestState = {
   isFirst: boolean;
   kind: VerificationRequestKind;
   /** The Gross and threshold behind an AMOUNT_REVIEW; null on the other kinds. */
-  raisedByAmount: Prisma.JsonValue;
+  raisedByAmount: JsonValue;
 };
 
 export type SubmissionResult = LifecycleResult & { verificationRequest: VerificationRequestState };

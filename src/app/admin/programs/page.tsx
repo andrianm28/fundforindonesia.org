@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { db } from '@/db';
 import { listAdminPrograms } from '@/lib/program-admin';
 import { parseSector, SECTORS, SECTOR_LABEL } from '@/lib/programs';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

@@ -13,7 +13,7 @@ import {
 } from '@/db/schema';
 import type { MerchantEntity } from '@/lib/payments/merchant';
 import { readDonationGuestEmail, readUserEmail } from '@/lib/contact-fields';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { PaymentStatus } from '@/db/enums';
 import {
   getPaymentProvider,
   PaymentProviderNotConfiguredError,

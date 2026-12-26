@@ -1,5 +1,5 @@
 import { PartnerOrganisationRegister } from "./PartnerOrganisationRegister";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 /** The Verifier's Partner Organisation and Fundraising Permit register (prd-compliance 10). */
