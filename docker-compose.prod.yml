@@ -192,7 +192,7 @@ services:
         max-file: "5"
 
   # One-off: `docker compose --profile migrate run --rm migrate`. Runs
-  # `prisma migrate deploy` from the migrate target of the same Dockerfile and
+  # scripts/migrate.mjs from the migrate target of the same Dockerfile and
   # commit as the app, and exits.
   migrate:
     image: ghcr.io/andrianm28/fundforindonesia.org@${MIGRATE_DIGEST:?set MIGRATE_DIGEST}

@@ -79,7 +79,7 @@ run_build() {
 
 run_migrations() {
   local_database fresh
-  npx prisma migrate deploy
+  node scripts/migrate.mjs
   local diff_sql
   diff_sql="$(npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script)"
   if ! printf '%s' "$diff_sql" | grep -q "This is an empty migration"; then

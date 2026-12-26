@@ -128,10 +128,11 @@ done and CI is green.
   that needs all three and fails if any did not succeed. Branch protection
   and `ci/deploy-gate.sh` match that name, so never rename it.
 - **build**: `next build` succeeds with placeholder env.
-- **migrations**: every migration applies to an empty Postgres 16, and
-  `prisma migrate diff` against `prisma/schema.prisma` is empty afterwards. A
+- **migrations**: `scripts/migrate.mjs` applies every migration to an empty
+  Postgres, and `prisma migrate diff` against `prisma/schema.prisma` is empty afterwards. A
   schema change without a matching migration fails here. Fix it by adding or
-  correcting the migration, never by editing an applied one.
+  correcting the migration, never by editing an applied one. How to write
+  one: "Menulis migrasi baru" in `README.md`.
 - **ratchet**: the `tsc` and lint error counts are at or below
   `ci/baselines.json`. The repo carries old errors, and the baselines only ever
   go down: raising one hides new errors. When the job fails, fix the new
@@ -153,7 +154,7 @@ done and CI is green.
 
 `.github/workflows/cd.yml` adds one more job. On a PR it runs only when the
 Dockerfile, `.dockerignore`, `package.json`, `package-lock.json`, `prisma/`,
-`prisma.config.ts`, `next.config.mjs`, `.trivyignore` or a workflow changes;
+`scripts/migrate.mjs`, `prisma.config.ts`, `next.config.mjs`, `.trivyignore` or a workflow changes;
 otherwise `image` is skipped and shows as skipped, which counts as passing
 (decided by the small `image scope` job, not a workflow `paths:` filter, which
 would leave the check missing). Every push to `main` always builds it:

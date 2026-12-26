@@ -93,7 +93,7 @@ if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
 npx prisma generate > /dev/null
 
 echo "== Migrations"
-npx prisma migrate deploy
+node scripts/migrate.mjs
 
 if [ ! -f "$STATE/seeded" ]; then
   echo "== Demo seed (prisma/seed.ts; every seeded account's password is password123)"
