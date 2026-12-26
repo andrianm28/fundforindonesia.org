@@ -283,8 +283,13 @@ fi
 # plaintext is still there, clear the sealed columns on those rows and run the
 # backfill again under a single key id.
 #
-# Run it against the same DATABASE_URL, from a checkout of this release, with
-# the production .env loaded:
+# The script is no longer in the tree. Production is past that migration only if
+# `migrate.mjs status` (the migrate image) lists
+# 20260930010000_drop_contact_plaintext under "applied". If it does not, run the
+# backfill from the last commit on main that has it,
+# 8aa57ddd7df4ce2c8106fc39da3e5cfeb11eecfa: check that commit out, run
+# `npm ci && npx prisma generate`, then, against the same DATABASE_URL with the
+# production .env loaded:
 #
 #   npx tsx prisma/backfill-contact-fields.ts
 #

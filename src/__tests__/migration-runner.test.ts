@@ -67,6 +67,39 @@ describe('how a migration file is sent', () => {
   });
 });
 
+describe('what Prisma sends for files at the edge of the splitter (probed on 7.10.1)', () => {
+  it('ends a line comment at a carriage return as well as a newline', () => {
+    const sql = '-- note\rCREATE TABLE a (i int);\rCREATE TABLE b (i int);';
+    expect(planQueries(sql)).toEqual(['-- note\rCREATE TABLE a (i int);', '\rCREATE TABLE b (i int);']);
+    expect(planQueries('CREATE TABLE a (i int);\n-- x\rCREATE TABLE b (i int);')).toHaveLength(2);
+  });
+
+  it('reads a dollar quote whose tag has non-ASCII letters', () => {
+    const pieces = ['CREATE FUNCTION f() RETURNS int AS $é$ SELECT 1; $é$ LANGUAGE sql;', '\nSELECT 2;'];
+    expect(planQueries(pieces.join(''))).toEqual(pieces);
+    // A "$" inside a non-ASCII identifier opens nothing.
+    expect(planQueries('SELECT 1 AS é$a$;\nSELECT 2;')).toHaveLength(2);
+  });
+
+  it.each([
+    ['comment', 'CREATE TABLE a (i int);\n/* oops'],
+    ['nested comment', 'CREATE TABLE a (i int);\n/* /* */ oops'],
+    ['string', "CREATE TABLE a (i int);\n'oops"],
+    ['quoted identifier', 'CREATE TABLE a (i int);\n"oops'],
+    ['dollar quote', 'CREATE TABLE a (i int);\n$x$ oops;'],
+  ])('sends a file with an unterminated %s whole', (_, sql) => {
+    expect(planQueries(sql)).toEqual([sql]);
+  });
+
+  it.each([
+    'CREATE RULE r AS ON INSERT TO a DO (INSERT INTO b VALUES (1); INSERT INTO b VALUES (2));',
+    'CREATE OR REPLACE RULE r AS ON INSERT TO a DO ALSO NOTHING;',
+  ])('sends a file with a rule whole', (rule) => {
+    const sql = `CREATE TABLE a (i int);\nCREATE TABLE b (i int);\n-- x\n${rule}`;
+    expect(planQueries(sql)).toEqual([sql]);
+  });
+});
+
 describe('the URL', () => {
   const url = (query: string) => connectionSettings(`postgresql://localhost:5432/db${query}`);
 
@@ -240,6 +273,31 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
     expect((await db.rows(history))[0].logs).toContain('nope');
   });
 
+  it.each([
+    ['BEGIN without COMMIT', 'BEGIN;\nCREATE TABLE a (i int);'],
+    ['COMMIT AND CHAIN', 'BEGIN;\nCREATE TABLE a (i int);\nROLLBACK AND CHAIN;'],
+  ])('fails a file that leaves a transaction open (%s), stores that, and applies nothing later', async (_, sql) => {
+    const db = await database();
+    const dir = directory({ '1_a': sql, '2_b': 'CREATE TABLE b (i int);' });
+
+    await expect(migrate({ url: db.url, dir })).rejects.toThrow(/Migration 1_a failed[\s\S]*transaction open/);
+    expect(await db.rows("SELECT to_regclass('a') AS a, to_regclass('b') AS b")).toEqual([{ a: null, b: null }]);
+    const rows = await db.rows(history);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ migration_name: '1_a', finished: false, applied_steps_count: 0 });
+    expect(rows[0].logs).toContain('transaction open');
+    await expect(migrate({ url: db.url, dir })).rejects.toThrow(/P3009.*1_a/);
+  });
+
+  it('fails a file that ends in an unterminated comment, applying none of it', async () => {
+    const db = await database();
+    const dir = directory({ '1_a': 'CREATE TABLE a (i int);\n/* oops' });
+
+    await expect(migrate({ url: db.url, dir })).rejects.toThrow(/42601[\s\S]*unterminated/);
+    expect(await db.rows("SELECT to_regclass('a') AS a")).toEqual([{ a: null }]);
+    expect((await db.rows(history))[0]).toMatchObject({ finished: false });
+  });
+
   it('applies a DO file in one transaction, and others statement by statement', async () => {
     const db = await database();
     const dir = directory({
@@ -288,14 +346,31 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
     expect(LOCK_ID).toBe(72707369);
   });
 
-  it('refuses a migration that was applied and is gone from the tree', async () => {
+  it('refuses to apply onto a database holding a migration that is gone from the tree', async () => {
     const db = await database();
     const dir = directory({ '1_a': 'CREATE TABLE a (i int);', '2_b': 'CREATE TABLE b (i int);' });
     await migrate({ url: db.url, dir });
     rmSync(join(dir, '1_a'), { recursive: true });
+    add(dir, '3_c', 'CREATE TABLE c (i int);');
 
     await expect(migrate({ url: db.url, dir })).rejects.toThrow(/not in this tree: 1_a/);
+    expect(await db.rows("SELECT to_regclass('c') AS c")).toEqual([{ c: null }]);
     expect((await status({ url: db.url, dir })).missing).toEqual(['1_a']);
+  });
+
+  // A rollback must not be blocked: Prisma lets both pass with nothing pending.
+  it('warns, unmistakably, about applied migrations this tree lacks when nothing is pending', async () => {
+    const db = await database();
+    const dir = directory({ '1_a': 'CREATE TABLE a (i int);', '2_b': 'CREATE TABLE b (i int);', '3_c': 'CREATE TABLE c (i int);' });
+    await migrate({ url: db.url, dir });
+    rmSync(join(dir, '1_a'), { recursive: true });
+    rmSync(join(dir, '3_c'), { recursive: true });
+    const lines: string[] = [];
+
+    expect(await migrate({ url: db.url, dir, log: (line) => lines.push(line) })).toEqual([]);
+    const output = lines.join('\n');
+    expect(output).toContain('!!! WARNING: THE DATABASE HAS 2 APPLIED MIGRATION(S) THAT THIS RELEASE DOES NOT HAVE !!!');
+    expect(output).toContain('!!!   1_a\n!!!   3_c');
   });
 
   it('redeploys an older release onto a newer database, but never applies onto a history it does not know', async () => {
@@ -306,7 +381,7 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
     const lines: string[] = [];
 
     expect(await migrate({ url: db.url, dir, log: (line) => lines.push(line) })).toEqual([]);
-    expect(lines.join('\n')).toContain('ahead of this release by 1 migration(s): 3_c');
+    expect(lines.join('\n')).toContain('THE DATABASE HAS 1 APPLIED MIGRATION(S)');
 
     add(dir, '2_b', 'CREATE TABLE b (i int);');
     await expect(migrate({ url: db.url, dir })).rejects.toThrow(/not in this tree: 3_c/);
@@ -378,6 +453,35 @@ describe.skipIf(!DATABASE_URL)('the migration runner on a real database', () => 
       { schemaname: 'other' },
       { schemaname: 'other' },
     ]);
+  });
+
+  // Without ?schema= the tables go where the connection's search_path says.
+  it('finds its own history again when the connection is not on the public schema', async () => {
+    const db = await database();
+    await db.client.query('CREATE SCHEMA other');
+    await db.client.query(`ALTER DATABASE "${db.name}" SET search_path = other`);
+    const dir = directory({ '1_a': 'CREATE TABLE a (i int);' });
+
+    expect(await migrate({ url: db.url, dir })).toEqual(['1_a']);
+    expect(await migrate({ url: db.url, dir })).toEqual([]);
+    expect(await status({ url: db.url, dir })).toMatchObject({ applied: ['1_a'], pending: [] });
+    expect(await db.rows("SELECT schemaname FROM pg_tables WHERE tablename IN ('a', '_prisma_migrations')")).toEqual([
+      { schemaname: 'other' },
+      { schemaname: 'other' },
+    ]);
+  });
+
+  // An empty schema earlier on the search_path must not read as an empty database.
+  it('keeps to the schema that holds the history when another comes first on the search_path', async () => {
+    const db = await database();
+    const dir = directory({ '1_a': 'CREATE TABLE a (i int);' });
+    await migrate({ url: db.url, dir });
+    await db.client.query('CREATE SCHEMA first');
+    await db.client.query(`ALTER DATABASE "${db.name}" SET search_path = first, public`);
+    add(dir, '2_b', 'CREATE TABLE b (i int);');
+
+    expect(await migrate({ url: db.url, dir })).toEqual(['2_b']);
+    expect(await db.rows("SELECT schemaname FROM pg_tables WHERE tablename = 'b'")).toEqual([{ schemaname: 'public' }]);
   });
 
   it('as a command, exits non-zero without printing the URL or the password', async () => {

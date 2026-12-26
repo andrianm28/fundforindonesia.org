@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { CANONICAL_PUBLIC_URL } from "@/lib/public-url";
 
 /**
@@ -64,16 +66,38 @@ describe("Dockerfile", () => {
     expect(hardcoded).toEqual([]);
   });
 
-  it("has a migrate target that runs the migration runner as a non-root user, with only pg at the locked version", () => {
+  it("has a migrate target that runs the migration runner as a non-root user, with only pg's tree from the lock", () => {
     const migrate = stage("migrate");
     expect(migrate).toContain("COPY --chown=node:node scripts/migrate.mjs ./scripts/");
     expect(migrate).toContain("COPY --chown=node:node prisma/migrations ./prisma/migrations");
     expect(migrate).toContain("USER node");
     expect(migrate).toContain('CMD ["node", "scripts/migrate.mjs"]');
-    const install = migrate.filter((l) => /npm install/.test(l)).join("\n");
-    expect(install).toContain('packages["node_modules/pg"].version');
-    // Flags, then pg and nothing else.
-    expect(install).toMatch(/npm install(\s+--[\w-]+)*\s+pg@\$version\s+&&/);
+    const install = migrate.filter((l) => /\bnpm (install|ci|i)\b/.test(l)).join("\n");
+    expect(migrate).toContain("COPY package-lock.json scripts/pg-lock.mjs /tmp/");
+    expect(install).toMatch(/node \/tmp\/pg-lock\.mjs \/tmp\/package-lock\.json \/app\s+&& npm ci /);
+    // Nothing is resolved afresh: no `npm install`, no package named.
+    expect(install).not.toMatch(/\bnpm (install|i)\b|\bpg@/);
+  });
+
+  it("cuts the lock down to pg's whole tree, at the locked versions and hashes", () => {
+    const out = mkdtempSync(join(tmpdir(), "pg-lock-"));
+    try {
+      execFileSync(process.execPath, ["scripts/pg-lock.mjs", "package-lock.json", out]);
+      const read = (file: string) => JSON.parse(readFileSync(join(out, file), "utf8"));
+      const locked = JSON.parse(readFileSync("package-lock.json", "utf8")).packages;
+      const { packages } = read("package-lock.json");
+      const paths = Object.keys(packages).filter(Boolean);
+
+      for (const path of paths) expect(packages[path]).toEqual(locked[path]);
+      // Direct, transitive and optional dependencies.
+      for (const name of ["pg", "pg-types", "postgres-interval", "xtend", "pg-cloudflare"]) {
+        expect(paths).toContain(`node_modules/${name}`);
+      }
+      expect(paths).not.toContain("node_modules/next");
+      expect(read("package.json").dependencies).toEqual({ pg: locked["node_modules/pg"].version });
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 
   // Ticket 14: an `npm install` in the runner reifies the whole dependency

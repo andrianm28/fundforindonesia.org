@@ -94,21 +94,22 @@ RUN cp -r public .next/standalone/public \
 # runs scripts/migrate.mjs (ADR 0029) against $DATABASE_URL and exits: the
 # migrations in prisma/migrations, recorded in `_prisma_migrations` as
 # `prisma migrate deploy` recorded them. The runner has one dependency, `pg`,
-# installed here alone at the exact version package-lock.json pins, so it
-# migrates with the same driver the app was built and CI-tested with.
+# installed here alone: `npm ci` on package-lock.json cut down to pg's own tree
+# (scripts/pg-lock.mjs), so it and everything under it are the versions the app
+# was built and CI-tested with.
 FROM node:26.13.1-alpine AS migrate
 WORKDIR /app
 
-COPY package-lock.json /tmp/package-lock.json
+COPY package-lock.json scripts/pg-lock.mjs /tmp/
 # ALPINE_PATCH_DATE: see the runner stage.
 ARG ALPINE_PATCH_DATE=""
-RUN version="$(node -p 'require("/tmp/package-lock.json").packages["node_modules/pg"].version')" \
-    && npm install --no-save --no-package-lock --no-audit --no-fund pg@$version \
+RUN node /tmp/pg-lock.mjs /tmp/package-lock.json /app \
+    && npm ci --no-audit --no-fund \
     && npm cache clean --force \
     && apk upgrade --no-cache \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-    && rm /tmp/package-lock.json
+    && rm /tmp/package-lock.json /tmp/pg-lock.mjs
 
 # --chown for the same reason the runner chowns public/: COPY keeps the build
 # context's modes, and a checkout that is drwxrwx--- would leave the

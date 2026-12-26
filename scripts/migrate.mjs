@@ -41,10 +41,15 @@ export const CREATE_TABLE = `CREATE TABLE _prisma_migrations (
 /** A failure whose message is safe to print. */
 export class MigrateError extends Error {}
 
+// Postgres counts every non-ASCII character as an identifier letter.
+const IDENT = /[\w$\u0080-\uffff]/;
+const DOLLAR_TAG = /^\$([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/;
+
 /**
  * Splits a script at its top-level semicolons. Each piece keeps the comments
  * and blank lines before its statement. `words` is the piece's code with
- * comments, strings and quoted identifiers blanked.
+ * comments, strings and quoted identifiers blanked. `unterminated` is true when
+ * a comment or a quote is still open at the end.
  */
 function scan(sql) {
   const pieces = [];
@@ -52,7 +57,9 @@ function scan(sql) {
   let words = "";
   let depth = 0;
   let i = 0;
+  let unterminated = false;
   const skipTo = (end) => {
+    if (end === -1) unterminated = true;
     i = end === -1 ? sql.length : end;
     words += " ";
   };
@@ -60,8 +67,9 @@ function scan(sql) {
     const c = sql[i];
     const next = sql[i + 1];
     if (c === "-" && next === "-") {
-      const eol = sql.indexOf("\n", i);
-      skipTo(eol === -1 ? -1 : eol);
+      let eol = i + 2;
+      while (eol < sql.length && sql[eol] !== "\n" && sql[eol] !== "\r") eol++;
+      skipTo(eol);
     } else if (c === "/" && next === "*") {
       let level = 1;
       let j = i + 2;
@@ -72,9 +80,9 @@ function scan(sql) {
           j += 2;
         } else j++;
       }
-      skipTo(j);
+      skipTo(level > 0 ? -1 : j);
     } else if (c === "'" || c === '"') {
-      const escapes = c === "'" && /(^|[^\w$])[eE]$/.test(sql.slice(Math.max(0, i - 2), i));
+      const escapes = c === "'" && /[eE]/.test(sql[i - 1] ?? "") && !IDENT.test(sql[i - 2] ?? "");
       let j = i + 1;
       while (j < sql.length) {
         if (escapes && sql[j] === "\\") j += 2;
@@ -82,9 +90,9 @@ function scan(sql) {
         else if (sql[j] === c) break;
         else j++;
       }
-      skipTo(j + 1);
-    } else if (c === "$" && !/[\w$]/.test(sql[i - 1] ?? "")) {
-      const tag = sql.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)?.[0];
+      skipTo(j < sql.length ? j + 1 : -1);
+    } else if (c === "$" && !IDENT.test(sql[i - 1] ?? "")) {
+      const tag = sql.slice(i).match(DOLLAR_TAG)?.[0];
       if (tag) {
         const close = sql.indexOf(tag, i + tag.length);
         skipTo(close === -1 ? -1 : close + tag.length);
@@ -106,7 +114,7 @@ function scan(sql) {
   }
   // What follows the last semicolon is a statement only if it has code.
   if (words.trim()) pieces.push({ text: sql.slice(start), words });
-  return pieces;
+  return { pieces, unterminated };
 }
 
 /**
@@ -115,11 +123,14 @@ function scan(sql) {
  * tests/support/prisma-migrate-recording.json): one simple query per statement,
  * each committing on its own unless the file says BEGIN. A file Prisma's SQL
  * parser cannot read is sent whole, in one query and so one implicit
- * transaction; of what this repository writes, that is a `DO` block.
+ * transaction: a `DO` block, `BEGIN ATOMIC`, `CREATE RULE`, or a comment or
+ * quote left open (which Postgres then refuses).
  */
 export function planQueries(sql) {
-  const pieces = scan(sql);
-  const whole = pieces.some((p) => /^\s*DO\b/i.test(p.words) || /\bBEGIN\s+ATOMIC\b/i.test(p.words));
+  const { pieces, unterminated } = scan(sql);
+  const whole =
+    unterminated ||
+    pieces.some((p) => /^\s*(DO|CREATE\s+(OR\s+REPLACE\s+)?RULE)\b|\bBEGIN\s+ATOMIC\b/i.test(p.words));
   return whole || pieces.length === 0 ? [sql] : pieces.map((p) => p.text);
 }
 
@@ -194,12 +205,27 @@ async function connect(url) {
 
 const quoteIdent = (name) => `"${name.replaceAll('"', '""')}"`;
 
+/**
+ * The schema the history is in: the one the URL names; without one, where the
+ * connection's search_path finds the table, else its current schema.
+ */
+async function historySchema(client, named) {
+  if (named) return named;
+  const { rows } = await client.query(
+    `SELECT current_schema() AS current,
+            (SELECT namespace.nspname FROM pg_class AS tbl
+               JOIN pg_namespace AS namespace ON namespace.oid = tbl.relnamespace
+              WHERE tbl.oid = to_regclass('_prisma_migrations')) AS found`,
+  );
+  return rows[0].found ?? rows[0].current ?? "public";
+}
+
 async function tableNames(client, schema) {
   const { rows } = await client.query(
     `SELECT tbl.relname AS name FROM pg_class AS tbl
        JOIN pg_namespace AS namespace ON namespace.oid = tbl.relnamespace
       WHERE tbl.relkind = 'r' AND namespace.nspname = $1`,
-    [schema ?? "public"],
+    [schema],
   );
   return rows.map((row) => row.name);
 }
@@ -253,6 +279,11 @@ async function applyOne(client, migration, log) {
   );
   try {
     for (const query of planQueries(migration.sql)) await client.query(query);
+    // Left open, it would take in every later migration and be lost with the
+    // session, while they were reported as applied.
+    if (client.getTransactionStatus() !== "I") {
+      throw new Error("The file leaves a transaction open: it has a BEGIN without its COMMIT.");
+    }
   } catch (error) {
     // Inside the file's own BEGIN the session refuses everything until this,
     // and the failure could not be recorded (Prisma leaves `logs` empty there).
@@ -272,6 +303,17 @@ async function applyOne(client, migration, log) {
   await client.query(`UPDATE "_prisma_migrations" SET finished_at = $1 WHERE id = $2`, [new Date(), id]);
 }
 
+function unknownWarning(names) {
+  return [
+    "",
+    `!!! WARNING: THE DATABASE HAS ${names.length} APPLIED MIGRATION(S) THAT THIS RELEASE DOES NOT HAVE !!!`,
+    ...names.map((name) => `!!!   ${name}`),
+    "!!! Nothing was applied or undone: the schema stays as the other release left it.",
+    "!!! Expected only after a rollback. Check that this is the release you meant to run.",
+    "",
+  ].join("\n");
+}
+
 /**
  * Applies every pending migration, as `prisma migrate deploy` does, and returns
  * their names. Throws MigrateError with a printable message when it will not.
@@ -279,9 +321,9 @@ async function applyOne(client, migration, log) {
 export async function migrate({ url, dir = DEFAULT_DIR, log = () => {}, lockTimeoutMs = LOCK_TIMEOUT_MS }) {
   const migrations = readMigrations(dir);
   log(`${migrations.length} migrations found`);
-  const { client, schema } = await connect(url);
+  const { client, schema: named } = await connect(url);
   try {
-    if (schema) await client.query(`SET search_path = ${quoteIdent(schema)}`);
+    if (named) await client.query(`SET search_path = ${quoteIdent(named)}`);
     // Held by this session until it ends.
     await client.query(`SET lock_timeout = ${Number(lockTimeoutMs)}`);
     try {
@@ -295,6 +337,12 @@ export async function migrate({ url, dir = DEFAULT_DIR, log = () => {}, lockTime
     }
     await client.query("RESET lock_timeout");
 
+    // Read under the lock: another runner may have just created the history.
+    const schema = await historySchema(client, named);
+    // New migrations go where the earlier ones went.
+    const { rows } = await client.query("SELECT current_schema() AS current");
+    if (rows[0].current && rows[0].current !== schema) await client.query(`SET search_path = ${quoteIdent(schema)}`);
+
     const tables = await tableNames(client, schema);
     if (!tables.includes("_prisma_migrations")) {
       if (tables.length > 0) {
@@ -303,7 +351,7 @@ export async function migrate({ url, dir = DEFAULT_DIR, log = () => {}, lockTime
             "Refusing to guess what has already been applied.",
         );
       }
-      if (schema) await client.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}`);
+      if (named) await client.query(`CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}`);
       await client.query(CREATE_TABLE);
     }
 
@@ -315,15 +363,16 @@ export async function migrate({ url, dir = DEFAULT_DIR, log = () => {}, lockTime
           "Repair the database, then mark the row rolled back (set rolled_back_at) and run this again.",
       );
     }
-    // A newer database is fine only when there is nothing left to apply to it.
-    const unknown = [...state.missing, ...(state.pending.length > 0 ? state.ahead : [])];
+    // Applied migrations this tree lacks, as a rollback meets them, are let
+    // through (as Prisma does) only when there is nothing to apply.
+    const unknown = [...state.missing, ...state.ahead];
     if (unknown.length > 0) {
-      throw new MigrateError(
-        `The database has applied migrations that are not in this tree: ${unknown.join(", ")}. Nothing was applied.`,
-      );
-    }
-    if (state.ahead.length > 0) {
-      log(`Warning: the database is ahead of this release by ${state.ahead.length} migration(s): ${state.ahead.join(", ")}`);
+      if (state.pending.length > 0) {
+        throw new MigrateError(
+          `The database has applied migrations that are not in this tree: ${unknown.join(", ")}. Nothing was applied.`,
+        );
+      }
+      log(unknownWarning(unknown));
     }
 
     for (const migration of state.pending) await applyOne(client, migration, log);
@@ -337,10 +386,11 @@ export async function migrate({ url, dir = DEFAULT_DIR, log = () => {}, lockTime
 /** Reads the history without writing anything, and without the lock. */
 export async function status({ url, dir = DEFAULT_DIR }) {
   const migrations = readMigrations(dir);
-  const { client, schema } = await connect(url);
+  const { client, schema: named } = await connect(url);
   try {
     await client.query("BEGIN READ ONLY");
-    if (schema) await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
+    const schema = await historySchema(client, named);
+    await client.query(`SET LOCAL search_path = ${quoteIdent(schema)}`);
     const tables = await tableNames(client, schema);
     const state = compare(tables.includes("_prisma_migrations") ? await readRows(client) : [], migrations);
     await client.query("ROLLBACK");
