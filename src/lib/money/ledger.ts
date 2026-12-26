@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, sum } from 'drizzle-orm';
 import { isUniqueViolation } from '@/db/errors';
-import { isDrizzle, type DrizzleReader, type DrizzleWriter } from '@/db/reader';
+import { isDrizzle, type DrizzleReader, type DrizzleTransaction } from '@/db/reader';
 import { ledgerEntry } from '@/db/schema';
 import type { LedgerAccount, LedgerDirection, Prisma } from '@/generated/prisma/client';
 import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
@@ -346,7 +346,7 @@ function assertBalanced(legs: LedgerLeg[]): void {
  * no-op the read-then-write used to be.
  */
 export async function postTransaction(
-  tx: Prisma.TransactionClient | DrizzleWriter,
+  tx: Prisma.TransactionClient | DrizzleTransaction,
   legs: LedgerLeg[],
   options: PostOptions,
 ): Promise<string> {
@@ -393,7 +393,7 @@ export async function postTransaction(
     if (isDrizzle(tx)) {
       // Prisma stamps createdAt in the client, one value for the whole insert.
       const createdAt = new Date();
-      await (tx as DrizzleWriter).insert(ledgerEntry).values(rows.map((row) => ({ ...row, createdAt })));
+      await (tx as DrizzleTransaction).insert(ledgerEntry).values(rows.map((row) => ({ ...row, createdAt })));
     } else {
       await tx.ledgerEntry.createMany({ data: rows });
     }

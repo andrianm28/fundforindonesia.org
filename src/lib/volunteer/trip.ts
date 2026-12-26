@@ -1,5 +1,5 @@
 import { and, eq, gt, or, type SQL } from 'drizzle-orm';
-import type { DrizzleWriter } from '@/db/reader';
+import type { DrizzleTransaction } from '@/db/reader';
 import { registration as registrationTable, volunteerBatch } from '@/db/schema';
 import { z } from 'zod';
 import {
@@ -1104,7 +1104,7 @@ function legacyHoldFate(batchStatus: VolunteerBatchStatus): {
  * The read only routes a legacy HOLD on a non-OPEN Batch (see `legacyHoldFate`).
  */
 export async function confirmRegistration(
-  tx: DrizzleWriter,
+  tx: DrizzleTransaction,
   params: { registrationId: string },
 ): Promise<{ outcome: ConfirmRegistrationOutcome }> {
   const { registrationId } = params;
@@ -1142,7 +1142,7 @@ export async function confirmRegistration(
  * after it has written the Payment, as `confirmRegistration` does and for
  * the same reason takes no lock. Any other status is left as it is.
  */
-export async function expireRegistrationHold(tx: DrizzleWriter, params: { registrationId: string }): Promise<void> {
+export async function expireRegistrationHold(tx: DrizzleTransaction, params: { registrationId: string }): Promise<void> {
   await tx
     .update(registrationTable)
     .set({ status: RegistrationStatus.EXPIRED })
