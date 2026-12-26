@@ -4,9 +4,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
 const stored = vi.hoisted(() => ({ rows: [] as unknown[] }));
-// The text visitors see is read through Drizzle, who changed it last through Prisma.
 vi.mock('@/db', () => ({ db: { query: { siteSetting: { findMany: async () => stored.rows } } } }));
-vi.mock('@/lib/prisma', () => ({ prisma: { siteSetting: { findMany: async () => stored.rows } } }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 import AdminSiteSettingsPage from './page';
@@ -36,7 +34,7 @@ describe('AdminSiteSettingsPage', () => {
         key: 'footer',
         value: { about: 'Teks footer dari Admin.' },
         updatedAt: new Date('2026-10-16T03:00:00Z'),
-        updatedBy: { name: 'Ira' },
+        user: { name: 'Ira' },
       },
     ];
 

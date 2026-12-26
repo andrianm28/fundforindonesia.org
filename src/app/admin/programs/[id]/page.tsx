@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { findProgramById } from '@/lib/program-admin';
 import { AdminProgramForm } from '@/components/admin/AdminProgramForm';
 import { Assignment } from '@/generated/prisma/client';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
@@ -11,7 +12,7 @@ export const dynamic = 'force-dynamic';
 export default async function AdminEditProgramPage({ params }: { params: Promise<{ id: string }> }) {
   await requireAssignmentPage(Assignment.ADMIN);
   const { id } = await params;
-  const program = await prisma.program.findUnique({ where: { id } });
+  const program = await findProgramById(db, id);
   if (!program) notFound();
 
   return (
