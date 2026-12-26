@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { duplicateHintsErrorToHttp, setDuplicateSimilarityThreshold } from '@/lib/duplicate-hints';
 
 /**
@@ -26,7 +26,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   }
 
   try {
-    const threshold = await setDuplicateSimilarityThreshold(prisma, {
+    const threshold = await setDuplicateSimilarityThreshold(db, {
       threshold: (parsed as Record<string, unknown>).threshold as number,
       actorId,
     });

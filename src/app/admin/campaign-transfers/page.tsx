@@ -1,7 +1,9 @@
-import { prisma } from '@/lib/prisma';
+import { asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaignTransfer } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { AdminCampaignTransferDecisionForm } from '@/components/admin/AdminCampaignTransferDecisionForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -33,27 +35,18 @@ const KIND_LABEL: Record<string, string> = {
   HIBAH: 'Hibah',
 };
 
-type TransferRow = {
-  id: string;
-  amount: number;
-  reason: string;
-  status: string;
-  createdAt: Date;
-  decidedAt: Date | null;
-  decisionReason: string | null;
-  requestedById: string;
-  requestedBy: { name: string | null };
-  decidedBy: { name: string | null } | null;
-  source: { title: string; kind: string };
-  target: { title: string; kind: string };
-};
-
-const include = {
-  requestedBy: { select: { name: true } },
-  decidedBy: { select: { name: true } },
-  source: { select: { title: true, kind: true } },
-  target: { select: { title: true, kind: true } },
-} as const;
+/** One list of transfers, with the two people and the two Campaigns by name. */
+function transfers(options: { where: SQL; orderBy: SQL; limit?: number }) {
+  return db.query.campaignTransfer.findMany({
+    ...options,
+    with: {
+      user_requestedById: { columns: { name: true } },
+      user_decidedById: { columns: { name: true } },
+      campaign_sourceId: { columns: { title: true, kind: true } },
+      campaign_targetId: { columns: { title: true, kind: true } },
+    },
+  });
+}
 
 function formatDate(date: Date): string {
   return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).format(
@@ -76,18 +69,16 @@ export default async function AdminCampaignTransfersPage() {
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const pending = (await prisma.campaignTransfer.findMany({
-    where: { status: 'PENDING' },
-    orderBy: { createdAt: 'asc' },
-    include,
-  })) as unknown as TransferRow[];
+  const pending = await transfers({
+    where: eq(campaignTransfer.status, 'PENDING'),
+    orderBy: asc(campaignTransfer.createdAt),
+  });
 
-  const decided = (await prisma.campaignTransfer.findMany({
-    where: { status: { in: ['APPROVED', 'REJECTED'] } },
-    orderBy: { decidedAt: 'desc' },
-    take: HISTORY_LIMIT,
-    include,
-  })) as unknown as TransferRow[];
+  const decided = await transfers({
+    where: inArray(campaignTransfer.status, ['APPROVED', 'REJECTED']),
+    orderBy: desc(campaignTransfer.decidedAt),
+    limit: HISTORY_LIMIT,
+  });
 
   return (
     <div>
@@ -128,14 +119,14 @@ export default async function AdminCampaignTransfersPage() {
                   pending.map((t) => (
                     <tr key={t.id} className="hover:bg-gray-50 align-top">
                       <td className="px-6 py-4 text-sm">
-                        <Party {...t.source} />
+                        <Party {...t.campaign_sourceId} />
                       </td>
                       <td className="px-6 py-4 text-sm">
-                        <Party {...t.target} />
+                        <Party {...t.campaign_targetId} />
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-900">{formatRupiah(t.amount)}</td>
                       <td className="px-6 py-4 text-sm text-gray-500 max-w-xs">{t.reason}</td>
-                      <td className="px-6 py-4 text-sm text-gray-900">{t.requestedBy.name ?? "(tanpa nama)"}</td>
+                      <td className="px-6 py-4 text-sm text-gray-900">{t.user_requestedById.name ?? "(tanpa nama)"}</td>
                       <td className="px-6 py-4 text-sm text-gray-500">{formatDate(t.createdAt)}</td>
                       <td className="px-6 py-4 min-w-64">
                         <AdminCampaignTransferDecisionForm
@@ -180,14 +171,14 @@ export default async function AdminCampaignTransfersPage() {
                   decided.map((t) => (
                     <tr key={t.id} className="hover:bg-gray-50">
                       <td className="px-6 py-4 text-sm">
-                        <Party {...t.source} />
+                        <Party {...t.campaign_sourceId} />
                       </td>
                       <td className="px-6 py-4 text-sm">
-                        <Party {...t.target} />
+                        <Party {...t.campaign_targetId} />
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-900">{formatRupiah(t.amount)}</td>
                       <td className="px-6 py-4 text-sm text-gray-900">{STATUS_LABEL[t.status] ?? t.status}</td>
-                      <td className="px-6 py-4 text-sm text-gray-900">{t.decidedBy?.name ?? "(tanpa nama)"}</td>
+                      <td className="px-6 py-4 text-sm text-gray-900">{t.user_decidedById?.name ?? "(tanpa nama)"}</td>
                       <td className="px-6 py-4 text-sm text-gray-500 max-w-xs">{t.decisionReason}</td>
                       <td className="px-6 py-4 text-sm text-gray-500">{t.decidedAt ? formatDate(t.decidedAt) : ''}</td>
                     </tr>

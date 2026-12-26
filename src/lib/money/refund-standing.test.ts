@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import type { Prisma } from '@/generated/prisma/client';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { DrizzleReader } from '@/db/reader';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { refundFreezeDebit } from './ledger';
 import { RefundFreezeJournalMissingError } from './errors';
-import { STANDING_REFUND_WHERE, isRefundStanding, readRefundFreezeEntries } from './refund-standing';
+import { standingRefundCondition, isRefundStanding, readRefundFreezeEntries } from './refund-standing';
 
 describe('isRefundStanding', () => {
   it.each([
@@ -17,8 +18,8 @@ describe('isRefundStanding', () => {
     expect(isRefundStanding({ status })).toBe(standing);
   });
 
-  it('names the same two statuses in the Prisma filter', () => {
-    expect(STANDING_REFUND_WHERE).toEqual({ status: { notIn: ['REJECTED', 'FAILED'] } });
+  it('names the same two statuses in the database condition', () => {
+    expect(new PgDialect().sqlToQuery(standingRefundCondition()).params).toEqual(['REJECTED', 'FAILED']);
   });
 });
 
@@ -26,13 +27,15 @@ describe('readRefundFreezeEntries', () => {
   const txWith = (rows: unknown[]) => {
     const calls: unknown[] = [];
     const tx = {
-      ledgerEntry: {
-        findMany: async (args: unknown) => {
-          calls.push(args);
-          return rows;
-        },
-      },
-    } as never as Prisma.TransactionClient;
+      select: () => ({
+        from: () => ({
+          where: async (condition: unknown) => {
+            calls.push(condition);
+            return rows;
+          },
+        }),
+      }),
+    } as never as DrizzleReader;
     return { tx, calls };
   };
 

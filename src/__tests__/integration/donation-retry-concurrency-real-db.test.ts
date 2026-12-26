@@ -3,10 +3,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
+import { endPool } from '../../../tests/support/end-pool';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * PR #273 review, S1: two "Coba bayar lagi" requests for one Donation racing
@@ -41,7 +46,9 @@ describe.skipIf(!DATABASE_URL)('donation retry concurrency -- against real Postg
   }
 
   const databaseName = `donation_retry_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
+  let pool: Pool;
+  let db: Database;
   let retryByToken: typeof import('@/app/api/donations/result/[token]/retry/route').POST;
   let signToken: typeof import('@/lib/money/payment-result-token').signPaymentResultToken;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
@@ -70,11 +77,11 @@ describe.skipIf(!DATABASE_URL)('donation retry concurrency -- against real Postg
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
 
-    vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+    vi.doMock('@/db', () => ({ db, schema }));
     vi.doMock('@/lib/donations', async () => {
       const actual = await vi.importActual<typeof import('@/lib/donations')>('@/lib/donations');
       return { ...actual, donationsEnabled: () => true, sandboxInProductionReason: () => null };
@@ -97,6 +104,7 @@ describe.skipIf(!DATABASE_URL)('donation retry concurrency -- against real Postg
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    if (pool) await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

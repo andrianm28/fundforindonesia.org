@@ -8,7 +8,7 @@ import { formatRupiah } from '@/lib/utils/currency';
 import { exceedsPayoutBalance } from '@/lib/payout-balance-rule';
 import { PAYOUT_STATUS_LABEL } from '@/lib/payout-status-label';
 import { MAX_PAYOUT_NOTE_LENGTH } from '@/lib/payout-limits';
-import type { PayoutStatus } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
 import { PayoutSupportingPapers, type PayoutPaper } from '@/components/campaign/PayoutSupportingPapers';
 
 /**

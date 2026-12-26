@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST } from './route';
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -14,8 +14,15 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
+  return { db: payoutDb(prisma) };
+});
+
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
+import { payoutTx } from '../../../../../../../../tests/support/payout-db-mock';
 import { ledgerGroupBy } from '../../../../../../../../tests/support/ledger-group-by';
 
 const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
@@ -287,7 +294,7 @@ describe('POST /api/volunteer-trips/[slug]/payouts/[id]/approve', () => {
     ]);
     expect(posted[0].transactionId).toBe('payout-instructed-payout-1');
 
-    const finalBalance = await import('@/lib/money/ledger').then((m) => m.tripBalance(tx as never, 'trip-1'));
+    const finalBalance = await import('@/lib/money/ledger').then((m) => m.tripBalance(payoutTx(tx), 'trip-1'));
     expect(finalBalance).toBe(0);
     expect(mockPayoutUpdateManyTop).not.toHaveBeenCalled();
   });
@@ -377,7 +384,7 @@ describe('POST /api/volunteer-trips/[slug]/payouts/[id]/approve', () => {
 
     expect(statuses).toEqual([200, 400]);
 
-    const finalBalance = await import('@/lib/money/ledger').then((m) => m.tripBalance(sharedTx as never, 'trip-1'));
+    const finalBalance = await import('@/lib/money/ledger').then((m) => m.tripBalance(payoutTx(sharedTx), 'trip-1'));
     expect(finalBalance).toBe(0);
   });
 });

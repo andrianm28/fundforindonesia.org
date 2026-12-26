@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { and, eq, inArray } from 'drizzle-orm';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { donation, ledgerEntry, payment } from '@/db/schema';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * "Payment yang dihitung" (ticket rilis-1-benda/92) against a REAL Postgres.
@@ -35,7 +38,9 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
   }
 
   const databaseName = `beta_sandbox_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
+  /** The Drizzle client the report readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let impact: typeof import('@/lib/money/impact');
   let counted: typeof import('@/lib/money/counted-payment');
@@ -59,10 +64,9 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     ledger = await import('@/lib/money/ledger');
     impact = await import('@/lib/money/impact');
     counted = await import('@/lib/money/counted-payment');
@@ -71,6 +75,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -135,7 +140,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
         status: 'PAID',
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({
@@ -146,13 +151,13 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
         }),
         { merchantEntity: 'YAYASAN', paymentId: payment.id },
       );
-      await tx.campaign.update({ where: { id: campaignId }, data: { collectedAmount: { increment: gross } } });
     });
+    await prisma.campaign.update({ where: { id: campaignId }, data: { collectedAmount: { increment: gross } } });
     return payment;
   }
 
   async function impactFor(location: string) {
-    const breakdown = await impact.impactBreakdown(prisma, { location });
+    const breakdown = await impact.impactBreakdown(reads.db, { location });
     return {
       collected: breakdown.collected,
       lines: Object.fromEntries(breakdown.lines.map((l) => [l.key, l.amount])),
@@ -195,7 +200,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     const beta = await seedSettled(campaignId, 100_000, true);
     // An entry with no paymentId and no refundId (what a Payout or a Manual
     // Contribution leaves): SQL's NOT over a NULL comparison would drop it.
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 7_000 },
         { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: 7_000, campaignId },
@@ -203,11 +208,16 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     );
 
     vi.stubEnv('BETA_SANDBOX', '');
-    const where = await counted.ledgerWhereWithoutUncountedPayments(prisma, { donation: { campaignId } });
-    const kept = await prisma.ledgerEntry.findMany({
-      where: { campaignId, ...where },
-      select: { paymentId: true },
-    });
+    const ofCampaign = inArray(
+      payment.donationId,
+      reads.db.select({ id: donation.id }).from(donation).where(eq(donation.campaignId, campaignId)),
+    );
+    const keptEntries = async () =>
+      reads.db
+        .select({ paymentId: ledgerEntry.paymentId })
+        .from(ledgerEntry)
+        .where(and(eq(ledgerEntry.campaignId, campaignId), await counted.ledgerWithoutUncountedPayments(reads.db, ofCampaign)));
+    const kept = await keptEntries();
 
     expect(kept.some((e) => e.paymentId === beta.id)).toBe(false);
     expect(kept.some((e) => e.paymentId === live.id)).toBe(true);
@@ -215,9 +225,7 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
 
     // The marker does not change what is dropped.
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const inBeta = await counted.ledgerWhereWithoutUncountedPayments(prisma, { donation: { campaignId } });
-    const keptInBeta = await prisma.ledgerEntry.findMany({ where: { campaignId, ...inBeta }, select: { paymentId: true } });
-    expect(keptInBeta.some((e) => e.paymentId === beta.id)).toBe(false);
+    expect((await keptEntries()).some((e) => e.paymentId === beta.id)).toBe(false);
   });
 
   it('public progress is the stored counter less the beta Gross, marker on or off; "Donasi uji" only with the marker on', async () => {
@@ -228,24 +236,29 @@ describe.skipIf(!DATABASE_URL)('Payment yang dihitung -- against real Postgres (
     expect(rows[0].collectedAmount).toBe(500_000);
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    expect((await counted.withCountedCollectedAmount(prisma, rows))[0].collectedAmount).toBe(400_000);
-    expect(await counted.testDonationAmountForCampaign(prisma, campaignId)).toBe(100_000);
+    expect((await counted.withCountedCollectedAmount(reads.db, rows))[0].collectedAmount).toBe(400_000);
+    expect(await counted.testDonationAmountForCampaign(reads.db, campaignId)).toBe(100_000);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    expect((await counted.withCountedCollectedAmount(prisma, rows))[0].collectedAmount).toBe(400_000);
-    expect(await counted.testDonationAmountForCampaign(prisma, campaignId)).toBeNull();
+    expect((await counted.withCountedCollectedAmount(reads.db, rows))[0].collectedAmount).toBe(400_000);
+    expect(await counted.testDonationAmountForCampaign(reads.db, campaignId)).toBeNull();
   });
 
-  it('countedPaymentWhere selects the same rows the helpers do', async () => {
+  it('countedPaymentCondition selects the same rows the helpers do', async () => {
     const campaignId = await makeCampaign(`beta-where-${process.pid}`);
     await seedSettled(campaignId, 40_000, false);
     await seedSettled(campaignId, 60_000, true);
-    const scope = { donation: { campaignId } };
+    const counting = () =>
+      reads.db
+        .select({ amount: payment.amount })
+        .from(payment)
+        .innerJoin(donation, eq(donation.id, payment.donationId))
+        .where(and(eq(donation.campaignId, campaignId), counted.countedPaymentCondition()));
 
     vi.stubEnv('BETA_SANDBOX', 'true');
-    expect(await prisma.payment.count({ where: { ...scope, ...counted.countedPaymentWhere() } })).toBe(1);
+    expect(await counting()).toEqual([{ amount: 40_000 }]);
 
     vi.stubEnv('BETA_SANDBOX', '');
-    expect(await prisma.payment.count({ where: { ...scope, ...counted.countedPaymentWhere() } })).toBe(1);
+    expect(await counting()).toEqual([{ amount: 40_000 }]);
   });
 });

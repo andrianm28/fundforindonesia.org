@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { transactionWithin } from '@/db/transaction-limits';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { requestCampaignTransfer } from '@/lib/money/campaign-transfers';
 
@@ -35,7 +36,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   const body = parsed as Record<string, unknown>;
 
   try {
-    const transfer = await prisma.$transaction((tx) =>
+    const transfer = await transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, (tx) =>
       requestCampaignTransfer(tx, {
         sourceId: body.sourceId as string,
         targetId: body.targetId as string,

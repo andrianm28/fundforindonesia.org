@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { rejectPayout } from '@/lib/money/payouts';
 
@@ -27,7 +27,7 @@ export const POST = withHiddenAssignmentCheck(
     const body = (await request.json().catch(() => undefined)) as Record<string, unknown> | undefined;
 
     try {
-      const updated = await rejectPayout(prisma, {
+      const updated = await rejectPayout(db, {
         payoutId: id,
         rejectedById: actorId,
         reason: typeof body?.reason === 'string' ? body.reason : '',

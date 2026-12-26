@@ -1,5 +1,5 @@
 import { DomainError, type MoneyErrorCode } from '@/lib/domain-errors';
-import type { Kind } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
 import { KIND_LABEL } from '@/lib/campaign-kind';
 import { formatRupiah } from '@/lib/utils/currency';
 

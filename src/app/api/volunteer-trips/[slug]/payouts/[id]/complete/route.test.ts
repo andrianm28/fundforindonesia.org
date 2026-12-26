@@ -7,7 +7,7 @@ import { POST } from './route';
 // movement with a different subject (ADR 0014), so what matters here is
 // that the Trip path really does lock the Trip and never the Campaign, and
 // that the two-person rule holds across both.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -19,7 +19,13 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
+  return { db: payoutDb(prisma) };
+});
+
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;

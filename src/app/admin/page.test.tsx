@@ -4,13 +4,7 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: { count: vi.fn().mockResolvedValue(3) },
-    campaign: { count: vi.fn().mockResolvedValue(2) },
-    donation: { count: vi.fn().mockResolvedValue(1) },
-  },
-}));
+vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(() => {
@@ -19,6 +13,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { getServerSession } from "@/lib/auth";
+import { statements } from "../../../tests/support/db-double";
 import AdminDashboardPage from "./page";
 
 const mockGetServerSession = getServerSession as unknown as Mock;
@@ -26,6 +21,7 @@ const mockGetServerSession = getServerSession as unknown as Mock;
 describe("AdminDashboardPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    statements.select.mockImplementation(async ({ table }) => [{ total: table === "User" ? 3 : 2 }]);
   });
 
   it("answers 404 when unauthenticated", async () => {

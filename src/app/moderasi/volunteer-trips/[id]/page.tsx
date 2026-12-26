@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
-import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { Assignment } from "@/db/enums";
+import { asc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { volunteerBatch, volunteerTrip } from "@/db/schema";
 import { formatRupiah } from "@/lib/utils/currency";
 import { TripDecisionPanel } from "./TripDecisionPanel";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
@@ -25,11 +27,11 @@ export default async function ModerasiVolunteerTripPage({ params }: PageProps) {
   const user = await requireAssignmentPage(Assignment.VERIFIER);
 
   const { id } = await params;
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { id },
-    include: {
-      fundraiser: { select: { name: true } },
-      batches: { orderBy: { startDate: "asc" } },
+  const trip = await db.query.volunteerTrip.findFirst({
+    where: eq(volunteerTrip.id, id),
+    with: {
+      user: { columns: { name: true } },
+      volunteerBatches: { orderBy: asc(volunteerBatch.startDate) },
     },
   });
   if (!trip) notFound();
@@ -41,7 +43,7 @@ export default async function ModerasiVolunteerTripPage({ params }: PageProps) {
     <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="text-xl font-semibold text-text">{trip.title}</h1>
-        <p className="text-sm text-text-secondary mt-1">Fundraiser: {trip.fundraiser.name}</p>
+        <p className="text-sm text-text-secondary mt-1">Fundraiser: {trip.user.name}</p>
       </div>
 
       <section className="bg-white rounded-xl border border-border p-6 space-y-4">
@@ -74,8 +76,8 @@ export default async function ModerasiVolunteerTripPage({ params }: PageProps) {
 
       <section className="bg-white rounded-xl border border-border p-6 space-y-2">
         <h2 className="text-sm font-semibold text-text">Volunteer Batch</h2>
-        {trip.batches.length === 0 && <p className="text-sm text-text-secondary">Belum ada Batch.</p>}
-        {trip.batches.map((batch) => (
+        {trip.volunteerBatches.length === 0 && <p className="text-sm text-text-secondary">Belum ada Batch.</p>}
+        {trip.volunteerBatches.map((batch) => (
           <p key={batch.id} className="text-sm text-[#424242]">
             {formatDate(batch.startDate)} sampai {formatDate(batch.endDate)} · pendaftaran sampai{" "}
             {formatDate(batch.registrationDeadline)} · kuota {batch.minQuota} sampai {batch.maxQuota}

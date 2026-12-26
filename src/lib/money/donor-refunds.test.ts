@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Kind } from '@/generated/prisma/client';
+import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { Kind } from '@/db/enums';
+import { whereOf } from '../../../tests/support/refund-db-mock';
 import { readDonorRefundConfig } from './donor-refund-config';
 
 const createRefund = vi.hoisted(() => vi.fn());
-vi.mock('./refunds', () => ({ createRefund }));
+vi.mock('./refunds', () => ({
+  createRefund,
+  refundTransaction: (db: { transaction: (run: unknown) => unknown }, run: unknown) => db.transaction(run),
+}));
 vi.mock('@/lib/subject-guard', () => ({ lockAndLoad: vi.fn().mockResolvedValue({ kind: 'campaign' }) }));
 
 import { requestDonorRefund, isDonorInitiatedRefund } from './donor-refunds';
@@ -32,23 +37,35 @@ function makePrisma(
 ) {
   const payoutCount = vi.fn().mockResolvedValue(options.payoutsDrawn ?? 0);
   const refundCount = vi.fn().mockResolvedValue(options.openRefunds ?? 0);
-  const tx = {
-    donation: {
-      findUnique: vi.fn().mockResolvedValue({
-        id: 'don-1',
-        donorId: options.donorId === undefined ? 'donor-1' : options.donorId,
-        campaignId: 'camp-1',
-        anonymisedAt: options.anonymisedAt ?? null,
-        campaign: { kind: options.kind ?? Kind.DONATION },
-        payments:
-          options.paid === false ? [] : [{ id: 'pay-1', amount: 400_000, settledAt: options.settledAt === undefined ? hoursAgo(2) : options.settledAt }],
-      }),
-    },
-    $queryRaw: vi.fn().mockResolvedValue([]),
-    payout: { count: payoutCount },
-    refund: { count: refundCount },
+  const donationFindUnique = vi.fn().mockResolvedValue({
+    id: 'don-1',
+    donorId: options.donorId === undefined ? 'donor-1' : options.donorId,
+    campaignId: 'camp-1',
+    anonymisedAt: options.anonymisedAt ?? null,
+    campaign: { kind: options.kind ?? Kind.DONATION },
+    payments:
+      options.paid === false ? [] : [{ id: 'pay-1', amount: 400_000, settledAt: options.settledAt === undefined ? hoursAgo(2) : options.settledAt }],
+  });
+  // The Drizzle reads, answered by the table they name.
+  const read = async (table: string, condition: SQL) => {
+    if (table === 'Donation') {
+      const donation = await donationFindUnique();
+      return [{ donorId: donation.donorId, campaignId: donation.campaignId, kind: donation.campaign.kind }];
+    }
+    if (table === 'Payment') return (await donationFindUnique()).payments;
+    const count = table === 'Payout' ? payoutCount : refundCount;
+    return [{ total: await count({ where: whereOf(condition) }) }];
   };
-  const prisma = { $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) };
+  const tx = {
+    execute: vi.fn().mockResolvedValue({ rows: [] }),
+    select: () => ({
+      from: (table: Table) => {
+        const chain = { innerJoin: () => chain, where: (condition: SQL) => read(getTableName(table), condition) };
+        return chain;
+      },
+    }),
+  };
+  const prisma = { transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)) };
   return { prisma, tx, payoutCount, refundCount };
 }
 
@@ -96,7 +113,7 @@ describe('requestDonorRefund', () => {
   it('is refused when the feature is off, without touching the database', async () => {
     const { prisma } = makePrisma();
     await expect(requestDonorRefund(prisma as never, { ...params, env: {} })).rejects.toBeInstanceOf(DonorRefundDisabledError);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.transaction).not.toHaveBeenCalled();
     expect(createRefund).not.toHaveBeenCalled();
   });
 

@@ -1,13 +1,15 @@
 import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    refund: { findUnique: vi.fn() },
-    campaign: { findUnique: vi.fn() },
-    volunteerTrip: { findUnique: vi.fn() },
-  },
+const prisma = vi.hoisted(() => ({
+  refund: { findUnique: vi.fn() },
+  campaign: { findUnique: vi.fn() },
+  volunteerTrip: { findUnique: vi.fn() },
 }));
+vi.mock('@/db', async () => {
+  const { refundPageDb } = await import('../../../../../tests/support/refund-page-db-mock');
+  return { db: refundPageDb(prisma) };
+});
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -20,7 +22,6 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { sealRefundDonorAccountNumber } from '@/lib/contact-fields';
 import AdminRefundDetailPage from './page';

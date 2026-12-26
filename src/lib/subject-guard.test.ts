@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { CampaignStatus, StatusChangeCapacity, VolunteerTripStatus, type Kind } from '@/generated/prisma/client';
+import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { CampaignStatus, StatusChangeCapacity, VolunteerTripStatus, type Kind } from '@/db/enums';
 import {
   lockAndLoad,
   requireActiveContentFieldsEditable,
@@ -22,34 +24,31 @@ type TripRow = { id: string; fundraiserId: string; status: VolunteerTripStatus }
 
 /**
  * A transaction that records, in order, every row lock and every subject
- * read, so a test can see that the lock comes first. Reads honour `select`
- * the way Prisma does.
+ * read, so a test can see that the lock comes first. A read answers only the
+ * columns it selected.
  */
 function makeTx(seed: { campaigns?: CampaignRow[]; trips?: TripRow[] } = {}) {
   const events: string[] = [];
-  const pick = (row: Record<string, unknown> | undefined, select?: Record<string, boolean>) => {
-    if (!row) return null;
-    if (!select) return { ...row };
-    return Object.fromEntries(Object.keys(select).filter((k) => select[k]).map((k) => [k, row[k]]));
-  };
+  const dialect = new PgDialect();
   const tx = {
-    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      const table = /FROM "(\w+)" WHERE id = \$?\s*FOR UPDATE/.exec(strings.join(''))?.[1];
-      events.push(`lock ${table}:${String(values[0])}`);
-      return [{ id: values[0] }];
+    execute: async (query: SQL) => {
+      const { sql, params } = dialect.sqlToQuery(query);
+      const table = /^SELECT id FROM "(\w+)" WHERE id = \$1 FOR UPDATE$/.exec(sql)?.[1];
+      events.push(`lock ${table}:${String(params[0])}`);
+      return { rows: [{ id: params[0] }] };
     },
-    campaign: {
-      findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
-        events.push(`read Campaign:${where.id}`);
-        return pick(seed.campaigns?.find((c) => c.id === where.id), select);
-      },
-    },
-    volunteerTrip: {
-      findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
-        events.push(`read VolunteerTrip:${where.id}`);
-        return pick(seed.trips?.find((t) => t.id === where.id), select);
-      },
-    },
+    select: (fields: Record<string, unknown>) => ({
+      from: (table: Table) => ({
+        where: async (condition: SQL) => {
+          const id = dialect.sqlToQuery(condition).params[0] as string;
+          const name = getTableName(table);
+          events.push(`read ${name}:${id}`);
+          const rows: Array<Record<string, unknown>> = (name === 'Campaign' ? seed.campaigns : seed.trips) ?? [];
+          const row = rows.find((candidate) => candidate.id === id);
+          return row ? [Object.fromEntries(Object.keys(fields).map((key) => [key, row[key]]))] : [];
+        },
+      }),
+    }),
   };
   return { tx, events };
 }

@@ -1,4 +1,8 @@
-import type { Kind, PlatformFeeScope, PrismaClient } from '@/generated/prisma/client';
+import { and, desc, eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader } from '@/db/reader';
+import { platformFeeRule, platformFeeThreshold } from '@/db/schema';
+import type { Kind, PlatformFeeScope } from '@/db/enums';
 import { BPS_DENOMINATOR, type PercentBps } from './platform-fee';
 
 /**
@@ -9,17 +13,12 @@ import { BPS_DENOMINATOR, type PercentBps } from './platform-fee';
  * that row, and a Payment that already froze its own platformFee (POST
  * /api/donations) never has to notice a later change.
  *
- * Takes a `PrismaClient` (or the narrow slice a caller actually needs), not
- * a `Prisma.TransactionClient` -- every call here is a single read or a
- * single insert, never part of a larger write that must commit atomically
- * with something else, so callers pass the plain `prisma` client directly
- * (as partner-organisations.ts's top-level commands do), with no
+ * Every write here is a single insert, never part of a larger write that must
+ * commit atomically with something else, so callers pass `db` itself, with no
  * transaction to open around it.
  */
 
-type ReadDb = Pick<PrismaClient, 'platformFeeRule' | 'platformFeeThreshold'>;
-type WriteRuleDb = Pick<PrismaClient, 'platformFeeRule'>;
-type WriteThresholdDb = Pick<PrismaClient, 'platformFeeThreshold'>;
+type WriteDb = Pick<Database, 'insert'>;
 
 export class InvalidPlatformFeeRuleError extends Error {
   constructor(message: string) {
@@ -33,6 +32,24 @@ export interface PlatformFeeBasis {
   thresholdAmount: number;
 }
 
+/** The latest rule of one scope for the one key that scope is set for. */
+function latestRule(
+  db: DrizzleReader,
+  scope: PlatformFeeScope,
+  key: { campaignId: string } | { category: string } | { kind: Kind },
+) {
+  const sameKey =
+    'campaignId' in key
+      ? eq(platformFeeRule.campaignId, key.campaignId)
+      : 'category' in key
+        ? eq(platformFeeRule.category, key.category)
+        : eq(platformFeeRule.kind, key.kind);
+  return db.query.platformFeeRule.findFirst({
+    where: and(eq(platformFeeRule.scope, scope), sameKey),
+    orderBy: desc(platformFeeRule.setAt),
+  });
+}
+
 /**
  * The rate and waiver threshold in force for one Campaign right now:
  * Campaign override, then Category override, then Kind default -- first
@@ -43,23 +60,14 @@ export interface PlatformFeeBasis {
  * append-only (setPlatformFeeRule below) -- that is always the current one.
  */
 export async function resolvePlatformFeeBasis(
-  db: ReadDb,
+  db: DrizzleReader,
   params: { kind: Kind; category: string; campaignId: string },
 ): Promise<PlatformFeeBasis> {
   const [campaignRule, categoryRule, kindRule, threshold] = await Promise.all([
-    db.platformFeeRule.findFirst({
-      where: { scope: 'CAMPAIGN', campaignId: params.campaignId },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeRule.findFirst({
-      where: { scope: 'CATEGORY', category: params.category },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeRule.findFirst({
-      where: { scope: 'KIND', kind: params.kind },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeThreshold.findFirst({ orderBy: { setAt: 'desc' } }),
+    latestRule(db, 'CAMPAIGN', { campaignId: params.campaignId }),
+    latestRule(db, 'CATEGORY', { category: params.category }),
+    latestRule(db, 'KIND', { kind: params.kind }),
+    db.query.platformFeeThreshold.findFirst({ orderBy: desc(platformFeeThreshold.setAt) }),
   ]);
 
   const percentBps = campaignRule?.percentBps ?? categoryRule?.percentBps ?? kindRule?.percentBps ?? 0;
@@ -75,7 +83,7 @@ export async function resolvePlatformFeeBasis(
  * copied at every call site.
  */
 export function resolvePlatformFeeBasisForCampaign(
-  db: ReadDb,
+  db: DrizzleReader,
   campaign: { id: string; kind: Kind; category: string },
 ): Promise<PlatformFeeBasis> {
   return resolvePlatformFeeBasis(db, { kind: campaign.kind, category: campaign.category, campaignId: campaign.id });
@@ -102,7 +110,7 @@ function assertValidPercentBps(percentBps: unknown): asserts percentBps is numbe
  * rate) and the row itself is the "who and when" record.
  */
 export async function setPlatformFeeRule(
-  db: WriteRuleDb,
+  db: WriteDb,
   params: {
     scope: PlatformFeeScope;
     kind?: Kind | null;
@@ -124,16 +132,29 @@ export async function setPlatformFeeRule(
     throw new InvalidPlatformFeeRuleError('scope CAMPAIGN membutuhkan campaignId.');
   }
 
-  return db.platformFeeRule.create({
-    data: {
+  const category = params.scope === 'CATEGORY' ? params.category! : null;
+  const campaignId = params.scope === 'CAMPAIGN' ? params.campaignId! : null;
+  // Both come straight from a request body, and pg would store a number or an
+  // object in a text column as text: refused instead, as a server error.
+  if ([category, campaignId].some((key) => key !== null && typeof key !== 'string')) {
+    throw new TypeError('category and campaignId must be strings.');
+  }
+
+  const [row] = await db
+    .insert(platformFeeRule)
+    .values({
       scope: params.scope,
       kind: params.scope === 'KIND' ? params.kind! : null,
-      category: params.scope === 'CATEGORY' ? params.category! : null,
-      campaignId: params.scope === 'CAMPAIGN' ? params.campaignId! : null,
+      category,
+      campaignId,
       percentBps: params.percentBps,
       setById: params.actorId,
-    },
-  });
+      // Stamped here, as Prisma stamped `@default(now())`: the column's own
+      // default follows the session's time zone.
+      setAt: new Date(),
+    })
+    .returning();
+  return row!;
 }
 
 /**
@@ -141,14 +162,16 @@ export async function setPlatformFeeRule(
  * setPlatformFeeRule: always an insert, the row's setById/setAt is the
  * audit trail.
  */
-export async function setPlatformFeeThreshold(db: WriteThresholdDb, params: { amount: number; actorId: string }) {
+export async function setPlatformFeeThreshold(db: WriteDb, params: { amount: number; actorId: string }) {
   if (!Number.isInteger(params.amount) || params.amount < 0) {
     throw new InvalidPlatformFeeRuleError('amount harus rupiah bulat, tidak negatif.');
   }
 
-  return db.platformFeeThreshold.create({
-    data: { amount: params.amount, setById: params.actorId },
-  });
+  const [row] = await db
+    .insert(platformFeeThreshold)
+    .values({ amount: params.amount, setById: params.actorId, setAt: new Date() })
+    .returning();
+  return row!;
 }
 
 /** The HTTP answer for a refusal from this module, or null for anything else. */

@@ -1,4 +1,4 @@
-import type { Assignment } from "@/generated/prisma/client";
+import type { Assignment } from "@/db/enums";
 import { hasAssignment } from "@/lib/assignment";
 
 export interface StaffEntryLink {

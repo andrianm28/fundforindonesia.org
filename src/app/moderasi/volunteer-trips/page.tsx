@@ -1,6 +1,8 @@
 import Link from "next/link";
-import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { Assignment } from "@/db/enums";
+import { asc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { volunteerTrip } from "@/db/schema";
 import { formatRupiah } from "@/lib/utils/currency";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
@@ -15,17 +17,11 @@ export const dynamic = "force-dynamic";
 export default async function ModerasiVolunteerTripsPage() {
   await requireAssignmentPage(Assignment.VERIFIER);
 
-  const trips = await prisma.volunteerTrip.findMany({
-    where: { status: "SUBMITTED" },
-    select: {
-      id: true,
-      title: true,
-      destination: true,
-      tripFeeAmount: true,
-      createdAt: true,
-      fundraiser: { select: { name: true } },
-    },
-    orderBy: { createdAt: "asc" },
+  const trips = await db.query.volunteerTrip.findMany({
+    where: eq(volunteerTrip.status, "SUBMITTED"),
+    columns: { id: true, title: true, destination: true, tripFeeAmount: true, createdAt: true },
+    with: { user: { columns: { name: true } } },
+    orderBy: asc(volunteerTrip.createdAt),
   });
 
   return (
@@ -47,7 +43,7 @@ export default async function ModerasiVolunteerTripsPage() {
           >
             <p className="text-sm font-medium text-text">{trip.title}</p>
             <p className="text-xs text-text-secondary mt-1">
-              Fundraiser: {trip.fundraiser.name} · {trip.destination}
+              Fundraiser: {trip.user.name} · {trip.destination}
             </p>
             <p className="text-xs text-text-secondary">
               Trip Fee {formatRupiah(trip.tripFeeAmount)} · diajukan{" "}

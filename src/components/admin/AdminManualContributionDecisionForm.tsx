@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import type { ManualContributionStatus } from '@/generated/prisma/client';
+import type { ManualContributionStatus } from '@/db/enums';
 
 /**
  * The Admin side of a Manual Contribution's two-person rule (ticket 26;

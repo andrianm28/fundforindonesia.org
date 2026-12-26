@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable } from '@/db/schema';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { proposeCampaignRefunds } from '@/lib/money/campaign-refund-proposals';
 
@@ -26,13 +28,13 @@ export const POST = withHiddenAssignmentCheck(
     const session = await getServerSession();
     const actorAdminId = session!.user!.id as string;
 
-    const campaign = await prisma.campaign.findUnique({ where: { slug }, select: { id: true } });
+    const [campaign] = await db.select({ id: campaignTable.id }).from(campaignTable).where(eq(campaignTable.slug, slug));
     if (!campaign) {
       return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
     }
 
     try {
-      const result = await proposeCampaignRefunds(prisma, { campaignId: campaign.id, actorAdminId });
+      const result = await proposeCampaignRefunds(db, { campaignId: campaign.id, actorAdminId });
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
       const refusal = domainErrorToHttp(error);

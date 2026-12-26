@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment, AbuseThresholdKind } from '@/generated/prisma/client';
+import { Assignment, AbuseThresholdKind } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { abuseThresholdErrorToHttp, setAbuseThreshold } from '@/lib/abuse-thresholds';
 
 /**
@@ -30,7 +30,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
 
   const { kind, value } = parsed as Record<string, unknown>;
   try {
-    const threshold = await setAbuseThreshold(prisma, {
+    const threshold = await setAbuseThreshold(db, {
       kind: kind as AbuseThresholdKind,
       value: value as number,
       actorId,

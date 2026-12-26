@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { POST } from './route';
 
 // Mock prisma
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {
       findUnique: vi.fn(),
@@ -16,6 +16,12 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 // Mock auth
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../../tests/support/model-mocks');
+  const { checkoutDbOver } = await import('../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never) };
+});
+
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
@@ -31,7 +37,7 @@ vi.mock('@/lib/payments', async () => {
   };
 });
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
 

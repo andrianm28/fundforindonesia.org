@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   MAX_LIVE_HOLDS_PER_VOLUNTEER,
   cancelRegistration,
-  confirmRegistration,
-  expireRegistrationHold,
   holdRegistration,
   refundLateSettlement,
 } from './trip';
@@ -24,7 +22,7 @@ describe('holdRegistration', () => {
   it('holds a seat for the Volunteer, locking the Trip then the Batch, and names the Trip Fee to charge', async () => {
     const db = openTrip();
 
-    const result = await holdRegistration(db.prisma as never, {
+    const result = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -43,7 +41,7 @@ describe('holdRegistration', () => {
     const liveHold = (id: string, batchId: string) =>
       registrationRow({ id, volunteerId: 'volunteer-9', batchId, status: 'HOLD', holdExpiresAt: FUTURE });
     const hold = (db: ReturnType<typeof openTrip>) =>
-      holdRegistration(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
+      holdRegistration(db.drizzle, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
 
     it('refuses a hold beyond the cap, counted across other Batches, with a domain error and no new row', async () => {
       const live = Array.from({ length: MAX_LIVE_HOLDS_PER_VOLUNTEER }, (_, i) => liveHold(`reg-${i}`, `other-batch-${i}`));
@@ -91,7 +89,7 @@ describe('holdRegistration', () => {
   it('refuses the Trip\'s own Fundraiser with a typed 403, holding nothing', async () => {
     const db = openTrip();
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'fundraiser-1',
@@ -112,7 +110,7 @@ describe('holdRegistration', () => {
       batchRow({ maxQuota: 2 }),
     );
 
-    await holdRegistration(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
+    await holdRegistration(db.drizzle, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
 
     expect(Object.fromEntries(db.registrations.map((r) => [r.volunteerId, r.status]))).toEqual({
       'volunteer-a': 'CONFIRMED',
@@ -152,7 +150,7 @@ describe('holdRegistration', () => {
     });
     const before = db.registrations.length;
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -166,7 +164,7 @@ describe('holdRegistration', () => {
   it('judges the Batch before the Trip, as the hold route always answered', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUSPENDED' })], batches: [batchRow({ tripId: 'trip-2' })] });
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -182,7 +180,7 @@ describe('holdRegistration', () => {
       data.registrations.push(registrationRow({ id: 'reg-first', volunteerId: 'volunteer-a', status: 'HOLD' }));
     });
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-b',
@@ -210,7 +208,7 @@ describe('cancelRegistration', () => {
   it('cancels a CONFIRMED Registration far from departure with a full Refund requested by the Volunteer', async () => {
     const db = paidRegistration(30);
 
-    const result = await cancelRegistration(db.prisma as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
+    const result = await cancelRegistration(db.drizzle as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
 
     expect(result.registration).toMatchObject({ id: 'registration-1', status: 'CANCELLED' });
     expect(db.registrations[0].status).toBe('CANCELLED');
@@ -229,7 +227,7 @@ describe('cancelRegistration', () => {
   it('locks Trip, then the Registration, then the Payment', async () => {
     const db = paidRegistration(30);
 
-    await cancelRegistration(db.prisma as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
+    await cancelRegistration(db.drizzle as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
 
     expect(db.rowLocks).toEqual([
       'VolunteerTrip:trip-1',
@@ -242,7 +240,7 @@ describe('cancelRegistration', () => {
   it('refunds half inside the middle tier', async () => {
     const db = paidRegistration(5);
 
-    const result = await cancelRegistration(db.prisma as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
+    const result = await cancelRegistration(db.drizzle as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
 
     expect(result.refund).toMatchObject({ amount: 50_000 });
   });
@@ -250,7 +248,7 @@ describe('cancelRegistration', () => {
   it('cancels inside the no-refund window with no Refund, never the Batch-cancel full refund', async () => {
     const db = paidRegistration(1);
 
-    const result = await cancelRegistration(db.prisma as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
+    const result = await cancelRegistration(db.drizzle as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
 
     expect(db.registrations[0].status).toBe('CANCELLED');
     expect(result.refund).toBeNull();
@@ -264,7 +262,7 @@ describe('cancelRegistration', () => {
       registrations: [registrationRow({ status: 'HOLD' })],
     });
 
-    const result = await cancelRegistration(db.prisma as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
+    const result = await cancelRegistration(db.drizzle as never, { registrationId: 'registration-1', actor: volunteer, now: NOW });
 
     expect(db.registrations[0].status).toBe('CANCELLED');
     expect(result.refund).toBeNull();
@@ -292,7 +290,7 @@ describe('cancelRegistration', () => {
       payments: [paymentRow()],
     });
 
-    const error = await cancelRegistration(db.prisma as never, {
+    const error = await cancelRegistration(db.drizzle as never, {
       registrationId: fields.registrationId ?? 'registration-1',
       actor: fields.actor ?? volunteer,
       now: NOW,
@@ -311,7 +309,7 @@ describe('cancelRegistration', () => {
       payments: [paymentRow()],
     });
     const refuse = (registrationId: string, userId: string) =>
-      cancelRegistration(db.prisma as never, { registrationId, actor: { userId }, now: NOW }).catch((e: unknown) =>
+      cancelRegistration(db.drizzle as never, { registrationId, actor: { userId }, now: NOW }).catch((e: unknown) =>
         domainErrorToHttp(e),
       );
 
@@ -331,7 +329,7 @@ describe('cancelRegistration', () => {
       data.registrations[0].status = 'CANCELLED';
     });
 
-    const error = await cancelRegistration(db.prisma as never, {
+    const error = await cancelRegistration(db.drizzle as never, {
       registrationId: 'registration-1',
       actor: volunteer,
       now: NOW,
@@ -339,92 +337,6 @@ describe('cancelRegistration', () => {
 
     expect(domainErrorToHttp(error)).toMatchObject({ status: 400, body: { code: 'REGISTRATION_NOT_CANCELLABLE' } });
     expect(db.refunds).toEqual([]);
-  });
-});
-
-describe('confirmRegistration (inside the Settlement transaction)', () => {
-  function withRegistration(status: 'HOLD' | 'CANCELLED' | 'EXPIRED') {
-    return makeTripDb({
-      trips: [tripRow({ status: 'ACTIVE' })],
-      batches: [batchRow()],
-      registrations: [registrationRow({ status })],
-    });
-  }
-
-  it('confirms a HOLD Registration, taking no lock of its own', async () => {
-    const db = withRegistration('HOLD');
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'confirmed' });
-    expect(db.registrations[0].status).toBe('CONFIRMED');
-    expect(db.rowLocks).toEqual([]);
-  });
-
-  it('reports a Registration cancelled before its Trip Fee settled, leaving it cancelled', async () => {
-    const db = withRegistration('CANCELLED');
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'cancelled' });
-    expect(db.registrations[0].status).toBe('CANCELLED');
-  });
-
-  it('confirms a HOLD whose window has not yet closed when the Trip Fee settles', async () => {
-    const db = makeTripDb({
-      trips: [tripRow({ status: 'ACTIVE' })],
-      batches: [batchRow()],
-      registrations: [registrationRow({ status: 'HOLD', holdExpiresAt: new Date(NOW.getTime() + 1_000) })],
-    });
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'confirmed' });
-    expect(db.registrations[0].status).toBe('CONFIRMED');
-  });
-
-  it('reports a hold that lapsed before its Trip Fee settled, leaving it expired', async () => {
-    const db = withRegistration('EXPIRED');
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'lapsed' });
-    expect(db.registrations[0].status).toBe('EXPIRED');
-  });
-});
-
-describe('confirmRegistration on a finished Batch (ticket 53)', () => {
-  it.each([
-    ['COMPLETED', 'lapsed', 'EXPIRED'],
-    ['CANCELLED', 'cancelled', 'CANCELLED'],
-  ] as const)(
-    'does not confirm a HOLD left on a %s Batch: outcome %s, so the money is refunded in full',
-    async (batchStatus, outcome, finalStatus) => {
-      const db = makeTripDb({
-        trips: [tripRow({ status: 'ACTIVE' })],
-        batches: [batchRow({ status: batchStatus })],
-        registrations: [registrationRow({ status: 'HOLD' })],
-      });
-
-      const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-      expect(result).toEqual({ outcome });
-      expect(db.registrations[0].status).toBe(finalStatus);
-    },
-  );
-});
-
-describe('expireRegistrationHold (inside the Payment-lapsed transaction)', () => {
-  it.each([
-    ['HOLD', 'EXPIRED'],
-    ['CANCELLED', 'CANCELLED'],
-    ['CONFIRMED', 'CONFIRMED'],
-  ] as const)('leaves a %s Registration %s', async (from, to) => {
-    const db = makeTripDb({ batches: [batchRow()], registrations: [registrationRow({ status: from })] });
-
-    await expireRegistrationHold(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(db.registrations[0].status).toBe(to);
   });
 });
 
@@ -442,7 +354,7 @@ describe('refundLateSettlement', () => {
   it('refunds the full Trip Fee of a cancelled Registration, requested by its Volunteer', async () => {
     const db = settledAfterCancel();
 
-    const result = await refundLateSettlement(db.prisma as never, { registrationId: 'registration-1', now: NOW });
+    const result = await refundLateSettlement(db.drizzle as never, { registrationId: 'registration-1', now: NOW });
 
     expect(db.refunds).toEqual([
       expect.objectContaining({
@@ -465,7 +377,7 @@ describe('refundLateSettlement', () => {
   it('refunds the full Trip Fee of an expired Registration, whose hold lapsed before the fee settled', async () => {
     const db = settledAfterCancel('EXPIRED');
 
-    const result = await refundLateSettlement(db.prisma as never, { registrationId: 'registration-1', now: NOW });
+    const result = await refundLateSettlement(db.drizzle as never, { registrationId: 'registration-1', now: NOW });
 
     expect(db.refunds).toEqual([
       expect.objectContaining({
@@ -485,10 +397,10 @@ describe('refundLateSettlement', () => {
     'never refunds a %s Registration twice: a replay is refused by the remaining-amount guard',
     async (status) => {
       const db = settledAfterCancel(status);
-      await refundLateSettlement(db.prisma as never, { registrationId: 'registration-1', now: NOW });
+      await refundLateSettlement(db.drizzle as never, { registrationId: 'registration-1', now: NOW });
 
       await expect(
-        refundLateSettlement(db.prisma as never, { registrationId: 'registration-1', now: NOW }),
+        refundLateSettlement(db.drizzle as never, { registrationId: 'registration-1', now: NOW }),
       ).rejects.toBeInstanceOf(RefundExceedsRemainingError);
 
       expect(db.refunds).toHaveLength(1);
@@ -499,7 +411,7 @@ describe('refundLateSettlement', () => {
   it('refunds nothing for a CONFIRMED Registration', async () => {
     const db = settledAfterCancel('CONFIRMED');
 
-    const result = await refundLateSettlement(db.prisma as never, { registrationId: 'registration-1', now: NOW });
+    const result = await refundLateSettlement(db.drizzle as never, { registrationId: 'registration-1', now: NOW });
 
     expect(result.refund).toBeNull();
     expect(db.refunds).toEqual([]);

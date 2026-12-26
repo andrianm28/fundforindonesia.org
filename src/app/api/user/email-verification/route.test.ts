@@ -9,7 +9,6 @@ import { POST } from './route';
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/email-verification', () => ({ requestEmailVerification: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn() }));
 
 import { getServerSession } from '@/lib/auth';

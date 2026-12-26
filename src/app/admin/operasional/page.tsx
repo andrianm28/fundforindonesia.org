@@ -1,9 +1,11 @@
-import { prisma } from '@/lib/prisma';
+import { asc } from 'drizzle-orm';
+import { db } from '@/db';
+import { partnerOrganisation } from '@/db/schema';
 import { donationsEnabled } from '@/lib/donations';
 import { resolveOperations, type OperationsHistoryEntry } from '@/lib/operations';
 import { AdminOperationsForm } from '@/components/admin/AdminOperationsForm';
 import { AdminZakatSettingsForm } from '@/components/admin/AdminZakatSettingsForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -35,11 +37,11 @@ function show(field: OperationsHistoryEntry['changes'][number]['field'], v: bool
 
 export default async function AdminOperationsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const operations = await resolveOperations(prisma);
-  const organisations = await prisma.partnerOrganisation.findMany({
-    select: { id: true, name: true },
-    orderBy: { name: 'asc' },
-  });
+  const operations = await resolveOperations(db);
+  const organisations = await db
+    .select({ id: partnerOrganisation.id, name: partnerOrganisation.name })
+    .from(partnerOrganisation)
+    .orderBy(asc(partnerOrganisation.name));
 
   return (
     <div>

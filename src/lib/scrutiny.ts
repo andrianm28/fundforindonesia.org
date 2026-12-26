@@ -1,5 +1,8 @@
-import type { CampaignAuditMarker, DonationReviewMarker, Prisma } from "@/generated/prisma/client";
-import { resolveAbuseThresholds } from "./abuse-thresholds";
+import { eq } from "drizzle-orm";
+import type { DrizzleTransaction } from "@/db/reader";
+import { campaignAuditMarker, donation as donationTable, donationReviewMarker } from "@/db/schema";
+import type { CampaignAuditMarker, DonationReviewMarker } from "@/db/rows";
+import { resolveAbuseThresholdsDrizzle } from "./abuse-thresholds";
 import { withCountedCollectedAmount } from "./money/counted-payment";
 import { raiseAmountReviewVerificationRequest, type VerificationRequestState } from "./campaign-lifecycle";
 
@@ -36,7 +39,7 @@ import { raiseAmountReviewVerificationRequest, type VerificationRequestState } f
  * is not judged here yet.
  */
 
-export type ScrutinyDb = Prisma.TransactionClient;
+export type ScrutinyDb = DrizzleTransaction;
 
 /**
  * What the evaluation reads and writes, and nothing more: a transaction it is
@@ -78,7 +81,7 @@ export type ScrutinyOutcome = {
  * lifecycle module's own check under the Campaign row lock is what makes
  * that hold when two Donations settle at the same moment.
  *
- * The markers are upserts on their unique subject, so a Settlement retried
+ * The markers are inserted once per unique subject, so a Settlement retried
  * (prd-compliance 18) leaves one marker rather than several, and the audit
  * marker keeps the Gross and the time of the FIRST crossing rather than
  * being overwritten by whatever arrives next.
@@ -89,14 +92,13 @@ export async function evaluateSettledDonationScrutiny(
 ): Promise<ScrutinyOutcome> {
   const { donationId } = params;
   const now = params.now ?? new Date();
-  const donation = await db.donation.findUnique({
-    where: { id: donationId },
-    select: {
-      id: true,
-      amount: true,
-      campaign: { select: { id: true, collectedAmount: true, isDemo: true } },
+  const donation = await db.query.donation.findFirst({
+    where: eq(donationTable.id, donationId),
+    columns: { id: true, amount: true },
+    with: {
+      campaign: { columns: { id: true, collectedAmount: true, isDemo: true } },
       // The mode of what settled it (ticket 94).
-      payments: { select: { sandbox: true } },
+      payments: { columns: { sandbox: true } },
     },
   });
   if (!donation) throw new DonationNotSettledForReviewError(donationId);
@@ -114,39 +116,45 @@ export async function evaluateSettledDonationScrutiny(
     return { donationMarker: null, auditMarker: null, amountReview: null };
   }
 
-  const thresholds = await resolveAbuseThresholds(db);
+  const thresholds = await resolveAbuseThresholdsDrizzle(db);
 
-  const donationMarker =
-    donation.amount > thresholds.donationReviewAmount
-      ? await db.donationReviewMarker.upsert({
-          where: { donationId: donation.id },
-          create: {
-            donationId: donation.id,
-            campaignId: donation.campaign.id,
-            amount: donation.amount,
-            threshold: thresholds.donationReviewAmount,
-            flaggedAt: now,
-          },
-          update: {},
-        })
-      : null;
+  let donationMarker: DonationReviewMarker | null = null;
+  if (donation.amount > thresholds.donationReviewAmount) {
+    const [placed] = await db
+      .insert(donationReviewMarker)
+      .values({
+        donationId: donation.id,
+        campaignId: donation.campaign.id,
+        amount: donation.amount,
+        threshold: thresholds.donationReviewAmount,
+        flaggedAt: now,
+      })
+      .onConflictDoNothing({ target: donationReviewMarker.donationId })
+      .returning();
+    donationMarker =
+      placed ??
+      (await db.select().from(donationReviewMarker).where(eq(donationReviewMarker.donationId, donation.id)))[0]!;
+  }
 
   // The Gross that counts: the stored counter less what beta Payments put in it.
   const [counted] = await withCountedCollectedAmount(db, [donation.campaign]);
   const cumulativeGross = counted.collectedAmount;
-  const auditMarker =
-    cumulativeGross > thresholds.campaignAuditGross
-      ? await db.campaignAuditMarker.upsert({
-          where: { campaignId: donation.campaign.id },
-          create: {
-            campaignId: donation.campaign.id,
-            cumulativeGross,
-            threshold: thresholds.campaignAuditGross,
-            placedAt: now,
-          },
-          update: {},
-        })
-      : null;
+  let auditMarker: CampaignAuditMarker | null = null;
+  if (cumulativeGross > thresholds.campaignAuditGross) {
+    const [placed] = await db
+      .insert(campaignAuditMarker)
+      .values({
+        campaignId: donation.campaign.id,
+        cumulativeGross,
+        threshold: thresholds.campaignAuditGross,
+        placedAt: now,
+      })
+      .onConflictDoNothing({ target: campaignAuditMarker.campaignId })
+      .returning();
+    auditMarker =
+      placed ??
+      (await db.select().from(campaignAuditMarker).where(eq(campaignAuditMarker.campaignId, donation.campaign.id)))[0]!;
+  }
 
   // Strictly above, the way the PRD words both money limits ("di atas Rp100
   // juta"), and raised by the Donation that carries the Campaign past the

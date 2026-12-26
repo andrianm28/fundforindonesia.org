@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { cancelBatch, completeBatch, createBatch, editBatch, type TripActor } from './trip';
 import {
   BatchFieldsInvalidError,
@@ -12,6 +12,7 @@ import {
   TripNotFoundError,
 } from '@/lib/volunteer-trip-errors';
 import { NotAuthorizedError } from '@/lib/capacity';
+import { TransactionLimitError } from '@/db/transaction-limits';
 import { refundTiers } from './refund-table';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { batchRow, makeTripDb, paymentRow, registrationRow, tripRow } from '../../../tests/support/in-memory-trip-db';
@@ -33,7 +34,7 @@ describe('createBatch', () => {
   it('adds an OPEN Batch to the Fundraiser\'s Trip, locking the Trip first', async () => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    const { batch } = await createBatch(db.prisma as never, {
+    const { batch } = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       fields: FIELDS,
@@ -49,7 +50,7 @@ describe('createBatch', () => {
     const db = makeTripDb({ trips: [tripRow()] });
     const admin = { userId: 'admin-1', assignments: ['ADMIN' as const] };
 
-    await createBatch(db.prisma as never, { tripId: 'trip-1', actor: admin, fields: FIELDS, now: NOW });
+    await createBatch(db.drizzle, { tripId: 'trip-1', actor: admin, fields: FIELDS, now: NOW });
 
     expect(db.batches).toHaveLength(1);
   });
@@ -58,7 +59,7 @@ describe('createBatch', () => {
     const db = makeTripDb({ trips: [tripRow()] });
     const verifier = { userId: 'verifier-1', assignments: ['VERIFIER' as const] };
 
-    const error = await createBatch(db.prisma as never, {
+    const error = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: verifier,
       fields: FIELDS,
@@ -76,7 +77,7 @@ describe('createBatch', () => {
   it('refuses a Trip that does not exist with a 404', async () => {
     const db = makeTripDb();
 
-    const error = await createBatch(db.prisma as never, {
+    const error = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       fields: FIELDS,
@@ -89,7 +90,7 @@ describe('createBatch', () => {
   it.each(['DRAFT', 'SUBMITTED', 'REJECTED', 'ACTIVE', 'SUSPENDED'] as const)('adds a Batch to a %s Trip', async (status) => {
     const db = makeTripDb({ trips: [tripRow({ status })] });
 
-    await createBatch(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, fields: FIELDS, now: NOW });
+    await createBatch(db.drizzle, { tripId: 'trip-1', actor: fundraiser, fields: FIELDS, now: NOW });
 
     expect(db.batches).toHaveLength(1);
   });
@@ -97,7 +98,7 @@ describe('createBatch', () => {
   it.each(['CANCELLED', 'COMPLETED'] as const)('refuses a %s Trip with a 400, adding nothing', async (status) => {
     const db = makeTripDb({ trips: [tripRow({ status })] });
 
-    const error = await createBatch(db.prisma as never, {
+    const error = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       // Inconsistent too: the Trip's status is judged first, as before.
@@ -122,7 +123,7 @@ describe('createBatch', () => {
   ])('refuses %s with a 400 naming the field, in the form\'s own words, adding nothing', async (_, override, field, message) => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    const error = await createBatch(db.prisma as never, {
+    const error = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       fields: { ...FIELDS, ...override },
@@ -143,7 +144,7 @@ describe('completeBatch', () => {
   it('completes an OPEN Batch whose endDate has passed, locking the Trip then the Batch', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })], batches: [ended] });
 
-    const { batch } = await completeBatch(db.prisma as never, {
+    const { batch } = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -159,7 +160,7 @@ describe('completeBatch', () => {
   it('refuses an Admin who does not own the Trip with a 403, leaving the Batch OPEN', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [ended] });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: admin,
@@ -174,7 +175,7 @@ describe('completeBatch', () => {
   it('refuses someone who is neither the Fundraiser nor an Admin with a 403, before locking the Batch', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [ended] });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: stranger,
@@ -193,7 +194,7 @@ describe('completeBatch', () => {
   ])('refuses a Batch that %s with a 404', async (_, batches) => {
     const db = makeTripDb({ trips: [tripRow(), tripRow({ id: 'trip-2', slug: 'lain' })], batches });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -210,7 +211,7 @@ describe('completeBatch', () => {
   it.each(['CLOSED', 'CANCELLED', 'COMPLETED'] as const)('refuses a %s Batch with a 409', async (status) => {
     const db = makeTripDb({ trips: [tripRow()], batches: [{ ...ended, status }] });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -226,7 +227,7 @@ describe('completeBatch', () => {
   it('refuses a Batch whose endDate has not passed with a 400', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -245,7 +246,7 @@ describe('completeBatch', () => {
       data.batches[0].status = 'CANCELLED';
     });
 
-    const error = await completeBatch(db.prisma as never, {
+    const error = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -275,7 +276,7 @@ describe('completeBatch leaves no HOLD behind (ticket 53)', () => {
   it('expires every HOLD and leaves CONFIRMED and CANCELLED Registrations as they were', async () => {
     const db = seed();
 
-    await completeBatch(db.prisma as never, {
+    await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -292,7 +293,7 @@ describe('completeBatch leaves no HOLD behind (ticket 53)', () => {
   it('leaves the HOLD alone when the completion is refused', async () => {
     const db = seed();
 
-    await completeBatch(db.prisma as never, {
+    await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -324,7 +325,7 @@ describe('completeBatch attendance (ticket 35)', () => {
       payments: [paymentRow({ id: 'p1', registrationId: 'r1' })],
     });
   const complete = (db: ReturnType<typeof seed>, ids: string[], actor: TripActor = fundraiser) =>
-    completeBatch(db.prisma as never, {
+    completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor,
@@ -445,7 +446,7 @@ describe('editBatch', () => {
   it('changes an OPEN Batch\'s dates and quotas, locking the Trip then the Batch', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })], batches: [batchRow()] });
 
-    const { batch } = await editBatch(db.prisma as never, {
+    const { batch } = await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -470,7 +471,7 @@ describe('editBatch', () => {
   ])('refuses an edit leaving %s, in Indonesian words with no field identifiers', async (_, edits, field, message) => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })], batches: [batchRow()] });
 
-    const error = await editBatch(db.prisma as never, {
+    const error = await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -487,7 +488,7 @@ describe('editBatch', () => {
   it('lets an Admin who does not own the Trip edit a Batch', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    await editBatch(db.prisma as never, {
+    await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: admin,
@@ -501,7 +502,7 @@ describe('editBatch', () => {
   it('refuses someone who is neither the Fundraiser nor an Admin with a 403, changing nothing', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    const error = await editBatch(db.prisma as never, {
+    const error = await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: stranger,
@@ -516,7 +517,7 @@ describe('editBatch', () => {
   it.each(['CLOSED', 'CANCELLED', 'COMPLETED'] as const)('refuses a %s Batch with a 409', async (status) => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow({ status })] });
 
-    const error = await editBatch(db.prisma as never, {
+    const error = await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -539,7 +540,7 @@ describe('editBatch', () => {
   ])('refuses %s with a 400 naming the field, changing nothing', async (_, edits, field) => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    const error = await editBatch(db.prisma as never, {
+    const error = await editBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -557,7 +558,7 @@ describe('editBatch with Registrations (ticket 48)', () => {
   const PAST = new Date('2026-09-20T00:00:00Z');
   const SOON = new Date('2026-09-27T00:00:00Z');
   const edit = (db: ReturnType<typeof makeTripDb>, edits: Parameters<typeof editBatch>[1]['edits']) =>
-    editBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, edits, now: NOW }).catch(
+    editBatch(db.drizzle, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, edits, now: NOW }).catch(
       (e: unknown) => e,
     );
   const withRegistration = (status: 'CONFIRMED' | 'HOLD', holdExpiresAt = new Date('2026-09-26T10:30:00Z')) =>
@@ -600,7 +601,7 @@ describe('editBatch with Registrations (ticket 48)', () => {
     expect(original.endDate.getTime()).toBeGreaterThan(NOW.getTime());
 
     const edited = await edit(db, { startDate: new Date('2026-09-01T00:00:00Z'), endDate: new Date('2026-09-05T00:00:00Z') });
-    const completed = await completeBatch(db.prisma as never, {
+    const completed = await completeBatch(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -705,7 +706,7 @@ describe('editBatch with Registrations (ticket 48)', () => {
 
   it('createBatch refuses dates not after now', async () => {
     const db = makeTripDb({ trips: [tripRow()] });
-    const error = await createBatch(db.prisma as never, {
+    const error = await createBatch(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       fields: { ...FIELDS, registrationDeadline: PAST, startDate: PAST, endDate: PAST },
@@ -740,7 +741,7 @@ describe('cancelBatch', () => {
   it('cancels the Batch and its live Registrations, refunding each paid one in full', async () => {
     const db = underQuota();
 
-    const result = await cancelBatch(db.prisma as never, {
+    const result = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -773,7 +774,7 @@ describe('cancelBatch', () => {
   it('locks Trip, then Batch, then its Registrations, then each Payment', async () => {
     const db = underQuota();
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     // Every lock, as taken. createRefund re-enters the Trip lock this
     // transaction already holds (waiting on nothing) before each Payment;
@@ -800,7 +801,7 @@ describe('cancelBatch', () => {
       }),
     );
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     expect(db.refunds.map((r) => r.amount)).toEqual([100_000, 250_000]);
   });
@@ -808,7 +809,7 @@ describe('cancelBatch', () => {
   it('lets an Admin who does not own the Trip cancel, requesting the Refunds as themselves', async () => {
     const db = underQuota();
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: admin, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: admin, now: NOW });
 
     expect(db.batch().status).toBe('CANCELLED');
     expect(db.refunds.map((r) => r.requestedById)).toEqual(['admin-1', 'admin-1']);
@@ -817,7 +818,7 @@ describe('cancelBatch', () => {
   it('cancels a Batch with no live Registrations, refunding nothing', async () => {
     const db = makeTripDb({ trips: [tripRow()], batches: [batchRow()] });
 
-    const result = await cancelBatch(db.prisma as never, {
+    const result = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -832,7 +833,7 @@ describe('cancelBatch', () => {
   it('refuses a Batch that met its minimum quota with a 400, changing and refunding nothing', async () => {
     const db = underQuota(batchRow({ minQuota: 2 }));
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -849,7 +850,7 @@ describe('cancelBatch', () => {
   it('refuses someone who is neither the Fundraiser nor an Admin with a 403, changing nothing', async () => {
     const db = underQuota();
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: stranger,
@@ -864,7 +865,7 @@ describe('cancelBatch', () => {
   it.each(['CLOSED', 'CANCELLED', 'COMPLETED'] as const)('refuses a %s Batch with a 409, refunding nothing', async (status) => {
     const db = underQuota(batchRow({ status }));
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -877,9 +878,9 @@ describe('cancelBatch', () => {
 
   it('refuses a second cancel with a 409, so no Registration is refunded twice', async () => {
     const db = underQuota();
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
-    const error = await cancelBatch(db.prisma as never, {
+    const error = await cancelBatch(db.drizzle as never, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       actor: fundraiser,
@@ -897,7 +898,7 @@ describe('cancelBatch', () => {
       data.payments.push(paymentRow({ id: 'payment-c', registrationId: 'reg-hold', amount: 175_000 }));
     });
 
-    await cancelBatch(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
+    await cancelBatch(db.drizzle as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW });
 
     expect(db.registrations.find((r) => r.id === 'reg-hold')!.status).toBe('CANCELLED');
     expect(db.refunds.map((r) => [r.paymentId, r.amount])).toEqual([
@@ -905,5 +906,40 @@ describe('cancelBatch', () => {
       ['payment-b', 250_000],
       ['payment-c', 175_000],
     ]);
+  });
+});
+
+describe("cancelBatch's transaction", () => {
+  it('keeps the 2 s start limit of the Refund commands', async () => {
+    vi.useFakeTimers();
+    try {
+      // A pool with no free connection: the transaction never starts.
+      const db = { transaction: () => new Promise(() => {}) };
+      let refusal: unknown;
+      void cancelBatch(db as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW }).catch(
+        (error: unknown) => (refusal = error),
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(refusal).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refusal).toBeInstanceOf(TransactionLimitError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the 5 s run limit: the transaction is rolled back under a command still waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const execute = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(undefined);
+      const db = { transaction: (run: (tx: unknown) => unknown) => run({ execute }) };
+      void cancelBatch(db as never, { tripId: 'trip-1', batchId: 'batch-1', actor: fundraiser, now: NOW }).catch(() => {});
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(execute).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execute).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

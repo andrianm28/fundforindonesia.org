@@ -10,10 +10,9 @@ export type Database = NodePgDatabase<typeof fullSchema>;
 const globalForDb = globalThis as unknown as { db: Database | undefined };
 
 /**
- * Build-time stand-in, the Drizzle twin of the Prisma mock in
- * src/lib/prisma.ts: every query builder chain resolves to no rows, and
+ * Build-time stand-in: every query builder chain resolves to no rows, and
  * `transaction` runs its callback against the same stand-in. Prerendered pages
- * therefore build without a database, exactly as they do with Prisma.
+ * therefore build without a database.
  */
 function createBuildTimeMock(): Database {
   const chain: object = new Proxy(function () {}, {

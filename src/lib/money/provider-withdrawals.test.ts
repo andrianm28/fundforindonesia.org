@@ -9,6 +9,8 @@ import {
   ProviderWithdrawalProofRequiredError,
 } from './provider-withdrawals';
 import { ledgerGroupBy, type LedgerGroupByArgs } from '../../../tests/support/ledger-group-by';
+import { ledgerReader } from '../../../tests/support/ledger-drizzle';
+import { moneyDb } from '../../../tests/support/money-db-mock';
 
 /**
  * The sweep from the payment provider to the Collection Account, and the
@@ -76,15 +78,10 @@ function makeTx() {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         if (references.has(String(data.reference))) throw uniqueViolation();
         references.add(String(data.reference));
-        const row = { id: `pw-${++withdrawalCounter}`, recordedAt: new Date('2026-09-30T00:00:00Z'), ...data } as WithdrawalRow;
+        const row = { id: `pw-${++withdrawalCounter}`, ...data, recordedAt: new Date('2026-09-30T00:00:00Z') } as unknown as WithdrawalRow;
         rows.push(row);
         return row;
       }),
-      findMany: vi.fn(async (args?: { where?: { merchantEntity?: string } }) =>
-        rows
-          .filter((r) => !args?.where?.merchantEntity || (r as unknown as { merchantEntity?: string }).merchantEntity === args.where.merchantEntity)
-          .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime()),
-      ),
     },
     partnerOrganisation: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
@@ -106,11 +103,12 @@ function makeTx() {
   };
 }
 
-function makePrisma(tx: ReturnType<typeof makeTx>) {
-  return {
+function makeDb(tx: ReturnType<typeof makeTx>) {
+  const fake = {
     $transaction: vi.fn(async (cb: (client: unknown) => unknown) => cb(tx)),
     providerWithdrawal: { findUniqueOrThrow: vi.fn(async ({ where }: { where: { id: string } }) => rows.find((r) => r.id === where.id)) },
   };
+  return moneyDb(() => fake);
 }
 
 const ADMIN = 'admin-1';
@@ -150,9 +148,9 @@ beforeEach(() => {
 describe('recordProviderWithdrawal', () => {
   it('posts a balanced journal that moves the money out of the Provider Balance and into the bank', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
 
-    const withdrawal = await recordProviderWithdrawal(prisma as never, validInput());
+    const withdrawal = await recordProviderWithdrawal(db as never, validInput());
 
     expect(withdrawal.id).toBe('pw-1');
     expect(tx.ledgerEntry.createMany).toHaveBeenCalledTimes(1);
@@ -169,7 +167,7 @@ describe('recordProviderWithdrawal', () => {
   it('stamps the provider and the withdrawal on every leg, so the pot shrinks for that provider and the movement can be attributed', async () => {
     const tx = makeTx();
 
-    await recordProviderWithdrawal(makePrisma(tx) as never, validInput());
+    await recordProviderWithdrawal(makeDb(tx) as never, validInput());
 
     // Without provider on both legs, providerBalances cannot split the pot and
     // a report would be reconciling a total against a per-provider reading.
@@ -182,7 +180,7 @@ describe('recordProviderWithdrawal', () => {
   it('posts under a transactionId derived from the withdrawal it created, so the ledger claim makes the post one-shot', async () => {
     const tx = makeTx();
 
-    await recordProviderWithdrawal(makePrisma(tx) as never, validInput());
+    await recordProviderWithdrawal(makeDb(tx) as never, validInput());
 
     // The claim on this id is the ledger's own (prd-compliance 28b), and the
     // reference's unique index is the claim that stops a second sweep being
@@ -193,10 +191,10 @@ describe('recordProviderWithdrawal', () => {
 
   it('refuses a second recording of the same provider reference, and posts nothing for it', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
-    await recordProviderWithdrawal(prisma as never, validInput());
+    const db = makeDb(tx);
+    await recordProviderWithdrawal(db as never, validInput());
 
-    await expect(recordProviderWithdrawal(prisma as never, validInput())).rejects.toThrow(
+    await expect(recordProviderWithdrawal(db as never, validInput())).rejects.toThrow(
       ProviderWithdrawalDuplicateError,
     );
     // One sweep, one journal. A retry of the same disbursement must not take
@@ -207,14 +205,14 @@ describe('recordProviderWithdrawal', () => {
 
   it('records a sweep whose destination is a registered Collecting Entity, and one whose destination is not', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
 
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-1' }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-1' }));
     // ADR 0011's whole point: the collection account may belong to a different
     // legal entity than the Merchant Account, so the entity is recorded -- and
     // its absence is allowed, because a sweep to the platform's own bank is a
     // real thing that is not a Partner Organisation.
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-2', collectingEntityId: null }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-2', collectingEntityId: null }));
 
     expect(rows.map((r) => r.collectingEntityId)).toEqual(['org-1', null]);
   });
@@ -223,7 +221,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
 
     await expect(
-      recordProviderWithdrawal(makePrisma(tx) as never, validInput({ collectingEntityId: 'org-does-not-exist' })),
+      recordProviderWithdrawal(makeDb(tx) as never, validInput({ collectingEntityId: 'org-does-not-exist' })),
     ).rejects.toThrow(ProviderWithdrawalNotFoundError);
     expect(rows).toHaveLength(0);
     expect(ledgerRows).toHaveLength(0);
@@ -233,7 +231,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
 
     await expect(
-      recordProviderWithdrawal(makePrisma(tx) as never, validInput({ proofReference: '   ' })),
+      recordProviderWithdrawal(makeDb(tx) as never, validInput({ proofReference: '   ' })),
     ).rejects.toThrow(ProviderWithdrawalProofRequiredError);
     expect(rows).toHaveLength(0);
   });
@@ -248,12 +246,12 @@ describe('recordProviderWithdrawal', () => {
     // numbers looked complete. Money was not lost -- it was just in two buckets,
     // and the report said the two providers agreed.
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 1_200_000);
 
-    await recordProviderWithdrawal(prisma as never, validInput({ provider: 'Sumopod' }));
+    await recordProviderWithdrawal(db as never, validInput({ provider: 'Sumopod' }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
     // One provider, not two, and it is the name the ledger already used.
     expect(report.map((r) => r.provider)).toEqual(['sumopod']);
     expect(report[0].pot).toEqual({ provider: 'sumopod', debited: 1_200_000, credited: 750_000, balance: 450_000 });
@@ -266,7 +264,7 @@ describe('recordProviderWithdrawal', () => {
   it('refuses a provider this build has no adapter for, rather than filing the sweep under a name nothing else uses', async () => {
     // A pot split by a name no code can settle, refund or reconcile against is
     // the same split the case difference above caused, arrived at deliberately.
-    const tx = makePrisma(makeTx());
+    const tx = makeDb(makeTx());
 
     await expect(
       recordProviderWithdrawal(tx as never, validInput({ provider: 'zendesk' })),
@@ -279,7 +277,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
 
     await expect(
-      recordProviderWithdrawal(makePrisma(tx) as never, validInput({ provider: '  ' })),
+      recordProviderWithdrawal(makeDb(tx) as never, validInput({ provider: '  ' })),
     ).rejects.toThrow(ProviderWithdrawalInputError);
     expect(rows).toHaveLength(0);
   });
@@ -288,7 +286,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
 
     await expect(
-      recordProviderWithdrawal(makePrisma(tx) as never, validInput({ destinationName: '' })),
+      recordProviderWithdrawal(makeDb(tx) as never, validInput({ destinationName: '' })),
     ).rejects.toThrow(ProviderWithdrawalInputError);
   });
 
@@ -296,7 +294,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
     for (const amount of [0, -1, 1000.5]) {
       await expect(
-        recordProviderWithdrawal(makePrisma(tx) as never, validInput({ amount })),
+        recordProviderWithdrawal(makeDb(tx) as never, validInput({ amount })),
       ).rejects.toThrow(ProviderWithdrawalAmountError);
     }
     expect(rows).toHaveLength(0);
@@ -309,7 +307,7 @@ describe('recordProviderWithdrawal', () => {
     // and look like a provider owing the platform money.
     for (const providerBalanceBefore of [-1, 1000.5]) {
       await expect(
-        recordProviderWithdrawal(makePrisma(tx) as never, validInput({ providerBalanceBefore })),
+        recordProviderWithdrawal(makeDb(tx) as never, validInput({ providerBalanceBefore })),
       ).rejects.toThrow(ProviderWithdrawalAmountError);
     }
     expect(rows).toHaveLength(0);
@@ -323,7 +321,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
 
     const withdrawal = await recordProviderWithdrawal(
-      makePrisma(tx) as never,
+      makeDb(tx) as never,
       validInput({ amount: 750_000, providerBalanceBefore: 1_200_000, providerBalanceAfter: 430_000 }),
     );
 
@@ -335,7 +333,7 @@ describe('recordProviderWithdrawal', () => {
     const tx = makeTx();
     tx.ledgerEntry.createMany.mockRejectedValueOnce(new Error('disk is on fire'));
 
-    await expect(recordProviderWithdrawal(makePrisma(tx) as never, validInput())).rejects.toThrow('disk is on fire');
+    await expect(recordProviderWithdrawal(makeDb(tx) as never, validInput())).rejects.toThrow('disk is on fire');
     // The caller rolls the whole thing back, which is why the route wraps this
     // in a transaction rather than letting the row stand on its own.
     expect(tx.providerWithdrawal.create).toHaveBeenCalled();
@@ -350,16 +348,16 @@ describe('reconcileProviderBalances', () => {
     const tx = makeTx();
     await settleAt(tx, 'sumopod', 1_000_000);
 
-    expect(await reconcileProviderBalances(tx as never)).toEqual([]);
+    expect(await reconcileProviderBalances(ledgerReader(ledgerRows, rows))).toEqual([]);
   });
 
   it('reports a zero divergence when the provider balance moved by exactly what was swept', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 1_200_000);
-    await recordProviderWithdrawal(prisma as never, validInput());
+    await recordProviderWithdrawal(db as never, validInput());
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report).toEqual([
       {
@@ -395,11 +393,11 @@ describe('reconcileProviderBalances', () => {
     // a ledger from a human reading is how a difference disappears instead of
     // being explained.
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 1_200_000);
-    await recordProviderWithdrawal(prisma as never, validInput({ providerBalanceAfter: 430_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ providerBalanceAfter: 430_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report[0].difference).toBe(20_000);
     expect(report[0].withdrawals[0].difference).toBe(20_000);
@@ -410,12 +408,12 @@ describe('reconcileProviderBalances', () => {
 
   it('adds up the sweeps per provider, so one gap among many is visible rather than averaged away', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 5_000_000);
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-1', amount: 1_000_000, providerBalanceBefore: 5_000_000, providerBalanceAfter: 4_000_000 }));
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-2', amount: 1_000_000, providerBalanceBefore: 4_000_000, providerBalanceAfter: 2_980_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-1', amount: 1_000_000, providerBalanceBefore: 5_000_000, providerBalanceAfter: 4_000_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-2', amount: 1_000_000, providerBalanceBefore: 4_000_000, providerBalanceAfter: 2_980_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report[0].withdrawn).toBe(2_000_000);
     expect(report[0].providerMovedBy).toBe(2_020_000);
@@ -432,13 +430,13 @@ describe('reconcileProviderBalances', () => {
     // statement. Both are names this build can actually speak to, because a
     // sweep of a provider it cannot is refused rather than recorded.
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 2_000_000);
     await settleAt(tx, 'mock', 900_000);
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-S', amount: 500_000, providerBalanceBefore: 2_000_000, providerBalanceAfter: 1_500_000 }));
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'SP-M', provider: 'mock', amount: 400_000, providerBalanceBefore: 900_000, providerBalanceAfter: 460_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-S', amount: 500_000, providerBalanceBefore: 2_000_000, providerBalanceAfter: 1_500_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'SP-M', provider: 'mock', amount: 400_000, providerBalanceBefore: 900_000, providerBalanceAfter: 460_000 }));
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     expect(report.map((r) => [r.provider, r.difference])).toEqual([
       ['sumopod', 0],
@@ -453,16 +451,16 @@ describe('reconcileProviderBalances', () => {
     // the money actually left it, and the divergence would then read as the
     // provider's own discrepancy rather than as this ticket's known gap.
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     await settleAt(tx, 'sumopod', 1_200_000);
-    await recordProviderWithdrawal(prisma as never, validInput());
+    await recordProviderWithdrawal(db as never, validInput());
     await tx.ledgerEntry.createMany({
       data: [
         { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: 120_000, provider: null, providerWithdrawalId: null, transactionId: 'payout-completed-payout-1', campaignId: null, volunteerTripId: null, programId: null },
       ],
     });
 
-    const report = await reconcileProviderBalances(tx as never);
+    const report = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
 
     // The sweep still reconciles exactly: the drain is not its discrepancy.
     expect(report[0].difference).toBe(0);
@@ -479,7 +477,7 @@ describe('reconcileProviderBalances', () => {
 describe('provider withdrawals per merchant entity (ADR 0027)', () => {
   it('defaults a sweep to YAYASAN and stamps it on the row and on both legs, with the actor and the receiving entity', async () => {
     const tx = makeTx();
-    const withdrawal = await recordProviderWithdrawal(makePrisma(tx) as never, validInput());
+    const withdrawal = await recordProviderWithdrawal(makeDb(tx) as never, validInput());
 
     expect(tx.providerWithdrawal.create).toHaveBeenCalledWith({ data: expect.objectContaining({ merchantEntity: 'YAYASAN' }) });
     expect(withdrawal).toMatchObject({ merchantEntity: 'YAYASAN' });
@@ -491,7 +489,7 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
 
   it('records a BADAN_USAHA sweep against BADAN_USAHA, on the row and on the legs', async () => {
     const tx = makeTx();
-    await recordProviderWithdrawal(makePrisma(tx) as never, validInput({ merchantEntity: 'BADAN_USAHA' }));
+    await recordProviderWithdrawal(makeDb(tx) as never, validInput({ merchantEntity: 'BADAN_USAHA' }));
     expect(tx.providerWithdrawal.create).toHaveBeenCalledWith({ data: expect.objectContaining({ merchantEntity: 'BADAN_USAHA' }) });
     expect(ledgerRows.map((r) => (r as unknown as { merchantEntity: string }).merchantEntity)).toEqual(['BADAN_USAHA', 'BADAN_USAHA']);
   });
@@ -499,7 +497,7 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
   it('refuses an unknown entity, writing nothing', async () => {
     const tx = makeTx();
     await expect(
-      recordProviderWithdrawal(makePrisma(tx) as never, validInput({ merchantEntity: 'KOPERASI' })),
+      recordProviderWithdrawal(makeDb(tx) as never, validInput({ merchantEntity: 'KOPERASI' })),
     ).rejects.toThrow(ProviderWithdrawalInputError);
     expect(tx.providerWithdrawal.create).not.toHaveBeenCalled();
     expect(ledgerRows).toEqual([]);
@@ -507,7 +505,7 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
 
   it('reconciles each entity on its own: a sweep of one never appears in, or moves, the other', async () => {
     const tx = makeTx();
-    const prisma = makePrisma(tx);
+    const db = makeDb(tx);
     // Money arrives at both merchants (rows as the settlement posts them).
     for (const [entity, gross] of [['YAYASAN', 1_000_000], ['BADAN_USAHA', 400_000]] as const) {
       await tx.ledgerEntry.createMany({
@@ -516,11 +514,11 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
         ],
       });
     }
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'Y-1', amount: 300_000, providerBalanceBefore: 1_000_000, providerBalanceAfter: 700_000 }));
-    await recordProviderWithdrawal(prisma as never, validInput({ reference: 'B-1', merchantEntity: 'BADAN_USAHA', amount: 100_000, providerBalanceBefore: 400_000, providerBalanceAfter: 290_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'Y-1', amount: 300_000, providerBalanceBefore: 1_000_000, providerBalanceAfter: 700_000 }));
+    await recordProviderWithdrawal(db as never, validInput({ reference: 'B-1', merchantEntity: 'BADAN_USAHA', amount: 100_000, providerBalanceBefore: 400_000, providerBalanceAfter: 290_000 }));
 
-    const yayasan = await reconcileProviderBalances(tx as never, 'YAYASAN');
-    const badan = await reconcileProviderBalances(tx as never, 'BADAN_USAHA');
+    const yayasan = await reconcileProviderBalances(ledgerReader(ledgerRows, rows), 'YAYASAN');
+    const badan = await reconcileProviderBalances(ledgerReader(ledgerRows, rows), 'BADAN_USAHA');
 
     expect(yayasan).toHaveLength(1);
     expect(yayasan[0]).toMatchObject({ provider: 'sumopod', withdrawn: 300_000, difference: 0 });
@@ -533,7 +531,7 @@ describe('provider withdrawals per merchant entity (ADR 0027)', () => {
     expect(badan[0].withdrawals.map((w) => w.reference)).toEqual(['B-1']);
 
     // And with no entity named it is the whole account, as before.
-    const all = await reconcileProviderBalances(tx as never);
+    const all = await reconcileProviderBalances(ledgerReader(ledgerRows, rows));
     expect(all[0].withdrawn).toBe(400_000);
   });
 });

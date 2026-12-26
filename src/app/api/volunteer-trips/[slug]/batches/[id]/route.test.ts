@@ -1,9 +1,18 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findUnique: vi.fn() },
+// The slug lookup answers what `mockTripFindUnique` holds; the commands get `db` itself.
+const { mockTripFindUnique } = vi.hoisted(() => ({ mockTripFindUnique: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          const row = await mockTripFindUnique();
+          return row ? [row] : [];
+        },
+      }),
+    }),
   },
 }));
 
@@ -17,7 +26,7 @@ vi.mock('@/lib/volunteer/trip', () => ({
   completeBatch: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { cancelBatch, completeBatch, editBatch } from '@/lib/volunteer/trip';
 import {
@@ -30,7 +39,6 @@ import {
 import { NotAuthorizedError } from '@/lib/capacity';
 import { PATCH } from './route';
 
-const mockTripFindUnique = prisma.volunteerTrip.findUnique as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 const mockEditBatch = editBatch as unknown as Mock;
 const mockCancelBatch = cancelBatch as unknown as Mock;
@@ -125,7 +133,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ batch: { id: 'batch-1', maxQuota: 25, status: 'OPEN' } });
-      expect(mockEditBatch).toHaveBeenCalledWith(prisma, {
+      expect(mockEditBatch).toHaveBeenCalledWith(db, {
         ...OPERATION,
         edits: {
           maxQuota: 25,
@@ -167,7 +175,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       const response = await PATCH(patchRequest({ action: 'cancel' }), routeContext());
 
       expect(response.status).toBe(200);
-      expect(mockCancelBatch).toHaveBeenCalledWith(prisma, OPERATION);
+      expect(mockCancelBatch).toHaveBeenCalledWith(db, OPERATION);
       expect(mockEditBatch).not.toHaveBeenCalled();
       expect(await response.json()).toEqual({
         batch: { id: 'batch-1', status: 'CANCELLED' },
@@ -184,7 +192,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       const response = await PATCH(patchRequest({ action: 'complete', attendedRegistrationIds: [] }), routeContext());
 
       expect(response.status).toBe(200);
-      expect(mockCompleteBatch).toHaveBeenCalledWith(prisma, { ...OPERATION, attendedRegistrationIds: [] });
+      expect(mockCompleteBatch).toHaveBeenCalledWith(db, { ...OPERATION, attendedRegistrationIds: [] });
       expect(await response.json()).toEqual({ batch: { id: 'batch-1', status: 'COMPLETED' } });
     });
 
@@ -202,7 +210,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockCompleteBatch).toHaveBeenCalledWith(prisma, {
+      expect(mockCompleteBatch).toHaveBeenCalledWith(db, {
         ...OPERATION,
         attendedRegistrationIds: ['reg-a', 'reg-b'],
       });

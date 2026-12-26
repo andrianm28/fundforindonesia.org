@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { judgeCapacity, OwnSubjectConflictError, type RequestedCapacity } from './capacity';
 import { NotAuthorizedError } from './campaign-lifecycle-errors';
 import { domainErrorToHttp } from './domain-errors';

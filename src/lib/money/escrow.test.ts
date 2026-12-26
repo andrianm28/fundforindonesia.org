@@ -6,14 +6,20 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 // postTransaction is exercised for real -- assertions below check the rows
 // actually handed to ledgerEntry.createMany, not merely that some function
 // was called.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     payment: { findMany: vi.fn(), updateMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }));
 
-import { prisma } from '@/lib/prisma';
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../tests/support/model-mocks');
+  const { escrowDb } = await import('../../../tests/support/escrow-db');
+  return { db: escrowDb(prisma) };
+});
+
+import { prisma } from '../../../tests/support/model-mocks';
 import { releaseMaturedEscrow, ESCROW_HOLD_DAYS, ESCROW_RELEASE_SWEEP_LIMIT, ESCROW_RELEASE_SWEEP_SCAN_LIMIT } from './escrow';
 
 const mockPaymentFindMany = prisma.payment.findMany as unknown as Mock;
@@ -135,12 +141,11 @@ function makeDb(
           (!campaignFilter || p.campaignId === campaignFilter) &&
           (!tripFilter || p.tripId === tripFilter),
       );
-      // Mirrors releaseMaturedEscrow's own single-query `orderBy: [{
-      // escrowSweepDeferredAt: { sort: 'asc', nulls: 'first' } },
-      // { escrowReleaseAt: 'asc' }, { id: 'asc' }]` (ticket 15). NOTE: this
-      // reimplements that ordering by hand over an in-memory array -- an
-      // approximation of Prisma's actual ORDER-BY-NULLS SQL semantics, not a
-      // test that exercises Prisma or Postgres themselves. The rotation
+      // Mirrors releaseMaturedEscrow's own single-query ORDER BY
+      // "escrowSweepDeferredAt" asc nulls first, "escrowReleaseAt", id
+      // (ticket 15). NOTE: this reimplements that ordering by hand over an
+      // in-memory array -- an approximation of Postgres's NULLS FIRST, not a
+      // test that exercises Postgres itself. The rotation
       // itself is proved against a real Postgres in
       // src/__tests__/integration/escrow-sweep-rotation.test.ts; this file's
       // job is everything else (guards, fee math, idempotency) that does not

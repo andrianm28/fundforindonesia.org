@@ -95,7 +95,7 @@ export async function POST(request: NextRequest) {
       const now = new Date();
       const created = await insertWithContact(tx, 'user', {
         name,
-        password: null,
+        passwordHash: null,
         profileType,
         email,
         phone: phone.value,

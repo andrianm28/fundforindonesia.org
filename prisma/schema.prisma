@@ -54,8 +54,8 @@ model User {
   // Field-level protection (ADR 0012), contract step (prd-compliance 16): the
   // plaintext `email` and `phone` columns are gone, so a stolen database dump
   // no longer hands over a Donor address. The columns below are written and
-  // read through src/lib/contact-fields.ts, and the client hook in
-  // src/lib/field-protection.ts seals any plaintext a caller hands it rather
+  // read through src/lib/contact-fields.ts, and src/db/contact-writes.ts, which
+  // every write goes through, seals any plaintext a caller hands it rather
   // than letting it through. `name` stays plaintext by decision, not by
   // omission: it is already shown publicly, and Refund compares it.
   //
@@ -406,7 +406,7 @@ enum PartnershipBudgetRange {
 /// (CONTEXT.md, Partnership Inquiry; ticket csr-05). Submitted by an
 /// unauthenticated public form and answered by the partnership team, so it
 /// carries contact details -- a named person, so ADR 0012 protects them the same
-/// way it protects a Donor's (see src/lib/field-protection.ts) -- and it moves
+/// way it protects a Donor's (see src/db/contact-writes.ts) -- and it moves
 /// no money: the Program itself never takes money online, and an Inquiry is not
 /// an entity that can hold any.
 model PartnershipInquiry {
@@ -1912,8 +1912,8 @@ model Payment {
   /// (chargeDonation and the Trip Fee registration route) and never changed:
   /// the mode has to be on the row and not read from the environment. Beta
   /// rows are excluded PERMANENTLY from real figures (nothing is deleted at
-  /// go-live): read only through countedPaymentWhere
-  /// (src/lib/money/counted-payment.ts), which keeps them out of the public
+  /// go-live): read only through the predicates of
+  /// src/lib/money/counted-payment.ts, which keep them out of the public
   /// totals and the reconciliation report (ticket rilis-1-benda/92).
   sandbox        Boolean        @default(false)
   status         PaymentStatus  @default(PENDING)

@@ -1,5 +1,18 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Kind, type Payment, type Prisma, type PrismaClient, type Refund, type RefundStatus } from '@/generated/prisma/client';
+import { and, asc, count, eq, inArray, ne, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
+import {
+  campaignTransfer,
+  donation as donationTable,
+  ledgerEntry,
+  payment as paymentTable,
+  refund as refundTable,
+  registration as registrationTable,
+  volunteerBatch,
+} from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
+import { Kind, type RefundStatus } from '@/db/enums';
 import { OwnSubjectConflictError } from '@/lib/capacity';
 import { lockAndLoad, requireNotOwnerAsAdmin } from '@/lib/subject-guard';
 import { requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';
@@ -44,7 +57,7 @@ import {
   RefundResolutionActorError,
   RefundReasonInvalidError,
 } from './errors';
-import { STANDING_REFUND_WHERE, isRefundStanding, readRefundFreezeEntries } from './refund-standing';
+import { standingRefundCondition, isRefundStanding, readRefundFreezeEntries } from './refund-standing';
 import { emailRefundOutcome, emailTripFeeRefundApproved } from '@/lib/status-emails';
 import type { Mailer } from '@/lib/mail';
 import { notifyRefundCompleted } from '@/lib/notifications';
@@ -102,10 +115,90 @@ export {
   RefundReasonInvalidError,
 };
 
+type Refund = typeof refundTable.$inferSelect;
+type Payment = typeof paymentTable.$inferSelect;
+
 type PaymentWithSubjectLinks = Pick<Payment, 'status' | 'amount' | 'providerFee' | 'platformFee' | 'escrowReleasedAt' | 'sandbox' | 'provider' | 'merchantEntity'> & {
-  donation: { campaignId: string; anonymisedAt: Date | null } | null;
+  donation: { campaignId: string; donorId: string | null; anonymisedAt: Date | null } | null;
   registration: { batch: { tripId: string } } | null;
 };
+
+/** Prisma's defaults for an interactive transaction, which every Refund command ran under. */
+const TRANSACTION_LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
+
+/** The transaction every Refund-writing command runs in. */
+export function refundTransaction<T>(db: Database, run: (tx: DrizzleTransaction) => Promise<T>): Promise<T> {
+  return transactionWithin(db, TRANSACTION_LIMITS, run);
+}
+
+/** A Payment with the two links that say which Campaign or Trip it belongs to. */
+async function findPaymentWithLinks(
+  tx: DrizzleTransaction,
+  paymentId: string,
+): Promise<(PaymentWithSubjectLinks & { id: string }) | undefined> {
+  const [row] = await tx
+    .select({
+      payment: {
+        id: paymentTable.id,
+        status: paymentTable.status,
+        amount: paymentTable.amount,
+        providerFee: paymentTable.providerFee,
+        platformFee: paymentTable.platformFee,
+        escrowReleasedAt: paymentTable.escrowReleasedAt,
+        sandbox: paymentTable.sandbox,
+        provider: paymentTable.provider,
+        merchantEntity: paymentTable.merchantEntity,
+      },
+      donation: {
+        campaignId: donationTable.campaignId,
+        donorId: donationTable.donorId,
+        anonymisedAt: donationTable.anonymisedAt,
+      },
+      batch: { tripId: volunteerBatch.tripId },
+    })
+    .from(paymentTable)
+    .leftJoin(donationTable, eq(donationTable.id, paymentTable.donationId))
+    .leftJoin(registrationTable, eq(registrationTable.id, paymentTable.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registrationTable.batchId))
+    .where(eq(paymentTable.id, paymentId));
+  return row && { ...row.payment, donation: row.donation, registration: row.batch && { batch: row.batch } };
+}
+
+/** The Refund row by id, or undefined. */
+async function findRefund(db: DrizzleReader, id: string): Promise<Refund | undefined> {
+  const [row] = await db.select().from(refundTable).where(eq(refundTable.id, id));
+  return row;
+}
+
+/** A Refund with its Payment and that Payment's subject links. */
+async function findRefundWithPayment(tx: DrizzleTransaction, refundId: string) {
+  const refund = await findRefund(tx, refundId);
+  if (!refund) return undefined;
+  const payment = await findPaymentWithLinks(tx, refund.paymentId);
+  return { ...refund, payment: payment! };
+}
+
+/** The Refund as a command left it, read after its transaction committed. */
+async function committedRefund(db: Database, id: string): Promise<Refund> {
+  const row = await findRefund(db, id);
+  if (!row) throw new RefundNotFoundError(id);
+  return row;
+}
+
+/** The status write a transition claims: it lands only while the row is still in one of `from`. */
+async function claimRefund(
+  tx: DrizzleTransaction,
+  refundId: string,
+  from: readonly RefundStatus[],
+  data: Partial<typeof refundTable.$inferInsert>,
+): Promise<boolean> {
+  const claimed = await tx
+    .update(refundTable)
+    .set(data)
+    .where(and(eq(refundTable.id, refundId), inArray(refundTable.status, [...from])))
+    .returning({ id: refundTable.id });
+  return claimed.length > 0;
+}
 
 /**
  * Which Campaign-or-Trip a Payment belongs to, read off whichever of
@@ -141,7 +234,7 @@ function sourceFor(
 }
 
 async function poolBalanceFor(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   subject: LedgerSubject,
   source: 'ESCROW_HOLD' | 'CAMPAIGN_BALANCE' | 'TRIP_BALANCE',
   sandbox: boolean,
@@ -164,23 +257,35 @@ const UNDECIDED_REFUND_STATUSES: RefundStatus[] = ['REQUESTED', 'AWAITING_DONOR_
  * `account`, read off their journals. Call it under the subject's lock.
  */
 async function otherUndecidedFreezes(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   refund: Pick<Refund, 'id' | 'sandbox'>,
   subject: LedgerSubject,
   account: 'ESCROW_HOLD' | 'CAMPAIGN_BALANCE' | 'TRIP_BALANCE',
 ): Promise<number> {
-  const others = await tx.refund.findMany({
-    where: {
-      id: { not: refund.id },
-      status: { in: UNDECIDED_REFUND_STATUSES },
-      sandbox: sandboxModeOf(refund),
-      payment:
-        subject.type === 'campaign'
-          ? { donation: { campaignId: subject.campaignId } }
-          : { registration: { batch: { tripId: subject.tripId } } },
-    },
-    select: { id: true },
-  });
+  const subjectPayments =
+    subject.type === 'campaign'
+      ? tx
+          .select({ id: paymentTable.id })
+          .from(paymentTable)
+          .innerJoin(donationTable, eq(donationTable.id, paymentTable.donationId))
+          .where(eq(donationTable.campaignId, subject.campaignId))
+      : tx
+          .select({ id: paymentTable.id })
+          .from(paymentTable)
+          .innerJoin(registrationTable, eq(registrationTable.id, paymentTable.registrationId))
+          .innerJoin(volunteerBatch, eq(volunteerBatch.id, registrationTable.batchId))
+          .where(eq(volunteerBatch.tripId, subject.tripId));
+  const others = await tx
+    .select({ id: refundTable.id })
+    .from(refundTable)
+    .where(
+      and(
+        ne(refundTable.id, refund.id),
+        inArray(refundTable.status, UNDECIDED_REFUND_STATUSES),
+        eq(refundTable.sandbox, sandboxModeOf(refund)),
+        inArray(refundTable.paymentId, subjectPayments),
+      ),
+    );
   const ids = others.map((r) => r.id);
   const entries = await readRefundFreezeEntries(tx, ids);
   return ids.reduce((sum, id) => sum + refundFreezeDebit(entries, id, account), 0);
@@ -286,7 +391,7 @@ function requireRefundAllowedForKind(campaignKind: Kind, reason: string): void {
  * Refund. Read ahead of the Refund row, so the refusal writes nothing.
  */
 async function standingRefundFees(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   standing: ReadonlyArray<{ id: string; amount: number }>,
 ): Promise<StandingRefundFees[]> {
   const entries = await readRefundFreezeEntries(
@@ -323,7 +428,7 @@ async function standingRefundFees(
  * wrong.
  */
 export async function createRefund(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   params: {
     subject: LedgerSubject;
     paymentId: string;
@@ -336,15 +441,12 @@ export async function createRefund(
 
   const subjectState = await lockAndLoad(tx, subject, new Date());
 
-  const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`;
+  const { rows: lockedRows } = await tx.execute(sql`SELECT id FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`);
   if (lockedRows.length === 0) {
     throw new PaymentNotFoundError(paymentId);
   }
 
-  const payment = (await tx.payment.findUniqueOrThrow({
-    where: { id: paymentId },
-    include: { donation: true, registration: { include: { batch: true } } },
-  })) as unknown as PaymentWithSubjectLinks & { id: string };
+  const payment = (await findPaymentWithLinks(tx, paymentId))!;
 
   const paymentSubject = paymentSubjectOf(payment);
   if (!sameSubject(subject, paymentSubject)) {
@@ -379,11 +481,11 @@ export async function createRefund(
     requireRefundAllowedForKind(subjectState.campaignKind, reason);
   }
 
-  const priorRefunds = await tx.refund.findMany({
-    where: { paymentId, ...STANDING_REFUND_WHERE },
-    orderBy: { createdAt: 'asc' },
-    select: { id: true, amount: true, status: true },
-  });
+  const priorRefunds = await tx
+    .select({ id: refundTable.id, amount: refundTable.amount, status: refundTable.status })
+    .from(refundTable)
+    .where(and(eq(refundTable.paymentId, paymentId), standingRefundCondition()))
+    .orderBy(asc(refundTable.createdAt));
   const standingRefunds = priorRefunds.filter(isRefundStanding);
   const alreadyCommitted = standingRefunds.reduce((sum, r) => sum + r.amount, 0);
   const remaining = payment.amount - alreadyCommitted;
@@ -414,17 +516,27 @@ export async function createRefund(
     if (netToFreeze > 0) {
       const available = await campaignBalance(tx, subject.campaignId, sandboxModeOf(payment));
       if (available < netToFreeze) {
-        const movedOut = await tx.campaignTransfer.count({ where: { sourceId: subject.campaignId, status: 'APPROVED' } });
+        const [{ total: movedOut } = { total: 0 }] = await tx
+          .select({ total: count() })
+          .from(campaignTransfer)
+          .where(and(eq(campaignTransfer.sourceId, subject.campaignId), eq(campaignTransfer.status, 'APPROVED')));
         if (movedOut > 0) throw new RefundAfterCampaignTransferError(netToFreeze, available);
       }
     }
   }
 
-  const refund = await tx.refund.create({
+  // Stamped here, after the locks, and once: createdAt orders the standing
+  // Refunds above, and the database default is the transaction's start.
+  const now = new Date();
+  const [refund] = (await tx
+    .insert(refundTable)
     // The Refund takes its Payment's mode: money that came in as test money
     // goes back as test money, and its freeze reads the sandbox pool.
-    data: { paymentId, amount, reason, requestedById, status: 'REQUESTED', sandbox: sandboxModeOf(payment) },
-  });
+    .values({
+      paymentId, amount, reason, requestedById, status: 'REQUESTED', sandbox: sandboxModeOf(payment),
+      createdAt: now, updatedAt: now,
+    })
+    .returning()) as [Refund];
 
   // No claim on the Refund row here, unlike approveRefund: this Refund was
   // created a statement ago, so its id has never been posted. That is what
@@ -516,7 +628,7 @@ function accountNumbersMatch(typed: string, recorded: string): boolean {
  * it off this screen.
  */
 export async function approveRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     refundId: string;
     approvedById: string;
@@ -538,13 +650,8 @@ export async function approveRefund(
   const cleanAccountNumber = cleanDestinationText(donorAccountNumber, 'Nomor rekening', 'donorAccountNumber');
   const sealedAccountNumber = sealRefundDonorAccountNumber(cleanAccountNumber);
 
-  await prisma.$transaction(async (tx) => {
-    const refund = await tx.refund.findUnique({
-      where: { id: refundId },
-      include: {
-        payment: { include: { donation: true, registration: { include: { batch: true } } } },
-      },
-    });
+  await refundTransaction(db, async (tx) => {
+    const refund = await findRefundWithPayment(tx, refundId);
     if (!refund) {
       throw new RefundNotFoundError(refundId);
     }
@@ -556,7 +663,7 @@ export async function approveRefund(
       throw new SelfApprovalError('Refund');
     }
 
-    const payment = refund.payment as unknown as PaymentWithSubjectLinks;
+    const payment = refund.payment;
     const subject = paymentSubjectOf(payment);
 
     // Locks the subject, not the Refund row: the contended resource for the
@@ -623,17 +730,14 @@ export async function approveRefund(
     // transaction on a duplicate; claiming the row first means the loser is
     // told what actually happened -- another approval got there first -- and
     // writes nothing at all.
-    const claimed = await tx.refund.updateMany({
-      where: { id: refundId, status: 'REQUESTED' },
-      data: {
-        status: 'APPROVED',
-        approvedById,
-        donorBankCode: cleanBankCode,
-        donorAccountName: cleanAccountName,
-        ...sealedAccountNumber,
-      },
+    const claimed = await claimRefund(tx, refundId, ['REQUESTED'], {
+      status: 'APPROVED',
+      approvedById,
+      donorBankCode: cleanBankCode,
+      donorAccountName: cleanAccountName,
+      ...sealedAccountNumber,
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new InvalidRefundStatusError('unknown (changed concurrently)', 'lost the approval race');
     }
 
@@ -647,9 +751,9 @@ export async function approveRefund(
   // After commit, never inside it, and nothing here throws (ticket 84). Only a
   // Volunteer's Trip Fee Refund is told of its approval; a Donor's is not
   // (ticket 68 asks for completed and failed only). Never the account number.
-  await emailTripFeeRefundApproved(prisma, { refundId }, params.mailer);
+  await emailTripFeeRefundApproved(db, { refundId }, params.mailer);
 
-  return prisma.refund.findUniqueOrThrow({ where: { id: refundId } });
+  return committedRefund(db, refundId);
 }
 
 /**
@@ -706,7 +810,7 @@ export async function approveRefund(
  * same way a Payout's destination is.
  */
 export async function completeRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     refundId: string;
     completedById: string;
@@ -738,13 +842,8 @@ export async function completeRefund(
   // What the in-app notification needs, read inside the transaction from the
   // row it already loads (no extra query), returned from it and used only
   // after commit.
-  const donorNotice = await prisma.$transaction(async (tx) => {
-    const refund = await tx.refund.findUnique({
-      where: { id: refundId },
-      include: {
-        payment: { include: { donation: true, registration: { include: { batch: true } } } },
-      },
-    });
+  const donorNotice = await refundTransaction(db, async (tx) => {
+    const refund = await findRefundWithPayment(tx, refundId);
     if (!refund) {
       throw new RefundNotFoundError(refundId);
     }
@@ -777,7 +876,7 @@ export async function completeRefund(
       throw new RefundDestinationMismatchError();
     }
 
-    const payment = refund.payment as unknown as PaymentWithSubjectLinks;
+    const payment = refund.payment;
     const subject = paymentSubjectOf(payment);
 
     // Locked for the same reason completePayout locks its subject at
@@ -788,16 +887,13 @@ export async function completeRefund(
     const subjectState = await lockAndLoad(tx, subject, new Date());
     if (subjectState) requireNotOwnerAsAdmin(subjectState, completedById);
 
-    const claimed = await tx.refund.updateMany({
-      where: { id: refundId, status: 'APPROVED' },
-      data: {
-        status: 'COMPLETED',
-        completedById,
-        completedAt: new Date(),
-        proofImage: proofImage.trim(),
-      },
+    const claimed = await claimRefund(tx, refundId, ['APPROVED'], {
+      status: 'COMPLETED',
+      completedById,
+      completedAt: new Date(),
+      proofImage: proofImage.trim(),
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       // refund.status above is the pre-update read and is now stale; some
       // other write got here first.
       throw new InvalidRefundStatusError('unknown (changed concurrently)', 'lost the completion race');
@@ -823,7 +919,7 @@ export async function completeRefund(
   // never undo a Refund that has been paid. Registered Donors only.
   if (donorNotice) {
     try {
-      await notifyRefundCompleted(prisma, donorNotice);
+      await notifyRefundCompleted(db, donorNotice);
     } catch (err) {
       console.error(
         `[refunds] refund ${refundId} completed but the in-app notification was not created: ${err instanceof Error ? err.name : 'unknown error'}`,
@@ -834,9 +930,9 @@ export async function completeRefund(
   // After commit, never inside it: the Refund is paid whether or not the
   // Donor's email goes out, and nothing here throws (ticket 68). The email
   // never carries the account number (refundOutcomeEmail).
-  await emailRefundOutcome(prisma, { refundId, outcome: 'completed' }, params.mailer);
+  await emailRefundOutcome(db, { refundId, outcome: 'completed' }, params.mailer);
 
-  return prisma.refund.findUniqueOrThrow({ where: { id: refundId } });
+  return committedRefund(db, refundId);
 }
 
 const MAX_RESOLUTION_REASON_LENGTH = 500;
@@ -878,25 +974,20 @@ function cleanResolutionReason(raw: unknown): string {
  * exactly what the sweep would have done had the Refund never existed.
  */
 async function resolveRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: { refundId: string; actorId: string; reason: string; action: 'reject' | 'fail'; mailer?: Mailer },
 ): Promise<Refund> {
   const { refundId, actorId, action } = params;
   const reason = cleanResolutionReason(params.reason);
   const allowedFrom = action === 'reject' ? (['REQUESTED', 'AWAITING_DONOR_DETAILS'] as const) : (['APPROVED'] as const);
 
-  await prisma.$transaction(async (tx) => {
-    const refund = await tx.refund.findUnique({
-      where: { id: refundId },
-      include: {
-        payment: { include: { donation: true, registration: { include: { batch: true } } } },
-      },
-    });
+  await refundTransaction(db, async (tx) => {
+    const refund = await findRefundWithPayment(tx, refundId);
     if (!refund) {
       throw new RefundNotFoundError(refundId);
     }
 
-    const subject = paymentSubjectOf(refund.payment as unknown as PaymentWithSubjectLinks);
+    const subject = paymentSubjectOf(refund.payment);
     const subjectState = await lockAndLoad(tx, subject, new Date());
     // An Admin act, refused to the Fundraiser of this Campaign or Trip.
     if (subjectState) requireNotOwnerAsAdmin(subjectState, actorId);
@@ -909,31 +1000,32 @@ async function resolveRefund(
     }
 
     const now = new Date();
-    const claimed = await tx.refund.updateMany({
-      where: { id: refundId, status: { in: [...allowedFrom] } },
-      data:
-        action === 'reject'
-          ? { status: 'REJECTED', rejectedById: actorId, rejectedAt: now, rejectionReason: reason }
-          : { status: 'FAILED', failedById: actorId, failedAt: now, failureReason: reason },
-    });
-    if (claimed.count === 0) {
+    const claimed = await claimRefund(
+      tx,
+      refundId,
+      allowedFrom,
+      action === 'reject'
+        ? { status: 'REJECTED', rejectedById: actorId, rejectedAt: now, rejectionReason: reason }
+        : { status: 'FAILED', failedById: actorId, failedAt: now, failureReason: reason },
+    );
+    if (!claimed) {
       throw new InvalidRefundStatusError('unknown (changed concurrently)', `lost the ${action} race`);
     }
 
     const freezeId = refundFreezeTransactionId(refundId);
     const transactionIds = action === 'reject' ? [freezeId] : [freezeId, `refund-approved-${refundId}`];
-    const entries = await tx.ledgerEntry.findMany({
-      where: { refundId, transactionId: { in: transactionIds } },
-      orderBy: [{ transactionId: 'asc' }, { legIndex: 'asc' }],
-      select: {
-        transactionId: true,
-        account: true,
-        direction: true,
-        amount: true,
-        campaignId: true,
-        volunteerTripId: true,
-      },
-    });
+    const entries = await tx
+      .select({
+        transactionId: ledgerEntry.transactionId,
+        account: ledgerEntry.account,
+        direction: ledgerEntry.direction,
+        amount: ledgerEntry.amount,
+        campaignId: ledgerEntry.campaignId,
+        volunteerTripId: ledgerEntry.volunteerTripId,
+      })
+      .from(ledgerEntry)
+      .where(and(eq(ledgerEntry.refundId, refundId), inArray(ledgerEntry.transactionId, transactionIds)))
+      .orderBy(asc(ledgerEntry.transactionId), asc(ledgerEntry.legIndex));
     const posted = new Set(entries.map((e) => e.transactionId));
     if (transactionIds.some((id) => !posted.has(id))) {
       // A Refund without its journal cannot be mirrored; never guess the legs.
@@ -951,10 +1043,7 @@ async function resolveRefund(
 
     const escrowShare = refundFreezeDebit(entries, refundId, 'ESCROW_HOLD');
     if (escrowShare > 0) {
-      const payment = await tx.payment.findUniqueOrThrow({
-        where: { id: refund.paymentId },
-        select: { escrowReleasedAt: true },
-      });
+      const payment = (await findPaymentWithLinks(tx, refund.paymentId))!;
       if (payment.escrowReleasedAt != null) {
         await postTransaction(tx, escrowReleaseLegs({ subject, amount: escrowShare }), {
           paymentId: refund.paymentId,
@@ -972,10 +1061,10 @@ async function resolveRefund(
   // inside it, and nothing here throws. The Admin's failure reason stays out
   // of the email: it may name the account (refundOutcomeEmail).
   if (action === 'fail') {
-    await emailRefundOutcome(prisma, { refundId, outcome: 'failed' }, params.mailer);
+    await emailRefundOutcome(db, { refundId, outcome: 'failed' }, params.mailer);
   }
 
-  return prisma.refund.findUniqueOrThrow({ where: { id: refundId } });
+  return committedRefund(db, refundId);
 }
 
 /**
@@ -984,10 +1073,10 @@ async function resolveRefund(
  * returned to the accounts it was taken from (see resolveRefund).
  */
 export function rejectRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: { refundId: string; rejectedById: string; reason: string },
 ): Promise<Refund> {
-  return resolveRefund(prisma, { refundId: params.refundId, actorId: params.rejectedById, reason: params.reason, action: 'reject' });
+  return resolveRefund(db, { refundId: params.refundId, actorId: params.rejectedById, reason: params.reason, action: 'reject' });
 }
 
 /**
@@ -996,10 +1085,10 @@ export function rejectRefund(
  * money returns from REFUND_CLEARING to the accounts it came from.
  */
 export function failRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: { refundId: string; failedById: string; reason: string; mailer?: Mailer },
 ): Promise<Refund> {
-  return resolveRefund(prisma, {
+  return resolveRefund(db, {
     refundId: params.refundId,
     actorId: params.failedById,
     reason: params.reason,

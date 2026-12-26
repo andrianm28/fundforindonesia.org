@@ -2,13 +2,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '@/db';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket csr-06b: the public-endpoint rate limit against a REAL Postgres. The
@@ -31,7 +30,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     console.warn('[rate limit] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
   }
   const databaseName = `rate_limit_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let consumeRateLimit: typeof import('@/lib/rate-limit').consumeRateLimit;
@@ -51,8 +50,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     } finally {
       await migrator.end();
     }
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    prisma = rowsOver(url);
     ({ consumeRateLimit } = await import('@/lib/rate-limit'));
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool }) as unknown as Database;
@@ -72,18 +70,19 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
 
   it('lets exactly `limit` of 40 simultaneous requests through', async () => {
     const results = await Promise.all(
-      Array.from({ length: 40 }, () => consumeRateLimit(prisma, { ...base, subject: 'race', limit: 7 })),
+      Array.from({ length: 40 }, () => consumeRateLimit(db, { ...base, subject: 'race', limit: 7 })),
     );
     expect(results.filter((r) => r.allowed)).toHaveLength(7);
     expect(results.filter((r) => !r.allowed)).toHaveLength(33);
+    expect(results.map((r) => r.count).sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
   }, 60_000);
 
   it('counts each subject separately and starts over in the next window', async () => {
-    for (let i = 0; i < 2; i++) await consumeRateLimit(prisma, { ...base, subject: 'a', limit: 2 });
-    expect((await consumeRateLimit(prisma, { ...base, subject: 'a', limit: 2 })).allowed).toBe(false);
-    expect((await consumeRateLimit(prisma, { ...base, subject: 'b', limit: 2 })).allowed).toBe(true);
+    for (let i = 0; i < 2; i++) await consumeRateLimit(db, { ...base, subject: 'a', limit: 2 });
+    expect((await consumeRateLimit(db, { ...base, subject: 'a', limit: 2 })).allowed).toBe(false);
+    expect((await consumeRateLimit(db, { ...base, subject: 'b', limit: 2 })).allowed).toBe(true);
     const later = new Date(base.now.getTime() + 3600_000);
-    expect((await consumeRateLimit(prisma, { ...base, now: later, subject: 'a', limit: 2 })).allowed).toBe(true);
+    expect((await consumeRateLimit(db, { ...base, now: later, subject: 'a', limit: 2 })).allowed).toBe(true);
   });
 
   it('stores only a keyed hash of the subject, and drops windows long past', async () => {
@@ -91,7 +90,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) expect(r.subjectHash).toMatch(/^[0-9a-f]{64}$/);
     const far = new Date(base.now.getTime() + 3 * 24 * 3600_000);
-    await consumeRateLimit(prisma, { ...base, now: far, subject: 'fresh', limit: 2 });
+    await consumeRateLimit(db, { ...base, now: far, subject: 'fresh', limit: 2 });
     const old = await prisma.$queryRawUnsafe<{ n: number }[]>(
       `SELECT count(*)::int AS n FROM "RateLimitBucket" WHERE "windowStart" < $1`,
       new Date(far.getTime() - 24 * 3600_000),
@@ -99,24 +98,15 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
     expect(old[0].n).toBe(0);
   });
 
-  it('lets exactly `limit` of 40 simultaneous requests through on the Drizzle client', async () => {
-    const results = await Promise.all(
-      Array.from({ length: 40 }, () => consumeRateLimit(db, { ...base, subject: 'race-drizzle', limit: 7 })),
-    );
-    expect(results.filter((r) => r.allowed)).toHaveLength(7);
-    expect(results.map((r) => r.count).sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
-  }, 60_000);
-
-  // The Prisma branch stays for the two routes not moved yet (drizzle-migration 06).
-  it('counts one bucket whichever client asks, in UTC whatever the process time zone', async () => {
+  it('writes the window in UTC whatever the process time zone', async () => {
     const zone = process.env.TZ;
     process.env.TZ = 'Asia/Jakarta';
     try {
       const input = { ...base, scope: 'both', subject: 'x', limit: 3 };
-      expect((await consumeRateLimit(prisma, input)).count).toBe(1);
+      expect((await consumeRateLimit(db, input)).count).toBe(1);
       expect((await consumeRateLimit(db, input)).count).toBe(2);
       expect(await consumeRateLimit(db, input)).toEqual({ allowed: true, count: 3, retryAfterSeconds: 1800 });
-      expect((await consumeRateLimit(prisma, input)).allowed).toBe(false);
+      expect((await consumeRateLimit(db, input)).allowed).toBe(false);
       const { rows } = await pool.query(`SELECT "windowStart"::text AS start FROM "RateLimitBucket" WHERE "scope" = 'both'`);
       expect(rows).toEqual([{ start: '2026-10-02 10:00:00' }]);
       // A new bucket drops windows more than a day old, and only those.

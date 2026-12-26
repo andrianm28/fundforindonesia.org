@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { withAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { db } from "@/db";
-import { prisma } from "@/lib/prisma";
-import { ProgramNotFoundError, programErrorToHttp, readProgram, updateProgram } from "@/lib/programs";
+import { updateProgramBySlug } from "@/lib/program-admin";
+import { programErrorToHttp, readProgram } from "@/lib/programs";
 
 /**
  * /api/programs/[slug]. The segment is a slug, as it is for a Campaign: it is
@@ -49,13 +49,7 @@ export const PATCH = withAssignmentCheck(
     try {
       // The module edits by id and refuses for an unknown one, so the slug is
       // resolved here; a slug no Program has is the same 404 either way.
-      const current = await prisma.program.findUnique({ where: { slug: params.slug }, select: { id: true } });
-      if (!current) throw new ProgramNotFoundError();
-
-      const program = await updateProgram(
-        prisma,
-        { programId: current.id, changes: parsed as Record<string, unknown> },
-      );
+      const program = await updateProgramBySlug(db, params.slug, parsed as Record<string, unknown>);
       return NextResponse.json({ program });
     } catch (error) {
       const refusal = programErrorToHttp(error);

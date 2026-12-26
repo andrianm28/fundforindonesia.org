@@ -9,7 +9,7 @@ import {
   user as userTable,
 } from '@/db/schema';
 import { effectiveStatus, SUSPENDABLE, URGENT_SETTABLE_FROM } from '@/lib/campaign-lifecycle';
-import { Assignment, CampaignStatusChangeAction, CancellationRequestStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatusChangeAction, CancellationRequestStatus } from '@/db/enums';
 import { CampaignStatusBadge } from '@/components/campaign/CampaignStatusBadge';
 import { AdminCampaignLifecycleActions } from '@/components/admin/AdminCampaignLifecycleActions';
 import { AdminCampaignRefundProposals } from '@/components/admin/AdminCampaignRefundProposals';

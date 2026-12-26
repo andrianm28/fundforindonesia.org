@@ -1,4 +1,4 @@
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { listFailedNotifications } from '@/lib/failed-notifications';
 import { MAX_NOTIFICATION_ATTEMPTS } from '@/lib/mail/failed-queue';
 import { AdminResendNotificationButton } from '@/components/admin/AdminResendNotificationButton';

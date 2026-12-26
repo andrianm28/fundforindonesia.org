@@ -1,8 +1,15 @@
 import { eq } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { campaign as campaignTable, user } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
-import { readDonationGuestEmail, readUserEmail, SELECT_DONATION_GUEST_EMAIL, SELECT_USER_EMAIL } from './contact-fields';
+import {
+  bankAccount as bankAccountTable,
+  campaign as campaignTable,
+  payout as payoutTable,
+  refund as refundTable,
+  registration as registrationTable,
+  user,
+  volunteerTrip as volunteerTripTable,
+} from '@/db/schema';
+import { readDonationGuestEmail, readUserEmail } from './contact-fields';
 import { sendReportingFailure, type Mailer, type MailMessage } from './mail';
 import { payoutStatusEmail } from './mail/payout-status';
 import { refundOutcomeEmail } from './mail/refund-outcome';
@@ -71,7 +78,7 @@ function tripFeeRefundTierOf(refundAmount: number, paidAmount: number): 'FULL' |
  * money was sent, or that an Admin sent it back for revision with a reason.
  */
 export async function emailPayoutStatus(
-  prisma: PrismaClient,
+  db: Pick<Database, 'select'>,
   params: { payoutId: string } & (
     | { event: 'approved' }
     | { event: 'completed'; proofReference: string }
@@ -83,17 +90,23 @@ export async function emailPayoutStatus(
   await composeAndSend(
     report,
     async () => {
-      const payout = await prisma.payout.findUnique({
-        where: { id: params.payoutId },
-        select: {
-          amount: true,
-          requestedById: true,
-          volunteerTripId: true,
-          requestedBy: { select: { name: true, ...SELECT_USER_EMAIL } },
-          bankAccount: { select: { bankCode: true } },
-          campaign: { select: { title: true, slug: true } },
-        },
-      });
+      const [payout] = await db
+        .select({
+          amount: payoutTable.amount,
+          volunteerTripId: payoutTable.volunteerTripId,
+          requestedBy: {
+            name: user.name,
+            emailCiphertext: user.emailCiphertext,
+            emailKeyId: user.emailKeyId,
+          },
+          bankAccount: { bankCode: bankAccountTable.bankCode },
+          campaign: { title: campaignTable.title, slug: campaignTable.slug },
+        })
+        .from(payoutTable)
+        .innerJoin(user, eq(user.id, payoutTable.requestedById))
+        .innerJoin(bankAccountTable, eq(bankAccountTable.id, payoutTable.bankAccountId))
+        .leftJoin(campaignTable, eq(campaignTable.id, payoutTable.campaignId))
+        .where(eq(payoutTable.id, params.payoutId));
       if (!payout) return 'payout not found';
       const to = readUserEmail(payout.requestedBy);
       if (!to) return 'the Fundraiser has no readable email address';
@@ -105,10 +118,10 @@ export async function emailPayoutStatus(
           url: publicUrl(`/akun/kampanye-saya/${payout.campaign.slug}/pencairan`),
         };
       } else if (payout.volunteerTripId) {
-        const trip = await prisma.volunteerTrip.findUnique({
-          where: { id: payout.volunteerTripId },
-          select: { title: true, slug: true },
-        });
+        const [trip] = await db
+          .select({ title: volunteerTripTable.title, slug: volunteerTripTable.slug })
+          .from(volunteerTripTable)
+          .where(eq(volunteerTripTable.id, payout.volunteerTripId));
         if (!trip) return 'the Payout names no Campaign or Volunteer Trip that still exists';
         subject = { kind: 'trip', title: trip.title, url: publicUrl(`/akun/volunteer-trip/${trip.slug}`) };
       } else {
@@ -140,7 +153,7 @@ export async function emailPayoutStatus(
  * is nobody to tell.
  */
 export async function emailRefundOutcome(
-  prisma: PrismaClient,
+  db: Pick<Database, 'query'>,
   params: { refundId: string; outcome: 'completed' | 'failed' },
   mailer?: Mailer,
 ): Promise<void> {
@@ -148,26 +161,25 @@ export async function emailRefundOutcome(
   await composeAndSend(
     report,
     async () => {
-      const refund = await prisma.refund.findUnique({
-        where: { id: params.refundId },
-        select: {
-          amount: true,
+      const refund = await db.query.refund.findFirst({
+        where: eq(refundTable.id, params.refundId),
+        columns: { amount: true },
+        with: {
           payment: {
-            select: {
-              amount: true,
+            columns: { amount: true },
+            with: {
               donation: {
-                select: {
-                  anonymisedAt: true,
-                  guestName: true,
-                  ...SELECT_DONATION_GUEST_EMAIL,
-                  donor: { select: { name: true, ...SELECT_USER_EMAIL } },
-                  campaign: { select: { title: true } },
+                columns: { anonymisedAt: true, guestName: true, guestEmailCiphertext: true, guestEmailKeyId: true },
+                with: {
+                  user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+                  campaign: { columns: { title: true } },
                 },
               },
               registration: {
-                select: {
-                  volunteer: { select: { name: true, ...SELECT_USER_EMAIL } },
-                  batch: { select: { trip: { select: { title: true, slug: true } } } },
+                columns: {},
+                with: {
+                  user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+                  volunteerBatch: { columns: {}, with: { volunteerTrip: { columns: { title: true, slug: true } } } },
                 },
               },
             },
@@ -180,21 +192,21 @@ export async function emailRefundOutcome(
       if (donation) {
         if (donation.anonymisedAt) return 'the Donation has been anonymised';
         recipient = {
-          to: donation.donor ? readUserEmail(donation.donor) : readDonationGuestEmail(donation),
-          name: donation.donor?.name ?? donation.guestName,
+          to: donation.user ? readUserEmail(donation.user) : readDonationGuestEmail(donation),
+          name: donation.user?.name ?? donation.guestName,
           title: donation.campaign.title,
         };
       } else if (registration) {
         // A Volunteer's Trip Fee comes back by tier (ticket 84); a failed
         // transfer is worded like any Donor's.
         if (params.outcome === 'completed') {
-          const to = readUserEmail(registration.volunteer);
+          const to = readUserEmail(registration.user);
           if (!to) return 'the Volunteer has no readable email address';
           return tripFeeEmail({
             to,
-            volunteerName: registration.volunteer.name,
-            tripTitle: registration.batch.trip.title,
-            tripUrl: publicUrl(`/volunteer-trip/${registration.batch.trip.slug}`),
+            volunteerName: registration.user.name,
+            tripTitle: registration.volunteerBatch.volunteerTrip.title,
+            tripUrl: publicUrl(`/volunteer-trip/${registration.volunteerBatch.volunteerTrip.slug}`),
             event: 'refund-completed',
             tier: tripFeeRefundTierOf(refund.amount, refund.payment.amount),
             amount: refund.amount,
@@ -202,9 +214,9 @@ export async function emailRefundOutcome(
           });
         }
         recipient = {
-          to: readUserEmail(registration.volunteer),
-          name: registration.volunteer.name,
-          title: registration.batch.trip.title,
+          to: readUserEmail(registration.user),
+          name: registration.user.name,
+          title: registration.volunteerBatch.volunteerTrip.title,
         };
       } else {
         return 'the Refund names no Donation or Registration';
@@ -266,7 +278,7 @@ export async function emailSuspension(
  * settled (ticket 84). Called by the webhook after the settlement committed.
  */
 export async function emailRegistrationConfirmed(
-  prisma: PrismaClient,
+  db: Pick<Database, 'query'>,
   params: { registrationId: string },
   mailer?: Mailer,
 ): Promise<void> {
@@ -274,27 +286,33 @@ export async function emailRegistrationConfirmed(
   await composeAndSend(
     report,
     async () => {
-      const registration = await prisma.registration.findUnique({
-        where: { id: params.registrationId },
-        select: {
-          volunteer: { select: { name: true, ...SELECT_USER_EMAIL } },
-          payment: { select: { amount: true } },
-          batch: { select: { startDate: true, endDate: true, trip: { select: { title: true, slug: true } } } },
+      const registration = await db.query.registration.findFirst({
+        where: eq(registrationTable.id, params.registrationId),
+        columns: {},
+        with: {
+          user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+          payments: { columns: { amount: true } },
+          volunteerBatch: {
+            columns: { startDate: true, endDate: true },
+            with: { volunteerTrip: { columns: { title: true, slug: true } } },
+          },
         },
       });
       if (!registration) return 'registration not found';
-      if (!registration.payment) return 'the Registration has no Payment';
-      const to = readUserEmail(registration.volunteer);
+      const [payment] = registration.payments;
+      if (!payment) return 'the Registration has no Payment';
+      const to = readUserEmail(registration.user);
       if (!to) return 'the Volunteer has no readable email address';
+      const batch = registration.volunteerBatch;
       return tripFeeEmail({
         to,
-        volunteerName: registration.volunteer.name,
-        tripTitle: registration.batch.trip.title,
-        tripUrl: publicUrl(`/volunteer-trip/${registration.batch.trip.slug}`),
+        volunteerName: registration.user.name,
+        tripTitle: batch.volunteerTrip.title,
+        tripUrl: publicUrl(`/volunteer-trip/${batch.volunteerTrip.slug}`),
         event: 'confirmed',
-        amount: registration.payment.amount,
-        startDate: registration.batch.startDate,
-        endDate: registration.batch.endDate,
+        amount: payment.amount,
+        startDate: batch.startDate,
+        endDate: batch.endDate,
       });
     },
     mailer,
@@ -307,7 +325,7 @@ export async function emailRegistrationConfirmed(
  * logged for it, so approveRefund may call this for every Refund it approves.
  */
 export async function emailTripFeeRefundApproved(
-  prisma: PrismaClient,
+  db: Pick<Database, 'query'>,
   params: { refundId: string },
   mailer?: Mailer,
 ): Promise<void> {
@@ -315,17 +333,18 @@ export async function emailTripFeeRefundApproved(
   await composeAndSend(
     report,
     async () => {
-      const refund = await prisma.refund.findUnique({
-        where: { id: params.refundId },
-        select: {
-          amount: true,
+      const refund = await db.query.refund.findFirst({
+        where: eq(refundTable.id, params.refundId),
+        columns: { amount: true },
+        with: {
           payment: {
-            select: {
-              amount: true,
+            columns: { amount: true },
+            with: {
               registration: {
-                select: {
-                  volunteer: { select: { name: true, ...SELECT_USER_EMAIL } },
-                  batch: { select: { trip: { select: { title: true, slug: true } } } },
+                columns: {},
+                with: {
+                  user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+                  volunteerBatch: { columns: {}, with: { volunteerTrip: { columns: { title: true, slug: true } } } },
                 },
               },
             },
@@ -335,13 +354,13 @@ export async function emailTripFeeRefundApproved(
       if (!refund) return 'refund not found';
       const { registration } = refund.payment;
       if (!registration) return null;
-      const to = readUserEmail(registration.volunteer);
+      const to = readUserEmail(registration.user);
       if (!to) return 'the Volunteer has no readable email address';
       return tripFeeEmail({
         to,
-        volunteerName: registration.volunteer.name,
-        tripTitle: registration.batch.trip.title,
-        tripUrl: publicUrl(`/volunteer-trip/${registration.batch.trip.slug}`),
+        volunteerName: registration.user.name,
+        tripTitle: registration.volunteerBatch.volunteerTrip.title,
+        tripUrl: publicUrl(`/volunteer-trip/${registration.volunteerBatch.volunteerTrip.slug}`),
         event: 'refund-approved',
         tier: tripFeeRefundTierOf(refund.amount, refund.payment.amount),
         amount: refund.amount,

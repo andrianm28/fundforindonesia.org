@@ -1,8 +1,7 @@
 import { and, count, desc, eq, exists, inArray, sum } from 'drizzle-orm';
 import type { DrizzleReader } from '@/db/reader';
 import { campaign, donation, payment } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
-import { countedPaymentCondition, countedPaymentWhere } from '@/lib/money/counted-payment';
+import { countedPaymentCondition } from '@/lib/money/counted-payment';
 
 /**
  * Totals shown to the people who gave and to the people who raise (PKS 3.8
@@ -10,16 +9,24 @@ import { countedPaymentCondition, countedPaymentWhere } from '@/lib/money/counte
  * PAID of CONTEXT.md. Pending and failed ones never reach a number here.
  */
 
-type Db = Pick<PrismaClient, 'donation' | 'campaign'>;
-
 const SETTLED = 'confirmed';
 
 /**
- * The Donation must have a Payment that counts (counted-payment.ts):
- * the same rule for the Donor's view and the Fundraiser's, so the two never
- * disagree about a sandbox Donation.
+ * Settled Donations with a Payment that counts (counted-payment.ts): the same
+ * rule for the Donor's view and the Fundraiser's, so the two never disagree
+ * about a sandbox Donation.
  */
-const COUNTED_PAID_PAYMENT = { some: countedPaymentWhere() };
+function settledAndCounted(db: DrizzleReader) {
+  return and(
+    eq(donation.paymentStatus, SETTLED),
+    exists(
+      db
+        .select({ id: payment.id })
+        .from(payment)
+        .where(and(eq(payment.donationId, donation.id), countedPaymentCondition())),
+    ),
+  );
+}
 
 export type SupportedCampaign = {
   slug: string;
@@ -34,32 +41,32 @@ export type SupportedCampaign = {
  * Donation on, biggest total first. This is the Donor's own view of their own
  * giving, so anonymity (which only hides them from others) does not apply.
  */
-export async function supportedCampaignsForDonor(db: Db, donorId: string): Promise<SupportedCampaign[]> {
-  const groups = await db.donation.groupBy({
-    by: ['campaignId'],
-    where: { donorId, paymentStatus: SETTLED, payments: COUNTED_PAID_PAYMENT },
-    _sum: { amount: true },
-    _count: { _all: true },
-  });
+export async function supportedCampaignsForDonor(db: DrizzleReader, donorId: string): Promise<SupportedCampaign[]> {
+  const groups = await db
+    .select({ campaignId: donation.campaignId, totalAmount: sum(donation.amount), donationCount: count() })
+    .from(donation)
+    .where(and(eq(donation.donorId, donorId), settledAndCounted(db)))
+    .groupBy(donation.campaignId);
   if (groups.length === 0) return [];
 
-  const campaigns = await db.campaign.findMany({
-    where: { id: { in: groups.map((g) => g.campaignId) } },
-    select: { id: true, slug: true, title: true, coverImage: true },
-  });
+  const campaigns = await db
+    .select({ id: campaign.id, slug: campaign.slug, title: campaign.title, coverImage: campaign.coverImage })
+    .from(campaign)
+    .where(inArray(campaign.id, groups.map((g) => g.campaignId)));
   const byId = new Map(campaigns.map((c) => [c.id, c]));
 
   return groups
     .flatMap((g) => {
-      const campaign = byId.get(g.campaignId);
-      if (!campaign) return [];
+      const found = byId.get(g.campaignId);
+      if (!found) return [];
       return [
         {
-          slug: campaign.slug,
-          title: campaign.title,
-          coverImage: campaign.coverImage,
-          totalAmount: g._sum.amount ?? 0,
-          donationCount: g._count._all,
+          slug: found.slug,
+          title: found.title,
+          coverImage: found.coverImage,
+          // Postgres sums into a bigint, which arrives as text.
+          totalAmount: Number(g.totalAmount ?? 0),
+          donationCount: g.donationCount,
         },
       ];
     })
@@ -87,18 +94,7 @@ export async function incomeSummaryForFundraiser(db: DrizzleReader, creatorId: s
   const groups = await db
     .select({ campaignId: donation.campaignId, totalAmount: sum(donation.amount), donationCount: count() })
     .from(donation)
-    .where(
-      and(
-        inArray(donation.campaignId, campaigns.map((c) => c.id)),
-        eq(donation.paymentStatus, SETTLED),
-        exists(
-          db
-            .select({ id: payment.id })
-            .from(payment)
-            .where(and(eq(payment.donationId, donation.id), countedPaymentCondition())),
-        ),
-      ),
-    )
+    .where(and(inArray(donation.campaignId, campaigns.map((c) => c.id)), settledAndCounted(db)))
     .groupBy(donation.campaignId);
   const byCampaign = new Map(groups.map((g) => [g.campaignId, g]));
 

@@ -1,7 +1,7 @@
 import { and, eq, type AnyColumn, type SQL } from 'drizzle-orm';
 import type { DrizzleReader } from '@/db/reader';
 import { registration } from '@/db/schema';
-import type { RegistrationStatus } from '@/generated/prisma/client';
+import type { RegistrationStatus } from '@/db/enums';
 import { tripFeeRefundAmount } from './refunds';
 import { liveRegistrationCondition } from './trip';
 import { safePaymentLink } from '@/lib/payments/payment-link';

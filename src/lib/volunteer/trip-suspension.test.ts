@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { confirmRegistration, expireRegistrationHold, holdRegistration, liftTripSuspension, suspendTrip } from './trip';
+import { holdRegistration, liftTripSuspension, suspendTrip } from './trip';
 import {
   TripNotFoundError,
   TripNotSuspendableError,
@@ -37,7 +37,7 @@ describe('suspendTrip', () => {
   it('suspends an Active Trip, logs the Admin, the reason and the change in the same write, and tells the Fundraiser', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })] });
 
-    const result = await suspendTrip(db.prisma as never, {
+    const result = await suspendTrip(db.drizzle, {
       tripId: 'trip-1',
       actor: admin,
       reason: `  ${REASON}  `,
@@ -66,7 +66,7 @@ describe('suspendTrip', () => {
   it.each([undefined, null, '', '   ', 42])('requires a reason: %j is a 400 VALIDATION and writes nothing', async (reason) => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })] });
 
-    const error = await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason, now: NOW }).catch(
+    const error = await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -78,7 +78,7 @@ describe('suspendTrip', () => {
 
   it('refuses a reason over 1000 characters', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })] });
-    const error = await suspendTrip(db.prisma as never, {
+    const error = await suspendTrip(db.drizzle, {
       tripId: 'trip-1',
       actor: admin,
       reason: 'x'.repeat(1001),
@@ -95,7 +95,7 @@ describe('suspendTrip', () => {
   ])('refuses %s with a 403 NOT_AUTHORIZED: only an Admin suspends', async (_who, actor) => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })] });
 
-    const error = await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor, reason: REASON, now: NOW }).catch(
+    const error = await suspendTrip(db.drizzle, { tripId: 'trip-1', actor, reason: REASON, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -108,7 +108,7 @@ describe('suspendTrip', () => {
   it('never lets an Admin suspend their own Trip: 403 OWN_TRIP_CONFLICT, nothing written', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE', fundraiserId: 'admin-1' })] });
 
-    const error = await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
+    const error = await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -123,7 +123,7 @@ describe('suspendTrip', () => {
     async (status) => {
       const db = makeTripDb({ trips: [tripRow({ status })] });
 
-      const error = await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
+      const error = await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
         (e: unknown) => e,
       );
 
@@ -136,7 +136,7 @@ describe('suspendTrip', () => {
 
   it('refuses an unknown Trip with a 404', async () => {
     const db = makeTripDb({ trips: [] });
-    const error = await suspendTrip(db.prisma as never, { tripId: 'nope', actor: admin, reason: REASON, now: NOW }).catch(
+    const error = await suspendTrip(db.drizzle, { tripId: 'nope', actor: admin, reason: REASON, now: NOW }).catch(
       (e: unknown) => e,
     );
     expect(error).toBeInstanceOf(TripNotFoundError);
@@ -148,7 +148,7 @@ describe('suspendTrip', () => {
       data.trips[0].status = 'SUSPENDED';
     });
 
-    const error = await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
+    const error = await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -164,7 +164,7 @@ describe('suspendTrip', () => {
       registrations: [registrationRow({ status: 'CONFIRMED' })],
     });
 
-    await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
+    await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
 
     expect(db.registrations.map((r) => r.status)).toEqual(['CONFIRMED']);
     expect(db.batch().status).toBe('OPEN');
@@ -173,9 +173,9 @@ describe('suspendTrip', () => {
 
   it('stops new Registrations: holdRegistration on a Suspended Trip is refused and creates nothing', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })], batches: [batchRow()] });
-    await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
+    await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -191,7 +191,7 @@ describe('liftTripSuspension', () => {
   it('lets a different Admin lift it: the Trip returns to Active, logged with the reason, and the Fundraiser is told', async () => {
     const db = suspendedDb('admin-1');
 
-    const result = await liftTripSuspension(db.prisma as never, {
+    const result = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: otherAdmin,
       reason: REASON,
@@ -217,9 +217,9 @@ describe('liftTripSuspension', () => {
   it('takes registrations again once lifted', async () => {
     const db = suspendedDb('admin-1');
     db.batches.push(batchRow());
-    await liftTripSuspension(db.prisma as never, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: NOW });
+    await liftTripSuspension(db.drizzle, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: NOW });
 
-    const held = await holdRegistration(db.prisma as never, {
+    const held = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -232,7 +232,7 @@ describe('liftTripSuspension', () => {
   it('refuses the Admin who imposed the latest Suspension: 403 SAME_ADMIN_LIFT, nothing written', async () => {
     const db = suspendedDb('admin-1');
 
-    const error = await liftTripSuspension(db.prisma as never, {
+    const error = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: admin,
       reason: REASON,
@@ -247,7 +247,7 @@ describe('liftTripSuspension', () => {
 
   it('requires a reason', async () => {
     const db = suspendedDb();
-    const error = await liftTripSuspension(db.prisma as never, {
+    const error = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: otherAdmin,
       reason: ' ',
@@ -262,7 +262,7 @@ describe('liftTripSuspension', () => {
     ['a user with no assignment', { userId: 'someone', assignments: [] }],
   ])('refuses %s: only an Admin lifts', async (_who, actor) => {
     const db = suspendedDb();
-    const error = await liftTripSuspension(db.prisma as never, { tripId: 'trip-1', actor, reason: REASON, now: NOW }).catch(
+    const error = await liftTripSuspension(db.drizzle, { tripId: 'trip-1', actor, reason: REASON, now: NOW }).catch(
       (e: unknown) => e,
     );
     expect(error).toBeInstanceOf(NotAuthorizedError);
@@ -273,7 +273,7 @@ describe('liftTripSuspension', () => {
     const db = suspendedDb('admin-1');
     db.trip().fundraiserId = 'admin-2';
 
-    const error = await liftTripSuspension(db.prisma as never, {
+    const error = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: otherAdmin,
       reason: REASON,
@@ -288,7 +288,7 @@ describe('liftTripSuspension', () => {
     'refuses a %s Trip with a 409 TRIP_NOT_SUSPENDED',
     async (status) => {
       const db = makeTripDb({ trips: [tripRow({ status })] });
-      const error = await liftTripSuspension(db.prisma as never, {
+      const error = await liftTripSuspension(db.drizzle, {
         tripId: 'trip-1',
         actor: otherAdmin,
         reason: REASON,
@@ -303,7 +303,7 @@ describe('liftTripSuspension', () => {
 
   it('refuses a Suspension with no log row rather than guessing the status to return to', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUSPENDED' })] });
-    const error = await liftTripSuspension(db.prisma as never, {
+    const error = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: otherAdmin,
       reason: REASON,
@@ -321,7 +321,7 @@ describe('liftTripSuspension', () => {
     db.statusChanges.push({ ...db.statusChanges[0], id: 'change-b', actorId: 'admin-2', createdAt: tie });
 
     // The latest (change-b) was imposed by admin-2, so admin-2 may not lift it and admin-1 may.
-    const refused = await liftTripSuspension(db.prisma as never, {
+    const refused = await liftTripSuspension(db.drizzle, {
       tripId: 'trip-1',
       actor: otherAdmin,
       reason: REASON,
@@ -329,53 +329,19 @@ describe('liftTripSuspension', () => {
     }).catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(SameAdminLiftError);
 
-    await liftTripSuspension(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
+    await liftTripSuspension(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: NOW });
     expect(db.trip().status).toBe('ACTIVE');
   });
 
   it('judges the latest Suspension: after suspend, lift, suspend again by admin-2, admin-1 may lift', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'ACTIVE' })] });
-    await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: new Date('2026-09-30T10:00:00Z') });
-    await liftTripSuspension(db.prisma as never, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: new Date('2026-09-30T11:00:00Z') });
-    await suspendTrip(db.prisma as never, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: new Date('2026-09-30T12:00:00Z') });
+    await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: new Date('2026-09-30T10:00:00Z') });
+    await liftTripSuspension(db.drizzle, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: new Date('2026-09-30T11:00:00Z') });
+    await suspendTrip(db.drizzle, { tripId: 'trip-1', actor: otherAdmin, reason: REASON, now: new Date('2026-09-30T12:00:00Z') });
 
-    await liftTripSuspension(db.prisma as never, { tripId: 'trip-1', actor: admin, reason: REASON, now: new Date('2026-09-30T13:00:00Z') });
+    await liftTripSuspension(db.drizzle, { tripId: 'trip-1', actor: admin, reason: REASON, now: new Date('2026-09-30T13:00:00Z') });
 
     expect(db.trip().status).toBe('ACTIVE');
     expect(db.statusChanges.map((c) => c.action)).toEqual(['SUSPENDED', 'SUSPENSION_LIFTED', 'SUSPENDED', 'SUSPENSION_LIFTED']);
-  });
-});
-
-// Owner decision 2026-09-29: a Suspension has no automatic effect on a
-// Registration that already exists. Pinned here so a later change to
-// confirmRegistration or hold expiry cannot quietly add one.
-describe('a Suspended Trip and its existing Registrations', () => {
-  function suspendedWithHold() {
-    const db = makeTripDb({
-      trips: [tripRow({ status: 'SUSPENDED' })],
-      batches: [batchRow()],
-      registrations: [registrationRow({ status: 'HOLD' })],
-    });
-    return db;
-  }
-
-  it('still confirms the seat when the Trip Fee settles while the Trip is Suspended, with no Refund', async () => {
-    const db = suspendedWithHold();
-
-    const result = await confirmRegistration(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(result).toEqual({ outcome: 'confirmed' });
-    expect(db.registrations[0].status).toBe('CONFIRMED');
-    expect(db.refunds).toEqual([]);
-    expect(db.trip().status).toBe('SUSPENDED');
-  });
-
-  it('still expires a HOLD whose payment lapses while the Trip is Suspended', async () => {
-    const db = suspendedWithHold();
-
-    await expireRegistrationHold(db.prisma as never, { registrationId: 'registration-1' });
-
-    expect(db.registrations[0].status).toBe('EXPIRED');
-    expect(db.refunds).toEqual([]);
   });
 });

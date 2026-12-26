@@ -24,6 +24,8 @@ export type DrizzleBackend = {
   lockRow(table: string, id: string): void;
   /** A competitor that commits just before this predicated Campaign write. */
   beforeCampaignWrite(): void;
+  /** A stand-in with its own raw statements answers them; otherwise only a row lock by id is understood. */
+  execute?(sql: string, params: unknown[]): unknown[];
 };
 
 const dialect = new PgDialect();
@@ -106,6 +108,17 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
       expect('null');
       return (scope) => (left(scope) ?? null) === null !== negated;
     }
+    if (op === 'not') {
+      expect('in');
+      expect('(');
+      const list = [operand()];
+      while (peek() === ',') {
+        take();
+        list.push(operand());
+      }
+      expect(')');
+      return (scope) => !list.some((item) => compare('=', left(scope), item(scope)));
+    }
     if (op === 'in') {
       expect('(');
       const list = [operand()];
@@ -115,6 +128,13 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
       }
       expect(')');
       return (scope) => list.some((item) => compare('=', left(scope), item(scope)));
+    }
+    if (op === '=' && peek() === 'any') {
+      take();
+      expect('(');
+      const list = operand();
+      expect(')');
+      return (scope) => (list(scope) as unknown[]).some((item) => compare('=', left(scope), item));
     }
     const right = operand();
     return (scope) => compare(op, left(scope), right(scope));
@@ -142,11 +162,21 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
 
 type Fields = Record<string, unknown>;
 
+/** A plain object of columns, as opposed to an SQL expression. */
+function isSelection(field: unknown): field is Fields {
+  return typeof field === 'object' && field !== null && Object.getPrototypeOf(field) === Object.prototype;
+}
+
 function project(scope: Scope, from: string, fields: Fields | undefined, matched: number): Row {
   if (!fields) return { ...scope[from]! };
   return Object.fromEntries(
     Object.entries(fields).map(([key, field]) => {
       if (is(field, Column)) return [key, scope[getTableName(field.table)]?.[field.name] ?? null];
+      // A nested selection, such as `campaign: { id, title }`; a LEFT JOIN that matched nothing is null.
+      if (isSelection(field)) {
+        const nested = project(scope, from, field, matched);
+        return [key, Object.values(nested).every((value) => value === null) ? null : nested];
+      }
       // The only expression a lifecycle statement selects is count().
       return [key, matched];
     }),
@@ -188,7 +218,7 @@ export function drizzleOver(backend: () => DrizzleBackend) {
         }
         return 0;
       });
-      const counted = Object.values(fields ?? {}).some((field) => !is(field, Column));
+      const counted = Object.values(fields ?? {}).some((field) => !is(field, Column) && !isSelection(field));
       let rows = counted
         ? [project({}, from, fields, scopes.length)]
         : scopes.map((scope) => project(scope, from, fields, 0));
@@ -260,12 +290,16 @@ export function drizzleOver(backend: () => DrizzleBackend) {
     select: (fields?: Fields) => select(fields, false),
     selectDistinct: (fields?: Fields) => select(fields, true),
     insert: (table: Table) => ({
-      values(values: Row) {
+      values(values: Row | Row[]) {
         let ignoreConflict = false;
         const { statement } = write(async () => {
-          const row = await backend().insert(getTableName(table), values);
-          if (!row && !ignoreConflict) throw new Error(`unique violation on ${getTableName(table)}`);
-          return row ? [row] : [];
+          const written: Row[] = [];
+          for (const one of Array.isArray(values) ? values : [values]) {
+            const row = await backend().insert(getTableName(table), one);
+            if (!row && !ignoreConflict) throw new Error(`unique violation on ${getTableName(table)}`);
+            if (row) written.push(row);
+          }
+          return written;
         });
         return Object.assign(statement, {
           onConflictDoNothing() {
@@ -296,6 +330,8 @@ export function drizzleOver(backend: () => DrizzleBackend) {
     }),
     async execute(query: SQL) {
       const { sql, params } = dialect.sqlToQuery(query);
+      const own = backend().execute;
+      if (own) return { rows: own(sql, params) };
       const table = /FROM "(\w+)" WHERE id = \$1 FOR UPDATE/.exec(sql)?.[1];
       if (!table) throw new Error(`in-memory db does not understand: ${sql}`);
       backend().lockRow(table, String(params[0]));

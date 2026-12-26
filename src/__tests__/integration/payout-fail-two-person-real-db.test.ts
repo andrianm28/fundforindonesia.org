@@ -2,9 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { endPool } from '../../../tests/support/end-pool';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * failPayout's two-person edge against a REAL Postgres (owner decision
@@ -22,7 +23,9 @@ function databaseUrlFor(database: string): string {
 
 describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postgres', () => {
   const databaseName = `payout_fail_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
+  /** The Drizzle client the Payout commands take, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let payouts: typeof import('@/lib/money/payouts');
   let ledger: typeof import('@/lib/money/ledger');
 
@@ -45,10 +48,9 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     payouts = await import('@/lib/money/payouts');
     ledger = await import('@/lib/money/ledger');
   }, 120_000);
@@ -56,6 +58,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    if (reads) await endPool(reads.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -115,7 +118,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
         approvedAt: new Date(),
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(tx, [
         { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 500_000 },
         { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: 500_000, campaignId },
@@ -132,7 +135,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
     const approver = await makeUser();
     const payoutId = await makeApprovedPayout(approver);
 
-    await expect(payouts.failPayout(prisma, { payoutId, failedById: approver, reason: 'Transfer ditolak' })).rejects.toThrow(
+    await expect(payouts.failPayout(reads.db, { payoutId, failedById: approver, reason: 'Transfer ditolak' })).rejects.toThrow(
       payouts.TwoPersonRuleError,
     );
 
@@ -146,7 +149,7 @@ describe.skipIf(!DATABASE_URL)('failPayout two-person rule -- against real Postg
     const other = await makeUser();
     const payoutId = await makeApprovedPayout(approver);
 
-    const result = await payouts.failPayout(prisma, { payoutId, failedById: other, reason: 'Transfer ditolak' });
+    const result = await payouts.failPayout(reads.db, { payoutId, failedById: other, reason: 'Transfer ditolak' });
 
     expect(result.status).toBe('FAILED');
     expect(await prisma.ledgerEntry.count({ where: { transactionId: `payout-failed-${payoutId}` } })).toBe(2);

@@ -11,7 +11,7 @@ vi.mock('@/lib/donations', async () => {
   };
 });
 
-vi.mock('@/lib/prisma', () => {
+vi.mock('../../../../../../tests/support/model-mocks', () => {
   const prisma: Record<string, unknown> = {
     donation: { findUnique: vi.fn() },
     campaign: { findUnique: vi.fn().mockResolvedValue({ collectedAmount: 0 }) },
@@ -29,6 +29,12 @@ vi.mock('@/lib/prisma', () => {
   return { prisma };
 });
 
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../../../../tests/support/model-mocks');
+  const { checkoutDbOver } = await import('../../../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never) };
+});
+
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
@@ -39,7 +45,7 @@ vi.mock('@/lib/payments', async () => {
 });
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
 import { checkRateLimit } from '@/lib/rate-limit-guard';

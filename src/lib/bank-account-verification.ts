@@ -163,7 +163,7 @@ async function loadOwnedBankAccount(tx: Tx, accountId: string, ownerId: string) 
  * ADMIN, so ownership is the rule, not an assignment (ticket 16). The number
  * is sealed (./contact-fields.ts, ADR 0012) and never returned or logged in
  * plaintext. A person on a Partner Organisation's team may not (ticket E4,
- * `requireNotTeamMember`); the owner commands below ask the same.
+ * `requireNotTeamMemberLockedDrizzle`); the owner commands below ask the same.
  */
 export async function createBankAccount(
   db: Database,

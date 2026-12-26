@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { transactionWithin } from '@/db/transaction-limits';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { buildReconciliationReport } from '@/lib/money/reconciliation-report';
 
 /**
@@ -10,7 +11,7 @@ import { buildReconciliationReport } from '@/lib/money/reconciliation-report';
  * (src/lib/money/reconciliation-report.ts), which /admin/reconciliation reads too.
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (_req: NextRequest) => {
-  const report = await prisma.$transaction((tx) => buildReconciliationReport(tx));
+  const report = await transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, buildReconciliationReport);
 
   return NextResponse.json(report);
 });

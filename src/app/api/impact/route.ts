@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { impactBreakdown, ImpactDoesNotReconcileError } from '@/lib/money/impact';
 
 /**
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   const location = req.nextUrl.searchParams.get('location');
 
   try {
-    const breakdown = await impactBreakdown(prisma, { location });
+    const breakdown = await impactBreakdown(db, { location });
 
     const response = NextResponse.json(breakdown);
     // A withheld CSR block is a fault being looked at: do not let a CDN keep

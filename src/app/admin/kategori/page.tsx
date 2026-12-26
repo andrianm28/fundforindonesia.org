@@ -1,6 +1,8 @@
-import { prisma } from '@/lib/prisma';
+import { asc, count } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, category } from '@/db/schema';
 import { AdminCategoryManager } from '@/components/admin/AdminCategoryManager';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -15,10 +17,10 @@ export const dynamic = 'force-dynamic';
 export default async function AdminKategoriPage() {
   await requireAssignmentPage(Assignment.ADMIN);
   const [rows, counts] = await Promise.all([
-    prisma.category.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
-    prisma.campaign.groupBy({ by: ['category'], _count: { _all: true } }),
+    db.select().from(category).orderBy(asc(category.order), asc(category.name)),
+    db.select({ category: campaign.category, total: count() }).from(campaign).groupBy(campaign.category),
   ]);
-  const used = new Map(counts.map((c) => [c.category, c._count._all]));
+  const used = new Map(counts.map((c) => [c.category, Number(c.total)]));
   const categories = rows.map((c) => ({
     id: c.id,
     name: c.name,

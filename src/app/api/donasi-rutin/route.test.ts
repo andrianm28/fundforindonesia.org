@@ -4,7 +4,6 @@ import { NextRequest } from 'next/server';
 // The service's behaviour is tested against a real Postgres
 // (src/__tests__/integration/donasi-rutin-real-db.test.ts). These tests are
 // about the HTTP boundary: who may call, what is validated, what is answered.
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/recurring-donations/service', () => ({
   createRecurringDonation: vi.fn(),

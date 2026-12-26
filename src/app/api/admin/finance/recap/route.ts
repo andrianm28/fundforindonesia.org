@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { financeRecap, InvalidRecapPeriodError, wibMonthOf } from '@/lib/money/finance-recap';
 import { financeRecapCsv } from '@/lib/money/finance-recap-csv';
 
@@ -18,7 +18,7 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
   const to = req.nextUrl.searchParams.get('to') ?? from;
 
   try {
-    const recap = await financeRecap(prisma, { from, to });
+    const recap = await financeRecap(db, { from, to });
     return new NextResponse(financeRecapCsv(recap), {
       status: 200,
       headers: {

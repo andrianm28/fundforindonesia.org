@@ -1,15 +1,14 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Which Prayers a visitor sees and can answer with an Aamiin, read through the
@@ -37,7 +36,7 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
   }
 
   const databaseName = `public_prayer_rule_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let feed: typeof import('@/app/api/prayers/route');
   let amiin: typeof import('@/app/api/prayers/[id]/amiin/route');
@@ -109,12 +108,10 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
       await migrator.end();
     }
 
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+    prisma = rowsOver(url);
     // The feed reads through Drizzle, Aamiin still through Prisma: one rule, two forms.
     pool = new Pool({ connectionString: url });
     const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/db', () => ({ db }));
     vi.stubEnv('NEXTAUTH_SECRET', ['test', 'signing', 'key'].join('-'));
     feed = await import('@/app/api/prayers/route');

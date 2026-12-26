@@ -1,21 +1,22 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
-import { Kind } from '@/generated/prisma/client';
+import { Kind } from '@/db/enums';
 import { POST } from './route';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    payment: { findUnique: vi.fn() },
-    $transaction: vi.fn(),
-  },
+const prisma = vi.hoisted(() => ({
+  campaign: { findUnique: vi.fn() },
+  payment: { findUnique: vi.fn() },
+  $transaction: vi.fn(),
 }));
+vi.mock('@/db', async () => {
+  const { refundDb } = await import('../../../../../../tests/support/refund-db-mock');
+  return { db: refundDb(prisma) };
+});
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;

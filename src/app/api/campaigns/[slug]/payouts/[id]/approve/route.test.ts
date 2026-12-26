@@ -12,7 +12,7 @@ import { POST } from './route';
 // approvePayout runs two separate transactions around the provider
 // call: phase 1 is `prisma.$transaction(...)` (the `tx` fake below), phase 2
 // is a second, plain `prisma.payout.updateMany` + `findUniqueOrThrow`.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -32,8 +32,15 @@ vi.mock('@/lib/payments', async () => {
   };
 });
 
-import { prisma } from '@/lib/prisma';
+vi.mock('@/db', async () => {
+  const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
+  return { db: payoutDb(prisma) };
+});
+
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
+import { payoutTx } from '../../../../../../../../tests/support/payout-db-mock';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from '@/lib/payments';
 import { ledgerGroupBy } from '../../../../../../../../tests/support/ledger-group-by';
 
@@ -496,7 +503,7 @@ describe('POST /api/campaigns/[slug]/payouts/[id]/approve', () => {
     expect(debits).toBe(credits);
 
     // Balance drops by exactly the payout: was 100_000, now 0.
-    expect(await import('@/lib/money/ledger').then((m) => m.campaignBalance(tx as never, 'campaign-1'))).toBe(0);
+    expect(await import('@/lib/money/ledger').then((m) => m.campaignBalance(payoutTx(tx), 'campaign-1'))).toBe(0);
 
     // Nothing moves the payout past APPROVED. Draining PAYOUT_CLEARING is
     // the completion step's job, and that endpoint does not exist yet.
@@ -610,7 +617,7 @@ describe('POST /api/campaigns/[slug]/payouts/[id]/approve', () => {
     // campaign lock, both would read the pre-spend 100_000, both would post
     // a 100_000 debit, and this would be -100_000.
     const finalBalance = await import('@/lib/money/ledger').then((m) =>
-      m.campaignBalance(sharedTx as never, 'campaign-1'),
+      m.campaignBalance(payoutTx(sharedTx), 'campaign-1'),
     );
     expect(finalBalance).toBe(0);
   });

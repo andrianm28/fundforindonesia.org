@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import {
   setPlatformFeeRule,
   setPlatformFeeThreshold,
@@ -37,7 +37,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
 
   try {
     if (body.target === 'rule') {
-      const rule = await setPlatformFeeRule(prisma, {
+      const rule = await setPlatformFeeRule(db, {
         scope: body.scope as never,
         kind: body.kind as never,
         category: body.category as string | undefined,
@@ -49,7 +49,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
     }
 
     if (body.target === 'threshold') {
-      const threshold = await setPlatformFeeThreshold(prisma, {
+      const threshold = await setPlatformFeeThreshold(db, {
         amount: body.amount as number,
         actorId,
       });

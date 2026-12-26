@@ -3,7 +3,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/money/finance-recap', async (orig) => ({
   ...(await orig<typeof import('@/lib/money/finance-recap')>()),
   financeRecap: vi.fn(),

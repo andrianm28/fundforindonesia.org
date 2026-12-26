@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { stopRecurringDonation } from '@/lib/recurring-donations/service';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +17,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   if (!donorId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { id } = await params;
-  const stopped = await stopRecurringDonation(prisma, { id, donorId });
+  const stopped = await stopRecurringDonation(db, { id, donorId });
   if (!stopped.ok) return NextResponse.json({ error: 'Donasi rutin tidak ditemukan' }, { status: 404 });
   return NextResponse.json({ stopped: true });
 }

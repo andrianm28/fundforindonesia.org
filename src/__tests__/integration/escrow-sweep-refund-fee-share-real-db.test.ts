@@ -2,9 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * A Refund's fee shares are read off its freeze, never worked out again, by the
@@ -48,7 +49,7 @@ import type { PrismaClient } from '@/generated/prisma/client';
  * them its own idea of the freeze would only prove the fake.
  *
  * Setup and skip behaviour follow refund-reject-fail-real-db.test.ts: a
- * throwaway database migrated by replaying every migration, `@/lib/prisma`
+ * throwaway database migrated by replaying every migration, `@/db`
  * mocked to a real client, and a visible skip (not a green pass) when
  * TEST_DATABASE_URL is unset.
  */
@@ -71,7 +72,9 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   }
 
   const databaseName = `escrow_sweep_fee_share_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
+  /** The Drizzle client the escrow sweep runs on, over the same database. */
+  let drizzle: ReturnType<typeof appDrizzleOver>;
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
@@ -95,10 +98,9 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
+    drizzle = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: drizzle.db }));
     refunds = await import('@/lib/money/refunds');
     ledger = await import('@/lib/money/ledger');
     escrow = await import('@/lib/money/escrow');
@@ -107,6 +109,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(drizzle?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -169,7 +172,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
         escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
       },
     });
-    await prisma.$transaction((tx) =>
+    await drizzle.db.transaction((tx) =>
       ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({
@@ -185,7 +188,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   }
 
   function request(campaignId: string, paymentId: string, by: string, amount: number) {
-    return prisma.$transaction((tx) =>
+    return drizzle.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId },
         paymentId,
@@ -235,7 +238,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     const payment = await seedMaturedPayment(campaignId);
     const released = await escrow.releaseMaturedEscrow({ type: 'campaign', id: campaignId });
     expect(released.releasedCount).toBe(1);
-    await prisma.$transaction((tx) =>
+    await drizzle.db.transaction((tx) =>
       ledger.postTransaction(tx, ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId }, amount: NET }), { merchantEntity: 'YAYASAN' }),
     );
     return payment;
@@ -259,9 +262,9 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
     // The first is rejected, so only the second stands: its earlier-Refund set is
     // now empty, and the fee shares computed from it would be 834 and 1_667.
-    await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+    await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
     // Approved so the sweep no longer defers on an open Refund.
-    await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
+    await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
 
     const swept = await escrow.releaseMaturedEscrow({ type: 'campaign', id: campaign.id });
 
@@ -270,8 +273,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     // 47_501 of it, so 47_499 was left to release. Releasing 47_501 instead
     // leaves ESCROW_HOLD at -2 and the withdrawable balance two rupiah above
     // what the Payment ever credited.
-    expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(0);
-    expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(47_499);
+    expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(0);
+    expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(47_499);
   }, 60_000);
 
   it('counts a Refund failed after approval as having taken nothing, the same as a rejected one', async () => {
@@ -287,9 +290,9 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     // back, so only the second Refund's 47_501 is still out of the hold.
     const first = await request(campaign.id, payment.id, requester, 50_000);
     const second = await request(campaign.id, payment.id, requester, 50_000);
-    await refunds.approveRefund(prisma, { refundId: first.id, approvedById: approver, ...destination });
-    await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
-    await refunds.failRefund(prisma, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
+    await refunds.approveRefund(drizzle.db, { refundId: first.id, approvedById: approver, ...destination });
+    await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
+    await refunds.failRefund(drizzle.db, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
 
     const swept = await escrow.releaseMaturedEscrow({ type: 'campaign', id: campaign.id });
 
@@ -298,8 +301,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     // Counting the failed Refund's freeze as taken too would release nothing and
     // strand 47_499 in ESCROW_HOLD; working the shares out again from the Refunds
     // that stand would release 47_501 and leave it at -2.
-    expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(0);
-    expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(47_499);
+    expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(0);
+    expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(47_499);
   }, 60_000);
 
   async function makeTrip(): Promise<{ id: string; fundraiserId: string }> {
@@ -357,7 +360,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
         escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
       },
     });
-    await prisma.$transaction((tx) =>
+    await drizzle.db.transaction((tx) =>
       ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({ subject: { type: 'trip', tripId }, grossAmount: GROSS, providerFee: PROVIDER_FEE }),
@@ -368,7 +371,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
   }
 
   function requestForTrip(tripId: string, paymentId: string, by: string, amount: number) {
-    return prisma.$transaction((tx) =>
+    return drizzle.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'trip', tripId },
         paymentId,
@@ -395,8 +398,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     expect(await postedFreeze(first.id)).toEqual({ ESCROW_HOLD: 48_333, REFUND_COST: 1_667 });
     expect(await postedFreeze(second.id)).toEqual({ ESCROW_HOLD: 48_334, REFUND_COST: 1_666 });
 
-    await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
-    await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
+    await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+    await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
 
     const swept = await escrow.releaseMaturedEscrow({ type: 'trip', id: trip.id });
 
@@ -404,8 +407,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     // 96_667 settled, less the second Refund's 48_334, is 48_333 to release.
     // Working the share out again would give 1_667 and release 48_334, leaving
     // ESCROW_HOLD at -1.
-    expect(await ledger.tripEscrowBalance(prisma, trip.id)).toBe(0);
-    expect(await ledger.tripBalance(prisma, trip.id)).toBe(48_333);
+    expect(await ledger.tripEscrowBalance(drizzle.db, trip.id)).toBe(0);
+    expect(await ledger.tripBalance(drizzle.db, trip.id)).toBe(48_333);
   }, 60_000);
 
   it.each([
@@ -416,7 +419,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
     async ({ ending }) => {
       const campaign = await makeCampaign();
       const payment = await seedPaymentDrainedByPayout(campaign.id);
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(0);
       const requester = await makeUser();
       const rejecter = await makeUser();
       const approver = await makeUser();
@@ -430,27 +433,27 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       const second = await request(campaign.id, payment.id, requester, 50_000);
       expect(await postedFreeze(first.id)).toEqual({ CAMPAIGN_BALANCE: 47_499, PLATFORM_FEE: 834, REFUND_COST: 1_667 });
       expect(await postedFreeze(second.id)).toEqual({ CAMPAIGN_BALANCE: 47_501, PLATFORM_FEE: 833, REFUND_COST: 1_666 });
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(-95_000);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(-95_000);
 
       // The first Refund ends without paying anyone, and its freeze goes back.
       // Only the second Refund's freeze still stands, so its earlier-Refund set
       // is now empty and the fee shares computed from it would be 834 and 1_667.
       if (ending === 'reject') {
-        await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+        await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
       } else {
-        await refunds.approveRefund(prisma, { refundId: first.id, approvedById: approver, ...destination });
-        await refunds.failRefund(prisma, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
+        await refunds.approveRefund(drizzle.db, { refundId: first.id, approvedById: approver, ...destination });
+        await refunds.failRefund(drizzle.db, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
       }
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(-47_501);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(-47_501);
 
-      await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
+      await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
 
       // The Payout already spent the Net, so the 47_501 the second Refund froze
       // is entirely the platform's to cover: the approval tops the pool up by
       // exactly that and books it as REFUND_COST. Covering 47_499, which is what
       // recomputing the shares gives, leaves the balance at -2 and REFUND_COST
       // two rupiah short.
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(0);
       // REFUND_COST over both Refunds: the second's Provider Fee share at freeze
       // (1_666) plus the shortfall (47_501). The first's entries cancel out.
       expect(await refundCostOf([first.id, second.id])).toBe(49_167);
@@ -479,8 +482,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       // 833 and 1_666 where the first took 834 and 1_667.
       const first = await request(campaign.id, payment.id, requester, 50_000);
       const second = await request(campaign.id, payment.id, requester, 50_000);
-      await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
-      expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(47_499);
+      await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+      expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(47_499);
 
       // The third takes the rest of the Payment. It has to carry the rupiah the
       // second was cut by, because that Refund still stands with the cut share.
@@ -491,7 +494,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
       expect(await postedFreeze(third.id)).toEqual({ ESCROW_HOLD: 47_499, PLATFORM_FEE: 834, REFUND_COST: 1_667 });
       expect(await frozenTotals([second.id, third.id])).toEqual({ ESCROW_HOLD: 95_000, PLATFORM_FEE: 1_667, REFUND_COST: 3_333 });
-      expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(0);
     }, 60_000);
 
     it('gives the same share to a Refund created after one that failed after approval', async () => {
@@ -503,14 +506,14 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
       const first = await request(campaign.id, payment.id, requester, 50_000);
       const second = await request(campaign.id, payment.id, requester, 50_000);
-      await refunds.approveRefund(prisma, { refundId: first.id, approvedById: approver, ...destination });
-      await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
-      await refunds.failRefund(prisma, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
+      await refunds.approveRefund(drizzle.db, { refundId: first.id, approvedById: approver, ...destination });
+      await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
+      await refunds.failRefund(drizzle.db, { refundId: first.id, failedById: failer, reason: 'Rekening Donor ditutup' });
 
       const third = await request(campaign.id, payment.id, requester, 50_000);
 
       expect(await postedFreeze(third.id)).toEqual({ ESCROW_HOLD: 47_499, PLATFORM_FEE: 834, REFUND_COST: 1_667 });
-      expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(0);
     }, 60_000);
 
     it('takes up a share the cap once cut from a Refund that still stands, once the Refunds that cut it are rejected', async () => {
@@ -527,8 +530,8 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       const third = await request(campaign.id, payment.id, requester, 25_000);
       expect(await postedFreeze(third.id)).toEqual({ ESCROW_HOLD: 23_752, PLATFORM_FEE: 416, REFUND_COST: 832 });
 
-      await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
-      await refunds.rejectRefund(prisma, { refundId: second.id, rejectedById: rejecter, reason: 'Salah Payment' });
+      await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+      await refunds.rejectRefund(drizzle.db, { refundId: second.id, rejectedById: rejecter, reason: 'Salah Payment' });
 
       // The fourth takes the 75_000 that is left, which completes the Payment. Its
       // own shares are 1_251 and 2_500, and it takes up what the third was cut by on
@@ -539,7 +542,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
       expect(await postedFreeze(fourth.id)).toEqual({ ESCROW_HOLD: 71_248, PLATFORM_FEE: 1_251, REFUND_COST: 2_501 });
       expect(await frozenTotals([third.id, fourth.id])).toEqual({ ESCROW_HOLD: 95_000, PLATFORM_FEE: 1_667, REFUND_COST: 3_333 });
-      expect(await ledger.escrowBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.escrowBalance(drizzle.db, campaign.id)).toBe(0);
     }, 60_000);
 
     it('gives a Refund created after a rejection the share the rejected one held on a Volunteer Trip Payment too', async () => {
@@ -553,7 +556,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       // first carried 1_667.
       const first = await requestForTrip(trip.id, payment.id, requester, 50_000);
       const second = await requestForTrip(trip.id, payment.id, requester, 50_000);
-      await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
+      await refunds.rejectRefund(drizzle.db, { refundId: first.id, rejectedById: rejecter, reason: 'Salah Payment' });
 
       // The third takes the rest of the Payment and the rupiah the second was cut
       // by. Recomputed against the second's amount alone it would carry 1_666, and
@@ -562,7 +565,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
 
       expect(await postedFreeze(second.id)).toEqual({ ESCROW_HOLD: 48_334, REFUND_COST: 1_666 });
       expect(await postedFreeze(third.id)).toEqual({ ESCROW_HOLD: 48_333, REFUND_COST: 1_667 });
-      expect(await ledger.tripEscrowBalance(prisma, trip.id)).toBe(0);
+      expect(await ledger.tripEscrowBalance(drizzle.db, trip.id)).toBe(0);
     }, 60_000);
 
     it('covers exactly the net share a Refund froze when a Payout drained the pool and it is approved while another is still open (prd-compliance 53)', async () => {
@@ -575,7 +578,7 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       // balance further below zero, by 47_499 and by 47_501.
       const first = await request(campaign.id, payment.id, requester, 50_000);
       const second = await request(campaign.id, payment.id, requester, 50_000);
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(-95_000);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(-95_000);
 
       // The first is approved before the second, so the pool is still 95_000 below
       // zero: more than the first's whole net share, which the platform covers
@@ -585,15 +588,15 @@ describe.skipIf(!DATABASE_URL)('A Refund reads its fee shares off its freeze -- 
       // whole 50_000. Approving the SECOND after the first is rejected, as above,
       // cannot tell them apart: the pool is then no deeper than that Refund's own
       // freeze, and the shortfall is capped at it whatever the shares were.
-      await refunds.approveRefund(prisma, { refundId: first.id, approvedById: approver, ...destination });
+      await refunds.approveRefund(drizzle.db, { refundId: first.id, approvedById: approver, ...destination });
 
       expect(await postedApproval(first.id)).toEqual({ FROZEN_BALANCE: 50_000, REFUND_COST: 47_499 });
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(-47_501);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(-47_501);
 
-      await refunds.approveRefund(prisma, { refundId: second.id, approvedById: approver, ...destination });
+      await refunds.approveRefund(drizzle.db, { refundId: second.id, approvedById: approver, ...destination });
 
       expect(await postedApproval(second.id)).toEqual({ FROZEN_BALANCE: 50_000, REFUND_COST: 47_501 });
-      expect(await ledger.campaignBalance(prisma, campaign.id)).toBe(0);
+      expect(await ledger.campaignBalance(drizzle.db, campaign.id)).toBe(0);
       // REFUND_COST over both: the Provider Fee shares at freeze (1_667 and 1_666)
       // plus the two shortfalls (47_499 and 47_501).
       expect(await refundCostOf([first.id, second.id])).toBe(98_333);

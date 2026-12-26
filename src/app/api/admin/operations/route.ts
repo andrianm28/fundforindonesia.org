@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { hasAssignment } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
-import { operationsErrorToHttp, resolveOperationsState, setOperations } from '@/lib/operations';
+import { db } from '@/db';
+import { operationsErrorToHttp, resolveOperationsState } from '@/lib/operations';
+import { setOperations } from '@/lib/operations-write';
 
 /**
  * Setelan operasional (src/lib/operations.ts): the donation switch and the
@@ -28,7 +29,7 @@ const NOT_FOUND = () => NextResponse.json({ error: 'Not found' }, { status: 404 
 
 export async function GET() {
   if (!(await adminOrNull())) return NOT_FOUND();
-  const { operations, corrupt } = await resolveOperationsState(prisma);
+  const { operations, corrupt } = await resolveOperationsState(db);
   return NextResponse.json(corrupt ? { operations, corrupt: true } : { operations });
 }
 
@@ -42,7 +43,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const operations = await setOperations(prisma, {
+    const operations = await setOperations(db, {
       patch,
       actorId: admin.id as string,
       actorName: admin.name ?? admin.email ?? 'Admin',

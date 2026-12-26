@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, donation, payment, refund as refundTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { failRefund } from '@/lib/money/refunds';
 
@@ -33,21 +35,23 @@ export const PATCH = withAssignmentCheck(Assignment.ADMIN, async (request: NextR
     return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
   }
 
-  const campaign = await prisma.campaign.findUnique({ where: { slug }, select: { id: true } });
+  const [campaign] = await db.select({ id: campaignTable.id }).from(campaignTable).where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
 
-  const refund = await prisma.refund.findUnique({
-    where: { id },
-    select: { payment: { select: { donation: { select: { campaignId: true } } } } },
-  });
-  if (!refund || refund.payment.donation?.campaignId !== campaign.id) {
+  const [refund] = await db
+    .select({ campaignId: donation.campaignId })
+    .from(refundTable)
+    .innerJoin(payment, eq(payment.id, refundTable.paymentId))
+    .leftJoin(donation, eq(donation.id, payment.donationId))
+    .where(eq(refundTable.id, id));
+  if (!refund || refund.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Refund tidak ditemukan' }, { status: 404 });
   }
 
   try {
-    const updated = await failRefund(prisma, { refundId: id, failedById: actorId, reason: parsed.data.reason });
+    const updated = await failRefund(db, { refundId: id, failedById: actorId, reason: parsed.data.reason });
 
     return NextResponse.json({
       id: updated.id,

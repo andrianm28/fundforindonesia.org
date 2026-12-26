@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import type { Assignment } from "@/generated/prisma/client";
+import type { Assignment } from "@/db/enums";
 import type { AssignmentAuditTrailEntry } from "@/lib/assignments";
 
 // Assignments are the only thing that grants power (ADR 0005): this page

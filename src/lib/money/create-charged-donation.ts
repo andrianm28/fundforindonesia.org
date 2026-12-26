@@ -1,5 +1,8 @@
-import { prisma } from '@/lib/prisma';
-import type { Donation, Kind, Prisma } from '@/generated/prisma/client';
+import { count, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { insertWithContact, updateWithContactReturning, type ContactInsert, type ContactRow } from '@/db/contact-writes';
+import { donation as donationTable, payment } from '@/db/schema';
+import type { Kind } from '@/db/enums';
 import type { ChargeResult, PaymentMethod, PaymentProvider } from '@/lib/payments';
 import { chargeDonation, type ChargeDonationResult } from '@/lib/money/donation-charge';
 
@@ -32,8 +35,8 @@ export interface CreateChargedDonationParams {
   campaign: { id: string; kind: Kind; category: string };
   /** The provider-side method already checked against the provider's enabled methods. */
   method: PaymentMethod;
-  /** The Donation row's columns; paymentStatus is always 'pending' here. */
-  donation: Omit<Prisma.DonationUncheckedCreateInput, 'paymentStatus' | 'campaignId'> & { amount: number };
+  /** The Donation row's columns, contact details in the clear; paymentStatus is always 'pending' here. */
+  donation: Omit<ContactInsert<'donation'>, 'paymentStatus' | 'campaignId'>;
   /**
    * Called with the Donation right after it is inserted and BEFORE the provider
    * is asked, so a caller that must record the Donation somewhere (the recurring
@@ -42,6 +45,8 @@ export interface CreateChargedDonationParams {
    */
   onDonationCreated?: (donation: Donation) => Promise<void>;
 }
+
+type Donation = ContactRow<'donation'>;
 
 export type CreateChargedDonationResult =
   | { ok: true; donation: Donation; charge: ChargeResult; paymentId: string }
@@ -52,8 +57,11 @@ export async function createChargedDonation(params: CreateChargedDonationParams)
 
   // No ledger entries here: a pending payment has moved no money, and posting
   // on creation is how a campaign would show funds for a donation never paid.
-  const donation = await prisma.donation.create({
-    data: { ...params.donation, paymentStatus: 'pending', campaignId: campaign.id },
+  const donation = await insertWithContact(db, 'donation', {
+    ...params.donation,
+    paymentStatus: 'pending',
+    campaignId: campaign.id,
+    createdAt: new Date(),
   });
 
   // Anything that throws from here on would leave `donation` an orphan pending
@@ -63,14 +71,15 @@ export async function createChargedDonation(params: CreateChargedDonationParams)
     await params.onDonationCreated?.(donation);
     return await chargeAndSettle(params, donation);
   } catch (err) {
-    console.error(`[donations] donation ${donation.id} failed after it was created, closing it out:`, err);
+    const id = donation.id.replace(/[\r\n]/g, '');
+    console.error(`[donations] donation ${id} failed after it was created, closing it out:`, err);
     try {
       // A Payment already on the row means the provider may have issued a pay
       // link the donor can still use; closing the Donation out would contradict
       // a later PAID webhook, so it is left pending for the webhook or expiry.
-      const issued = await prisma.payment.count({ where: { donationId: donation.id } });
+      const [{ issued }] = await db.select({ issued: count() }).from(payment).where(eq(payment.donationId, donation.id));
       if (issued === 0) {
-        await prisma.donation.update({ where: { id: donation.id }, data: { paymentStatus: 'failed' } });
+        await closeAsFailed(donation.id);
       } else {
         console.error(`[donations] donation ${donation.id} has a Payment, left pending for the provider's webhook`);
       }
@@ -81,6 +90,18 @@ export async function createChargedDonation(params: CreateChargedDonationParams)
   }
 }
 
+/** A Donation that is not there to close is an error, not a silent nothing. */
+async function closeAsFailed(donationId: string): Promise<void> {
+  const closed = await updateWithContactReturning(
+    db,
+    'donation',
+    eq(donationTable.id, donationId),
+    { paymentStatus: 'failed' },
+    { id: donationTable.id },
+  );
+  if (closed.length === 0) throw new Error(`Donation ${donationId} is gone and cannot be marked failed`);
+}
+
 async function chargeAndSettle(
   params: CreateChargedDonationParams,
   donation: Donation,
@@ -89,7 +110,7 @@ async function chargeAndSettle(
   // The donation id IS the provider's order id -- the webhook gets only an
   // order id back and finds this Payment by providerRef.
   const charged = await chargeDonation({
-    db: prisma,
+    db,
     provider,
     campaign,
     donationId: donation.id,
@@ -102,7 +123,7 @@ async function chargeAndSettle(
     // Left at 'pending' it would sit in the donor's history as an unfinished
     // payment they can neither complete nor understand, so it is closed out.
     console.error(`[donations] charge failed for donation ${donation.id}: ${charged.reason}`);
-    await prisma.donation.update({ where: { id: donation.id }, data: { paymentStatus: 'failed' } });
+    await closeAsFailed(donation.id);
     return { ok: false, reason: charged.reason, donation };
   }
 

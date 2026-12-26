@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiser, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { cancelBatch, completeBatch, editBatch } from '@/lib/volunteer/trip';
@@ -38,10 +40,10 @@ export async function PATCH(
 
     const { slug, id } = await params;
 
-    const trip = await prisma.volunteerTrip.findUnique({
-      where: { slug },
-      select: { id: true, fundraiserId: true },
-    });
+    const [trip] = await db
+      .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.slug, slug));
 
     if (!trip) {
       return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
@@ -59,7 +61,7 @@ export async function PATCH(
 
     const action = actionSchema.safeParse(body);
     if (action.success && action.data.action === 'cancel') {
-      const { batch, refunds } = await cancelBatch(prisma, operation);
+      const { batch, refunds } = await cancelBatch(db, operation);
       return NextResponse.json({
         batch: { id: batch.id, status: batch.status },
         refundedRegistrations: refunds,
@@ -74,7 +76,7 @@ export async function PATCH(
         const fieldErrors = attendance.error.flatten().fieldErrors;
         return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
       }
-      const { batch } = await completeBatch(prisma, {
+      const { batch } = await completeBatch(db, {
         ...operation,
         attendedRegistrationIds: attendance.data.attendedRegistrationIds,
       });
@@ -87,7 +89,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
     }
 
-    const { batch } = await editBatch(prisma, {
+    const { batch } = await editBatch(db, {
       ...operation,
       edits: {
         ...result.data,

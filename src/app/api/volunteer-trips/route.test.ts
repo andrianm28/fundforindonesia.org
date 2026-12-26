@@ -1,13 +1,18 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: {
-      create: vi.fn(),
-      findMany: vi.fn(),
-      count: vi.fn(),
-    },
+// What the queries take from a real Postgres is proven in
+// src/app/volunteer-trip/trip-surfaces.real-db.test.tsx.
+const { mockCreate, mockFindMany, mockCount } = vi.hoisted(() => ({
+  mockCreate: vi.fn(),
+  mockFindMany: vi.fn(),
+  mockCount: vi.fn(),
+}));
+vi.mock('@/db', () => ({
+  db: {
+    insert: () => ({ values: (values: unknown) => ({ returning: async () => [await mockCreate(values)] }) }),
+    query: { volunteerTrip: { findMany: mockFindMany } },
+    select: () => ({ from: () => ({ where: async () => [{ total: await mockCount() }] }) }),
   },
 }));
 
@@ -15,15 +20,13 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { PUBLIC_TRIP_LIST_SELECT } from '@/lib/volunteer/trip-public';
 import { POST, GET } from './route';
 
-const mockCreate = prisma.volunteerTrip.create as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
-const mockFindMany = prisma.volunteerTrip.findMany as unknown as Mock;
-const mockCount = prisma.volunteerTrip.count as unknown as Mock;
 
 const VALID_BODY = {
   title: 'Mengajar di Pulau Terpencil',
@@ -61,7 +64,7 @@ describe('POST /api/volunteer-trips', () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'user-2', assignments: [] } });
     const response = await POST(createRequest(VALID_BODY));
     expect(response.status).toBe(201);
-    expect(mockCreate.mock.calls[0][0].data.fundraiserId).toBe('user-2');
+    expect(mockCreate.mock.calls[0][0].fundraiserId).toBe('user-2');
   });
 
   it('creates a DRAFT Trip owned by the requester', async () => {
@@ -79,11 +82,9 @@ describe('POST /api/volunteer-trips', () => {
     );
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({
-          ...VALID_BODY,
-          status: 'DRAFT',
-          fundraiserId: 'user-1',
-        }),
+        ...VALID_BODY,
+        status: 'DRAFT',
+        fundraiserId: 'user-1',
       }),
     );
   });
@@ -91,7 +92,7 @@ describe('POST /api/volunteer-trips', () => {
   it('ignores a client-supplied status on create -- always DRAFT', async () => {
     const response = await POST(createRequest({ ...VALID_BODY, status: 'ACTIVE' }));
     expect(response.status).toBe(201);
-    expect(mockCreate.mock.calls[0][0].data.status).toBe('DRAFT');
+    expect(mockCreate.mock.calls[0][0].status).toBe('DRAFT');
   });
 
   it('returns 400 for a missing required field', async () => {
@@ -116,7 +117,7 @@ describe('POST /api/volunteer-trips', () => {
   it('accepts the local path /api/upload answers with as the cover image', async () => {
     const response = await POST(createRequest({ ...VALID_BODY, coverImage: '/uploads/lq2k9-abc123.png' }));
     expect(response.status).toBe(201);
-    expect(mockCreate.mock.calls[0][0].data.coverImage).toBe('/uploads/lq2k9-abc123.png');
+    expect(mockCreate.mock.calls[0][0].coverImage).toBe('/uploads/lq2k9-abc123.png');
   });
 
   it.each(['/uploads/../etc/passwd', 'http://example.com/x.png', 'javascript:alert(1)', 'data:image/png;base64,AAAA'])(
@@ -186,8 +187,8 @@ function listRequest(query = ''): NextRequest {
 describe('GET /api/volunteer-trips', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFindMany.mockImplementation(async (args: { select?: Record<string, boolean> }) => [
-      applySelect(FULL_TRIP_ROW, args.select),
+    mockFindMany.mockImplementation(async (args: { columns?: Record<string, boolean> }) => [
+      applySelect(FULL_TRIP_ROW, args.columns),
     ]);
     mockCount.mockResolvedValue(1);
   });
@@ -195,7 +196,7 @@ describe('GET /api/volunteer-trips', () => {
   it('only ever queries status ACTIVE, regardless of any query param', async () => {
     await GET(listRequest('?status=SUBMITTED'));
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: 'ACTIVE' }) }),
+      expect.objectContaining({ where: eq(volunteerTrip.status, 'ACTIVE') }),
     );
   });
 
@@ -204,12 +205,12 @@ describe('GET /api/volunteer-trips', () => {
     const data = await response.json();
     expect(response.status).toBe(200);
     expect(data).toEqual(expect.objectContaining({ trips: expect.any(Array), total: 1, page: 1 }));
-    expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 0, take: 12 }));
+    expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 12 }));
   });
 
   it('clamps an out-of-range limit to the maximum', async () => {
     await GET(listRequest('?limit=500'));
-    expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 50 }));
+    expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({ limit: 50 }));
   });
 
   it('returns exactly the public list fields in the body: no fundraiserId, fundraiser, story, itinerary, status, updatedAt', async () => {

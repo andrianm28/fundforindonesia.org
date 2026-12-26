@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import {
   approveManualContribution,
@@ -42,7 +42,7 @@ export const POST = withHiddenAssignmentCheck(
 
     try {
       if (decision === 'approve') {
-        const contribution = await approveManualContribution(prisma, {
+        const contribution = await approveManualContribution(db, {
           manualContributionId: id,
           decidedById: actorId,
         });
@@ -50,7 +50,7 @@ export const POST = withHiddenAssignmentCheck(
       }
 
       if (decision === 'reject') {
-        const contribution = await rejectManualContribution(prisma, {
+        const contribution = await rejectManualContribution(db, {
           manualContributionId: id,
           decidedById: actorId,
           reason: reason as string,
@@ -59,7 +59,7 @@ export const POST = withHiddenAssignmentCheck(
       }
 
       if (decision === 'reverse') {
-        const contribution = await reverseManualContribution(prisma, {
+        const contribution = await reverseManualContribution(db, {
           manualContributionId: id,
           reversedById: actorId,
           reason: reason as string,

@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
  * comes from the session, never from the request.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 vi.mock('@/lib/donor-anonymisation', () => ({ anonymiseRegisteredDonor: vi.fn() }));
 

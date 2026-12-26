@@ -1,6 +1,8 @@
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, program as programTable } from '@/db/schema';
 import { AdminManualContributionCreateForm } from '@/components/admin/AdminManualContributionCreateForm';
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export const dynamic = 'force-dynamic';
@@ -29,18 +31,18 @@ type RouteContext = { searchParams: Promise<{ q?: string }> };
 type ResolvedTarget = { type: 'campaign' | 'program'; id: string; title: string } | null;
 
 async function resolveTarget(slug: string): Promise<ResolvedTarget> {
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true, title: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id, title: campaignTable.title })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (campaign) {
     return { type: 'campaign', id: campaign.id, title: campaign.title };
   }
 
-  const program = await prisma.program.findUnique({
-    where: { slug },
-    select: { id: true, title: true },
-  });
+  const [program] = await db
+    .select({ id: programTable.id, title: programTable.title })
+    .from(programTable)
+    .where(eq(programTable.slug, slug));
   if (program) {
     return { type: 'program', id: program.id, title: program.title };
   }

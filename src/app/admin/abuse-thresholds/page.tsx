@@ -1,8 +1,10 @@
-import { prisma } from '@/lib/prisma';
-import { resolveAbuseThresholds } from '@/lib/abuse-thresholds';
+import { desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { abuseThreshold, user } from '@/db/schema';
+import { resolveAbuseThresholdsDrizzle } from '@/lib/abuse-thresholds';
 import { AdminAbuseThresholdForm } from '@/components/admin/AdminAbuseThresholdForm';
-import type { AbuseThresholdKind } from '@/generated/prisma/client';
-import { Assignment } from '@/generated/prisma/client';
+import type { AbuseThresholdKind } from '@/db/enums';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';
@@ -12,8 +14,8 @@ export const dynamic = 'force-dynamic';
  * reads and edits the four limits the platform watches itself against
  * (PRD §"Anti penyalahgunaan"; CONTEXT.md, Verifikasi Tambahan / Penanda
  * Audit / Penanda Donasi; src/lib/abuse-thresholds.ts). Read here the same
- * way /admin/scrutiny reads them -- resolveAbuseThresholds against the same
- * prisma client, so the number shown is the number in force, an Admin's
+ * way /admin/scrutiny reads them -- resolveAbuseThresholdsDrizzle against the
+ * same client, so the number shown is the number in force, an Admin's
  * latest row for a kind or the PRD's own default for a kind nobody has set.
  * Each row posts to the existing POST /api/admin/abuse-thresholds route
  * unchanged (AdminAbuseThresholdForm); this page adds no route and no new
@@ -55,19 +57,20 @@ const ROWS: { kind: AbuseThresholdKind; label: string; unit: 'rupiah' | 'count';
 
 export default async function AdminAbuseThresholdsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const thresholds = await resolveAbuseThresholds(prisma);
+  const thresholds = await resolveAbuseThresholdsDrizzle(db);
 
   // Each row is append-only, so the newest row of a kind is the one in force
   // and its setBy/setAt are the "who and when" (src/lib/abuse-thresholds.ts).
-  const history = await prisma.abuseThreshold.findMany({
-    orderBy: { setAt: 'desc' },
-    include: { setBy: { select: { name: true } } },
-  });
+  const history = await db
+    .select({ kind: abuseThreshold.kind, setAt: abuseThreshold.setAt, setByName: user.name })
+    .from(abuseThreshold)
+    .leftJoin(user, eq(user.id, abuseThreshold.setById))
+    .orderBy(desc(abuseThreshold.setAt));
   const lastChangeByKind = new Map<AbuseThresholdKind, { by: string; at: string }>();
   for (const row of history) {
     if (lastChangeByKind.has(row.kind)) continue;
     lastChangeByKind.set(row.kind, {
-      by: row.setBy?.name ?? 'Admin',
+      by: row.setByName ?? 'Admin',
       at: new Date(row.setAt).toLocaleString('id-ID', {
         dateStyle: 'long',
         timeStyle: 'short',

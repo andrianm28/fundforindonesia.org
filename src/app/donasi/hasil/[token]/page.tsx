@@ -1,10 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { CHECKOUT_CAMPAIGN, toCheckoutCampaign } from '@/db/checkout-campaign';
+import { donation as donationTable } from '@/db/schema';
 import { verifyPaymentResultToken } from '@/lib/money/payment-result-token';
 import { describePaymentResult, transactionDetails, type PaymentResultState } from '@/lib/money/payment-result';
-import { campaignRetryRefusalWithSwitch, RETRY_CAMPAIGN_SELECT } from '@/lib/donation-retry';
+import { campaignRetryRefusalWithSwitch } from '@/lib/donation-retry';
 import { formatRupiah } from '@/lib/utils/currency';
 import { PaymentResultActions } from './PaymentResultActions';
 
@@ -80,17 +83,16 @@ export default async function PaymentResultPage({ params, searchParams }: Paymen
   const donationId = verifyPaymentResultToken(token, now.getTime());
   if (!donationId) notFound();
 
-  const donation = await prisma.donation.findUnique({
-    where: { id: donationId },
-    select: {
-      amount: true,
-      paymentStatus: true,
-      campaign: { select: { ...RETRY_CAMPAIGN_SELECT, slug: true } },
+  const row = await db.query.donation.findFirst({
+    where: eq(donationTable.id, donationId),
+    columns: { amount: true, paymentStatus: true },
+    with: {
+      campaign: { ...CHECKOUT_CAMPAIGN, columns: { ...CHECKOUT_CAMPAIGN.columns, slug: true } },
       // No Receipt token: it never expires and the Receipt names the Donor, so
       // linking it would let this short-lived link open lasting Donor data.
       // The Receipt reaches the Donor by email.
       payments: {
-        select: {
+        columns: {
           status: true,
           expiresAt: true,
           redirectUrl: true,
@@ -103,7 +105,8 @@ export default async function PaymentResultPage({ params, searchParams }: Paymen
       },
     },
   });
-  if (!donation) notFound();
+  if (!row) notFound();
+  const donation = { ...row, campaign: toCheckoutCampaign(row.campaign) };
 
   const result = describePaymentResult(donation, now);
   const copy = COPY[result.state];

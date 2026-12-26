@@ -2,9 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 43: the sweep for Trip Fee Refunds stuck after a late settlement,
@@ -12,7 +13,7 @@ import type { PrismaClient } from '@/generated/prisma/client';
  * (Trip -> Registration -> Payment) plus createRefund's remaining-amount
  * check, so a JS mock would only prove the mock. Same setup as
  * escrow-sweep-rotation.test.ts: a throwaway database migrated by replaying
- * every migration, `@/lib/prisma` mocked to a real client, and a visible skip
+ * every migration, `@/db` mocked to a real client, and a visible skip
  * (not a green pass) when TEST_DATABASE_URL is unset.
  */
 
@@ -35,7 +36,8 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
   }
 
   const databaseName = `stuck_refund_sweep_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
+  let reads: ReturnType<typeof appDrizzleOver>;
   let sweep: typeof import('@/lib/volunteer/refund-sweep').sweepStuckLateSettlementRefunds;
   let postTransaction: typeof import('@/lib/money/ledger').postTransaction;
   let paymentSettledLegs: typeof import('@/lib/money/ledger').paymentSettledLegs;
@@ -59,10 +61,9 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     ({ sweepStuckLateSettlementRefunds: sweep } = await import('@/lib/volunteer/refund-sweep'));
     ({ postTransaction, paymentSettledLegs } = await import('@/lib/money/ledger'));
   }, 120_000);
@@ -70,6 +71,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -161,7 +163,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
         settledAt: new Date(),
       },
     });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await postTransaction(
         tx,
         paymentSettledLegs({ subject: { type: 'trip', tripId: ctx.tripId }, grossAmount: 500_000, providerFee: 0 }),
@@ -267,6 +269,8 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
     expect(result).toMatchObject({ attemptedCount: 2, refundedCount: 1, failedCount: 1 });
     expect(await refundsOf(good.paymentId)).toHaveLength(1);
     expect(await refundsOf(bad.paymentId)).toHaveLength(0);
+    const stamped = await prisma.payment.findMany({ where: { refundSweepFailedAt: { not: null } }, select: { id: true } });
+    expect(stamped).toEqual([{ id: bad.paymentId }]);
     const logged = JSON.stringify(errorSpy.mock.calls.map((c) => c.map(String)));
     expect(logged).toContain(bad.registrationId);
     expect(logged).not.toContain('@');
@@ -332,7 +336,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
 
   async function settle(ctx: { tripId: string }, paymentId: string) {
     await prisma.payment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date(), settledAt: new Date() } });
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await postTransaction(
         tx,
         paymentSettledLegs({ subject: { type: 'trip', tripId: ctx.tripId }, grossAmount: 500_000, providerFee: 0 }),
@@ -349,7 +353,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
     // Paid first, then the Volunteer cancels: tier owes 0, so no Refund by policy.
     const paid = await makeLive(ctx, 'CONFIRMED');
     await settle(ctx, paid.paymentId);
-    const cancelledPaid = await cancelRegistration(prisma, {
+    const cancelledPaid = await cancelRegistration(reads.db, {
       registrationId: paid.registrationId,
       actor: { userId: paid.volunteerId },
     });
@@ -357,7 +361,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
 
     // Cancelled while still HOLD, then the Trip Fee settles late.
     const held = await makeLive(ctx, 'HOLD');
-    await cancelRegistration(prisma, { registrationId: held.registrationId, actor: { userId: held.volunteerId } });
+    await cancelRegistration(reads.db, { registrationId: held.registrationId, actor: { userId: held.volunteerId } });
     await settle(ctx, held.paymentId);
 
     const result = await sweep(new Date(), { limit: 1000 });
@@ -374,8 +378,8 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
     const stuck = await makeRegistration(await makeBatch(), 'EXPIRED');
 
     const outcomes = await Promise.allSettled([
-      refundLateSettlement(prisma, { registrationId: stuck.registrationId }),
-      refundLateSettlement(prisma, { registrationId: stuck.registrationId }),
+      refundLateSettlement(reads.db, { registrationId: stuck.registrationId }),
+      refundLateSettlement(reads.db, { registrationId: stuck.registrationId }),
     ]);
 
     expect(await refundsOf(stuck.paymentId)).toHaveLength(1);

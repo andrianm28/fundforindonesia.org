@@ -20,7 +20,7 @@ vi.mock('@/lib/donations', async () => {
   };
 });
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     donation: { create: vi.fn(), update: vi.fn() },
@@ -37,6 +37,12 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../../tests/support/model-mocks');
+  const { checkoutDbOver } = await import('../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never) };
+});
+
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 vi.mock('@/lib/payments', async () => {
@@ -46,10 +52,10 @@ vi.mock('@/lib/payments', async () => {
 
 import { POST } from './route';
 import { readDonationGuestEmail, readDonationGuestPhone } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from '@/lib/payments';
-import { CampaignStatus } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/db/enums';
 import { CAMPAIGN_FULL_MESSAGE, DONATIONS_DISABLED_MESSAGE } from '@/lib/donations';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;
@@ -435,6 +441,18 @@ describe('POST /api/donations guards that must survive the gate opening', () => 
     const response = await POST(createRequest(QRIS_BODY));
 
     expect(response.status).toBe(403);
+    expect(mockDonationCreate).not.toHaveBeenCalled();
+  });
+
+  // A Campaign that is donable in every other respect, so only the demo gate
+  // can refuse it.
+  it('refuses a demo campaign that would otherwise take the donation', async () => {
+    mockCampaignFindUnique.mockResolvedValue({ ...(await mockCampaignFindUnique()), isDemo: true });
+
+    const response = await POST(createRequest(QRIS_BODY));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'Ini adalah campaign contoh dan tidak dapat menerima donasi.' });
     expect(mockDonationCreate).not.toHaveBeenCalled();
   });
 

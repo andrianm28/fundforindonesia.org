@@ -11,7 +11,6 @@ import { TEST_DATABASE_URL, setUpPublicWorld, type CampaignSeed } from '../../..
 
 const holder = vi.hoisted(() => ({ db: null as never }));
 vi.mock('@/db', () => ({ get db() { return holder.db; } }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 

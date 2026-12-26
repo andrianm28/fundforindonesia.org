@@ -1,4 +1,4 @@
-import type { PayoutStatus } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
 
 /**
  * The one name for each Payout Status, in the words the person waiting for

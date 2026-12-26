@@ -26,7 +26,7 @@ const mockWebhookEventUpdate = vi.fn();
 const mockPaymentFindUnique = vi.fn();
 const mockTransaction = vi.fn();
 
-vi.mock('@/lib/prisma', () => {
+vi.mock('../../../../../tests/support/model-mocks', () => {
   const prisma = {
     webhookEvent: {
       create: (...a: unknown[]) => mockWebhookEventCreate(...a),
@@ -37,6 +37,12 @@ vi.mock('@/lib/prisma', () => {
     $transaction: (...a: unknown[]) => mockTransaction(...a),
   };
   return { prisma, default: prisma };
+});
+
+vi.mock('@/db', async () => {
+  const { prisma } = await import('../../../../../tests/support/model-mocks');
+  const { webhookDb } = await import('../../../../../tests/support/webhook-db');
+  return { db: webhookDb(prisma as never).db };
 });
 
 import { POST as POST_MERCHANT } from './[merchant]/route';

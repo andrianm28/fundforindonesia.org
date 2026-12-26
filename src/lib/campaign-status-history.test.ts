@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { getTableName, type Column } from 'drizzle-orm';
-import { CampaignStatusChangeAction } from '@/generated/prisma/client';
+import { CampaignStatusChangeAction } from '@/db/enums';
 import { loadCampaignStatusHistory, statusChangeLabel } from './campaign-status-history';
 import { dbDouble, rendered, statements } from '../../tests/support/db-double';
 

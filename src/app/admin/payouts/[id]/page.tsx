@@ -1,12 +1,14 @@
 import { SandboxBadge } from '@/components/money/SandboxBadge';
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { payout as payoutTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { PAYOUT_STATUS_LABEL } from '@/lib/payout-status-label';
 import { loadPayoutSubject } from '@/lib/payout-subject-lookup';
 import { AdminPayoutActionForm } from '@/components/admin/AdminPayoutActionForm';
 import { AdminUsageReportPanel } from '@/components/admin/AdminUsageReportPanel';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -42,8 +44,8 @@ function formatWib(date: Date): string {
  * only while APPROVED, and writes a PayoutAccountReveal audit row each time.
  * What this page shows is bank code and account holder name.
  *
- * TWO SUBJECTS, RESOLVED WITHOUT AN .include(). `volunteerTripId` carries no
- * Prisma relation (schema comment on Payout.volunteerTripId), so a Trip
+ * TWO SUBJECTS, RESOLVED WITHOUT A JOIN. `volunteerTripId` carries no
+ * relation in the schema, so a Trip
  * Payout's title and slug come from a second, separate lookup -- never both,
  * because assertExactlyOnePayoutSubject already guarantees the row has
  * exactly one of the two ids set (src/lib/money/payout-subject.ts).
@@ -68,17 +70,35 @@ export default async function AdminPayoutDetailPage({ params }: RouteContext) {
   const user = await requireAssignmentPage(Assignment.ADMIN);
   const actorId = user.id;
 
-  const payout = await prisma.payout.findUnique({
-    where: { id },
-    include: {
-      requestedBy: { select: { name: true } },
-      approvedBy: { select: { name: true } },
-      completedBy: { select: { name: true } },
-      bankAccount: { select: { bankCode: true, accountName: true } },
+  const found = await db.query.payout.findFirst({
+    where: eq(payoutTable.id, id),
+    columns: {
+      id: true,
+      campaignId: true,
+      volunteerTripId: true,
+      amount: true,
+      description: true,
+      supportingNote: true,
+      status: true,
+      sandbox: true,
+      requestedById: true,
+      approvedById: true,
+      approvedProvider: true,
+      approvedProviderBalance: true,
+      completedById: true,
+      proofImage: true,
+      revisionReason: true,
+      revisionRequestedAt: true,
+    },
+    with: {
+      user_requestedById: { columns: { name: true } },
+      user_approvedById: { columns: { name: true } },
+      user_completedById: { columns: { name: true } },
+      bankAccount: { columns: { bankCode: true, accountName: true } },
       // Ticket 22 (PRD FFI-07a): only reachable for a Campaign Payout below,
       // never a Trip one -- Usage Report is scoped to Campaign (CONTEXT.md).
-      usageReport: {
-        select: {
+      usageReports: {
+        columns: {
           id: true,
           narrative: true,
           lineItems: true,
@@ -92,35 +112,41 @@ export default async function AdminPayoutDetailPage({ params }: RouteContext) {
       // the storage path); each opens through GET /api/documents/[id], which
       // lets only the owner and an Admin read it.
       documents: {
-        orderBy: { uploadedAt: 'asc' },
-        select: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
+        orderBy: (document, { asc }) => asc(document.uploadedAt),
+        columns: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
       },
       // Ticket 30: every "sudah dicek, kurang" reading, newest first -- an
       // append-only trail, never filtered by the Payout's current status.
-      balanceChecks: {
-        orderBy: { checkedAt: 'desc' },
-        select: {
-          id: true,
-          provider: true,
-          recordedBalance: true,
-          checkedAt: true,
-          checkedBy: { select: { name: true } },
-        },
+      payoutBalanceChecks: {
+        orderBy: (check, { desc }) => desc(check.checkedAt),
+        columns: { id: true, provider: true, recordedBalance: true, checkedAt: true },
+        with: { user: { columns: { name: true } } },
       },
       // Every time an Admin opened the account number (ticket 89's reveal,
       // src/lib/money/payout-reveal.ts), so the M2 drill can confirm the reveal
       // was recorded without SQL. Who and when only; the number never.
-      accountReveals: {
-        orderBy: { revealedAt: 'desc' },
-        select: { id: true, revealedAt: true, revealedBy: { select: { name: true } } },
+      payoutAccountReveals: {
+        orderBy: (reveal, { desc }) => desc(reveal.revealedAt),
+        columns: { id: true, revealedAt: true },
+        with: { user: { columns: { name: true } } },
       },
     },
   });
+  const payout = found && {
+    ...found,
+    requestedBy: found.user_requestedById,
+    approvedBy: found.user_approvedById,
+    completedBy: found.user_completedById,
+    // UsageReport.payoutId is unique, so there is at most one.
+    usageReport: found.usageReports[0] ?? null,
+    balanceChecks: found.payoutBalanceChecks.map(({ user, ...check }) => ({ ...check, checkedBy: user })),
+    accountReveals: found.payoutAccountReveals.map(({ user, ...reveal }) => ({ ...reveal, revealedBy: user })),
+  };
   if (!payout) {
     notFound();
   }
 
-  const subject = await loadPayoutSubject(prisma, payout);
+  const subject = await loadPayoutSubject(db, payout);
 
   if (!subject) {
     notFound();
@@ -230,7 +256,8 @@ export default async function AdminPayoutDetailPage({ params }: RouteContext) {
             usageReport={
               payout.usageReport && {
                 ...payout.usageReport,
-                // Stored as Json (prisma/schema.prisma, UsageReport.lineItems)
+                photos: payout.usageReport.photos ?? [],
+                // Stored as Json (UsageReport.lineItems)
                 // because nothing else in the app sums or filters by a single
                 // line item; submitUsageReport (@/lib/usage-reports.ts) is the
                 // one writer, and it only ever writes this exact shape.

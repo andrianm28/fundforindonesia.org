@@ -21,6 +21,8 @@ export type Statement = {
   limit?: number;
   offset?: number;
   orderBy?: SQL[];
+  /** What an upsert was told to do on a conflict. */
+  onConflict?: unknown;
 };
 
 /** What a relational query was asked: `columns`, `with`, `where`. */
@@ -49,6 +51,7 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
     groupBy: () => chain,
     innerJoin: () => chain,
     onConflictDoNothing: () => chain,
+    onConflictDoUpdate: (onConflict: unknown) => ((statement.onConflict = onConflict), chain),
     limit: (limit: number) => ((statement.limit = limit), chain),
     offset: (offset: number) => ((statement.offset = offset), chain),
     returning: (fields?: Record<string, unknown>) => ((statement.fields ??= fields), chain),
@@ -64,6 +67,7 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const dbDouble: any = {
   select: (fields?: Record<string, unknown>) => builder('select', { table: '', fields }),
+  selectDistinct: (fields?: Record<string, unknown>) => builder('select', { table: '', fields }),
   insert: (table: Table) => builder('insert', { table: getTableName(table) }),
   update: (table: Table) => builder('update', { table: getTableName(table) }),
   delete: (table: Table) => builder('delete', { table: getTableName(table) }),

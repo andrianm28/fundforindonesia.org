@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const holder = vi.hoisted(() => ({ off: false }));
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/operations', () => ({ donationsSwitchedOff: vi.fn(async () => holder.off) }));
 vi.mock('@/lib/campaign-lifecycle', () => ({
   campaignAcceptsDonations: () => true,

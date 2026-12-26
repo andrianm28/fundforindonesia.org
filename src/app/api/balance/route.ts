@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { user as userTable } from "@/db/schema";
 
 /**
  * Reading a balance stays available while the wallet existed.
@@ -27,10 +29,10 @@ export async function GET() {
     );
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { donationBalance: true },
-  });
+  const [user] = await db
+    .select({ donationBalance: userTable.donationBalance })
+    .from(userTable)
+    .where(eq(userTable.id, session.user.id));
 
   return NextResponse.json({ balance: user?.donationBalance ?? 0 });
 }
