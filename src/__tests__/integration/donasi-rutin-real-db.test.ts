@@ -2,7 +2,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import * as schema from '@/db/schema';
+import * as relations from '@/db/relations';
+import type { Database } from '@/db';
+import { endPool } from '../../../tests/support/end-pool';
+import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -365,13 +370,16 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
 
     it('issues nothing while an Admin has switched donations off, and resumes when they are switched on', async () => {
       const rec = await makeRecurring();
-      const { setOperations } = await import('@/lib/operations');
+      const { setOperations } = await import('@/lib/operations-write');
       const adminId = await makeUser();
-      await setOperations(prisma, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
+      const pool = new Pool({ connectionString: databaseUrlFor(databaseName) });
+      const db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+      await setOperations(db, { patch: { donationsOpen: false }, actorId: adminId, actorName: 'Admin' });
       await billing.runRecurringDonationBilling(NOW, mailer);
       expect(await cyclesOf(rec.id)).toHaveLength(0);
 
-      await setOperations(prisma, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
+      await setOperations(db, { patch: { donationsOpen: true }, actorId: adminId, actorName: 'Admin' });
+      await endPool(pool);
       await billing.runRecurringDonationBilling(NOW, mailer);
       expect(await cyclesOf(rec.id)).toHaveLength(1);
     });

@@ -4,15 +4,15 @@ import { NextRequest } from 'next/server';
 /** ADMIN-only edit of the public pages' content (Pengaturan Laman Publik). */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: { siteSetting: { upsert: vi.fn(), findMany: vi.fn() } } }));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { DEFAULT_SITE_SETTINGS } from '@/lib/site-settings';
+import { statements } from '../../../../../tests/support/db-double';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockUpsert = prisma.siteSetting.upsert as unknown as Mock;
+const mockUpsert = statements.insert;
 const URL = 'http://localhost:3000/api/admin/site-settings';
 
 function post(body: unknown): Promise<Response> {
@@ -23,7 +23,7 @@ describe('POST /api/admin/site-settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
-    mockUpsert.mockResolvedValue({});
+    mockUpsert.mockResolvedValue([]);
   });
 
   it('saves a section as the acting Admin', async () => {
@@ -31,11 +31,12 @@ describe('POST /api/admin/site-settings', () => {
     const res = await post({ key: 'footer', value });
 
     expect(res.status).toBe(200);
-    expect(mockUpsert).toHaveBeenCalledWith({
-      where: { key: 'footer' },
-      create: { key: 'footer', value, updatedById: 'admin-1' },
-      update: { value, updatedById: 'admin-1' },
-    });
+    expect(mockUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        table: 'SiteSetting',
+        values: { key: 'footer', value, updatedById: 'admin-1', updatedAt: expect.any(Date) },
+      }),
+    );
   });
 
   it('answers 400 in the Admin\'s language for an invalid value', async () => {

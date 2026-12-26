@@ -49,6 +49,7 @@ function builder(kind: 'select' | 'insert' | 'update' | 'delete', statement: Sta
     groupBy: () => chain,
     innerJoin: () => chain,
     onConflictDoNothing: () => chain,
+    onConflictDoUpdate: () => chain,
     limit: (limit: number) => ((statement.limit = limit), chain),
     offset: (offset: number) => ((statement.offset = offset), chain),
     returning: (fields?: Record<string, unknown>) => ((statement.fields ??= fields), chain),
