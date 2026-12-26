@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { PaymentProviderNotConfiguredError } from '@/lib/payments';
@@ -157,7 +158,7 @@ export async function POST(
 
     let held;
     try {
-      held = await holdRegistration(prisma, {
+      held = await holdRegistration(db, {
         tripId: trip.id,
         batchId,
         volunteerId: session.user.id as string,

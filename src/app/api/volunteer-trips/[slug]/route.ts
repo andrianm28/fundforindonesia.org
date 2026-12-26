@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
@@ -58,7 +59,7 @@ export async function PATCH(
     // status, the owner-only Capacity, the log. Fields sent with the submit
     // are written with it.
     if (action === 'submit') {
-      const { trip: submitted } = await submitTrip(prisma, {
+      const { trip: submitted } = await submitTrip(db, {
         tripId: trip.id,
         actor: { userId: session.user.id, assignments: session.user.assignments ?? [] },
         edits: fields,

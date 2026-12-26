@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiser, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
@@ -74,7 +75,7 @@ export async function PATCH(
         const fieldErrors = attendance.error.flatten().fieldErrors;
         return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
       }
-      const { batch } = await completeBatch(prisma, {
+      const { batch } = await completeBatch(db, {
         ...operation,
         attendedRegistrationIds: attendance.data.attendedRegistrationIds,
       });
@@ -87,7 +88,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
     }
 
-    const { batch } = await editBatch(prisma, {
+    const { batch } = await editBatch(db, {
       ...operation,
       edits: {
         ...result.data,

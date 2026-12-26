@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
+vi.mock('@/db', () => ({ db: { tag: 'db' } }));
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     volunteerTrip: {
@@ -28,6 +30,7 @@ vi.mock('@/lib/volunteer/trip', async (importOriginal) => {
   return { ...actual, submitTrip: vi.fn() };
 });
 
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { submitTrip } from '@/lib/volunteer/trip';
@@ -176,7 +179,7 @@ describe('PATCH /api/volunteer-trips/[slug]', () => {
       mockGetServerSession.mockResolvedValue({ user: { id: 'owner-1', assignments: [] } });
       const response = await PATCH(patchRequest({ action: 'submit', title: 'Updated title' }), routeContext());
       expect(response.status).toBe(200);
-      expect(mockSubmitTrip).toHaveBeenCalledWith(prisma, {
+      expect(mockSubmitTrip).toHaveBeenCalledWith(db, {
         tripId: 'trip-1',
         actor: { userId: 'owner-1', assignments: [] },
         edits: { title: 'Updated title' },

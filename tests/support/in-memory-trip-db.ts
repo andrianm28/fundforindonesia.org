@@ -7,9 +7,10 @@ import type {
   VolunteerTripStatus,
   VolunteerTripStatusChangeAction,
 } from '@/generated/prisma/client';
+import { drizzleOver, type DrizzleBackend } from './in-memory-campaign-drizzle';
 
 /**
- * In-memory stand-in for the slice of PrismaClient that the Volunteer Trip
+ * In-memory stand-in for the slice of PrismaClient and of Drizzle that the Volunteer Trip
  * operations module (src/lib/volunteer/trip.ts) touches, in the style of
  * ./in-memory-campaign-db.ts: the real module runs against it, and tests
  * assert on the rows it leaves behind rather than on which methods ran.
@@ -477,8 +478,14 @@ export function makeTripDb(seed: Seed = {}) {
           return { count: data.length };
         },
       },
-      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-        const sql = strings.join('?').replace(/\s+/g, ' ').trim();
+      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) =>
+        rawQuery(getData, strings.join('?'), values),
+    };
+  }
+
+  /** The raw statements the module sends, through either client, with `?` where a value goes. */
+  function rawQuery(getData: () => Data, statement: string, values: unknown[]): unknown[] {
+        const sql = statement.replace(/\s+/g, ' ').trim();
         const scopedBatch = /^SELECT id FROM "VolunteerBatch" WHERE id = \? AND "tripId" = \? FOR UPDATE$/.test(sql);
         const table = scopedBatch ? 'VolunteerBatch' : /FROM "(\w+)" WHERE id = \? FOR UPDATE$/.exec(sql)?.[1];
         const liveRegistrations = LIVE_REGISTRATIONS_LOCK.test(sql);
@@ -512,9 +519,65 @@ export function makeTripDb(seed: Seed = {}) {
         if (!found) return [];
         rowLocks.push(`${table}:${String(values[0])}`);
         return [{ id: values[0] }];
+  }
+
+  /** The Drizzle face's tables, by SQL name, over the same rows. */
+  const TABLES: Record<string, keyof Data> = {
+    User: 'users',
+    VolunteerTrip: 'trips',
+    VolunteerTripStatusChange: 'statusChanges',
+    Notification: 'notifications',
+    VolunteerBatch: 'batches',
+    Registration: 'registrations',
+    Payment: 'payments',
+    IdentityVerification: 'identityVerifications',
+    VolunteerCertificate: 'certificates',
+  };
+
+  /** The columns a unique key covers, for `onConflictDoNothing`. */
+  const UNIQUE: Record<string, string[]> = {
+    IdentityVerification: ['userId'],
+    VolunteerCertificate: ['registrationId', 'code'],
+  };
+
+  const DEFAULTS: Record<string, Record<string, unknown>> = {
+    VolunteerTripStatusChange: { reason: null },
+    Notification: { link: null },
+    VolunteerBatch: { status: 'OPEN' },
+    Registration: { attended: false },
+  };
+
+  function backend(getData: () => Data): DrizzleBackend {
+    const rows = (table: string) => {
+      const key = TABLES[table];
+      if (!key) throw new Error(`in-memory trip db has no table ${table}`);
+      return getData()[key] as unknown as Array<Record<string, unknown>>;
+    };
+    return {
+      rows,
+      insert: async (table, values) => {
+        if (UNIQUE[table]?.some((column) => rows(table).some((row) => row[column] === values[column]))) return null;
+        const row = { id: `${TABLES[table]!.slice(0, -1)}-${nextId++}`, ...DEFAULTS[table], ...values };
+        rows(table).push(row);
+        return row;
       },
+      lockRow: () => {
+        throw new Error('the trip stand-in takes its locks through execute');
+      },
+      beforeCampaignWrite: () => {},
+      execute: (statement, params) => rawQuery(getData, statement.replace(/\$\d+/g, '?'), params),
     };
   }
+
+  const drizzle = {
+    ...drizzleOver(() => backend(() => committed)),
+    transaction: async <T>(callback: (tx: never) => Promise<T>): Promise<T> => {
+      const working = clone(committed);
+      const result = await callback(drizzleOver(() => backend(() => working)) as never);
+      committed = working;
+      return result;
+    },
+  };
 
   const prisma = {
     ...client(() => committed),
@@ -528,6 +591,8 @@ export function makeTripDb(seed: Seed = {}) {
 
   return {
     prisma,
+    /** The same rows, locks and transaction copy, for the commands that run on Drizzle. */
+    drizzle: drizzle as never,
     /** Committed rows only: what a later request would see. */
     trip(id = 'trip-1') {
       const row = committed.trips.find((t) => t.id === id);

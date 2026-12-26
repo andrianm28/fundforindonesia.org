@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
+vi.mock('@/db', () => ({ db: { tag: 'db' } }));
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
@@ -17,6 +19,7 @@ vi.mock('@/lib/volunteer/trip', () => ({
   completeBatch: vi.fn(),
 }));
 
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { cancelBatch, completeBatch, editBatch } from '@/lib/volunteer/trip';
@@ -125,7 +128,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
 
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ batch: { id: 'batch-1', maxQuota: 25, status: 'OPEN' } });
-      expect(mockEditBatch).toHaveBeenCalledWith(prisma, {
+      expect(mockEditBatch).toHaveBeenCalledWith(db, {
         ...OPERATION,
         edits: {
           maxQuota: 25,
@@ -184,7 +187,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       const response = await PATCH(patchRequest({ action: 'complete', attendedRegistrationIds: [] }), routeContext());
 
       expect(response.status).toBe(200);
-      expect(mockCompleteBatch).toHaveBeenCalledWith(prisma, { ...OPERATION, attendedRegistrationIds: [] });
+      expect(mockCompleteBatch).toHaveBeenCalledWith(db, { ...OPERATION, attendedRegistrationIds: [] });
       expect(await response.json()).toEqual({ batch: { id: 'batch-1', status: 'COMPLETED' } });
     });
 
@@ -202,7 +205,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockCompleteBatch).toHaveBeenCalledWith(prisma, {
+      expect(mockCompleteBatch).toHaveBeenCalledWith(db, {
         ...OPERATION,
         attendedRegistrationIds: ['reg-a', 'reg-b'],
       });

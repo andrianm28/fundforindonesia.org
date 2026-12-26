@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
+vi.mock('@/db', () => ({ db: { tag: 'db' } }));
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
@@ -15,6 +17,7 @@ vi.mock('@/lib/volunteer/trip', () => ({
   createBatch: vi.fn(),
 }));
 
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { createBatch } from '@/lib/volunteer/trip';
@@ -84,7 +87,7 @@ describe('POST /api/volunteer-trips/[slug]/batches', () => {
     const response = await POST(createRequest(VALID_BATCH), routeContext());
     expect(response.status).toBe(201);
     expect(mockCreateBatch).toHaveBeenCalledWith(
-      prisma,
+      db,
       expect.objectContaining({ actor: { userId: 'ops-1', assignments: ['ADMIN'] } }),
     );
   });
@@ -102,7 +105,7 @@ describe('POST /api/volunteer-trips/[slug]/batches', () => {
 
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ id: 'batch-1', tripId: 'trip-1', status: 'OPEN' });
-    expect(mockCreateBatch).toHaveBeenCalledWith(prisma, {
+    expect(mockCreateBatch).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       actor: { userId: 'owner-1', assignments: [] },
       fields: {

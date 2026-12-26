@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import { NextRequest } from 'next/server';
 import { verifyRegistrationResultToken } from '@/lib/money/registration-result-token';
 
+vi.mock('@/db', () => ({ db: { tag: 'db' } }));
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     volunteerTrip: { findUnique: vi.fn() },
@@ -38,6 +40,7 @@ vi.mock('@/lib/donations', () => ({
     'Donasi sedang tidak tersedia karena sistem pembayaran sedang disiapkan.',
 }));
 
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider } from '@/lib/payments';
@@ -242,7 +245,7 @@ describe('POST /api/volunteer-trips/[slug]/batches/[id]/registrations', () => {
   it('asks the module to hold a seat on the Batch of the URL Trip for the signed-in Volunteer', async () => {
     await POST(createRequest(), routeContext());
     expect(mockTripFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { slug: 'some-slug' } }));
-    expect(mockHoldRegistration).toHaveBeenCalledWith(prisma, {
+    expect(mockHoldRegistration).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-1',

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
@@ -51,7 +52,7 @@ export async function POST(
       return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
     }
 
-    const { batch } = await createBatch(prisma, {
+    const { batch } = await createBatch(db, {
       tripId: trip.id,
       actor: { userId: session.user.id, assignments: session.user.assignments ?? [] },
       fields: {
