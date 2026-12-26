@@ -1,11 +1,7 @@
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "@/db";
 import { abuseThreshold, campaign as campaignTable, payout, usageReport } from "@/db/schema";
-import {
-  AbuseThresholdKind,
-  CampaignStatus,
-  type PrismaClient,
-} from "@/generated/prisma/client";
+import { AbuseThresholdKind, CampaignStatus } from "@/generated/prisma/client";
 import { effectiveStatus } from "./subject-guard";
 
 /**
@@ -39,7 +35,6 @@ import { effectiveStatus } from "./subject-guard";
  * transaction) with nothing opened around it.
  */
 
-type ThresholdDb = Pick<PrismaClient, "abuseThreshold">;
 type DrizzleDb = Pick<Database, "select">;
 type AbuseThreshold = typeof abuseThreshold.$inferSelect;
 
@@ -87,11 +82,6 @@ export class InvalidAbuseThresholdError extends Error {
  * half-resolved set -- one kind read a moment later than the others -- is a
  * limit nobody can explain.
  */
-export async function resolveAbuseThresholds(db: ThresholdDb): Promise<AbuseThresholds> {
-  return thresholdsInForce(await db.abuseThreshold.findMany({ orderBy: { setAt: "desc" } }));
-}
-
-/** The Drizzle twin of resolveAbuseThresholds. */
 export async function resolveAbuseThresholdsDrizzle(db: DrizzleDb): Promise<AbuseThresholds> {
   return thresholdsInForce(await db.select().from(abuseThreshold).orderBy(desc(abuseThreshold.setAt)));
 }

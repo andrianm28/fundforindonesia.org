@@ -9,7 +9,6 @@ import {
   activeCampaignCountsByFundraiserDrizzle,
   fundraisersExemptFromActiveLimitDrizzle,
   InvalidAbuseThresholdError,
-  resolveAbuseThresholds,
   resolveAbuseThresholdsDrizzle,
   setAbuseThreshold,
 } from './abuse-thresholds';
@@ -21,56 +20,6 @@ import {
  * Fundraiser's fourth Active Campaign all read them from here -- so nobody
  * can end up with two answers to "what is the limit".
  */
-
-type ThresholdRow = { kind: string; value: number; setAt: string };
-
-function makeDb(seed: { rows?: ThresholdRow[] } = {}) {
-  const db = {
-    abuseThreshold: {
-      // The stand-in answers the query it is given, including its order: rows
-      // come back newest first, which is what makes "the latest row wins"
-      // true for a table that only ever grows.
-      findMany: async ({ orderBy }: { orderBy?: { setAt: string } } = {}) => {
-        const rows = [...(seed.rows ?? [])];
-        if (orderBy?.setAt === "desc") rows.sort((a, b) => b.setAt.localeCompare(a.setAt));
-        return rows;
-      },
-    },
-  };
-  return { db };
-}
-
-describe('resolveAbuseThresholds', () => {
-  it('answers the PRD numbers until an Admin has set any of them', async () => {
-    const { db } = makeDb();
-
-    expect(await resolveAbuseThresholds(db as never)).toEqual({
-      campaignReviewGross: 100_000_000,
-      campaignAuditGross: 500_000_000,
-      donationReviewAmount: 50_000_000,
-      activeCampaignsPerFundraiser: 3,
-    });
-    expect(ABUSE_THRESHOLD_DEFAULTS.campaignReviewGross).toBe(100_000_000);
-  });
-
-  it("takes each Admin's latest row, and leaves the rest of the numbers alone", async () => {
-    const { db } = makeDb({
-      rows: [
-        { kind: 'CAMPAIGN_REVIEW_GROSS', value: 60_000_000, setAt: '2026-09-01T00:00:00Z' },
-        { kind: 'CAMPAIGN_REVIEW_GROSS', value: 250_000_000, setAt: '2026-09-20T00:00:00Z' },
-        { kind: 'DONATION_REVIEW_AMOUNT', value: 75_000_000, setAt: '2026-09-10T00:00:00Z' },
-      ],
-    });
-
-    const thresholds = await resolveAbuseThresholds(db as never);
-
-    expect(thresholds.campaignReviewGross).toBe(250_000_000);
-    expect(thresholds.donationReviewAmount).toBe(75_000_000);
-    // Untouched kinds keep the PRD's number rather than dropping to zero.
-    expect(thresholds.campaignAuditGross).toBe(500_000_000);
-    expect(thresholds.activeCampaignsPerFundraiser).toBe(3);
-  });
-});
 
 describe.skipIf(!TEST_DATABASE_URL)('the thresholds and who is at them -- against real Postgres', () => {
   if (!TEST_DATABASE_URL) {
@@ -101,6 +50,39 @@ describe.skipIf(!TEST_DATABASE_URL)('the thresholds and who is at them -- agains
     addCampaign(world.db, id, id, { creatorId: 'creator-1', deadline: FUTURE, ...over });
   const counts = (params: { excludeCampaignId?: string; fundraiserId?: string } = {}) =>
     activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, ...params });
+
+  it('answers the PRD numbers until an Admin has set any of them', async () => {
+    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual({
+      campaignReviewGross: 100_000_000,
+      campaignAuditGross: 500_000_000,
+      donationReviewAmount: 50_000_000,
+      activeCampaignsPerFundraiser: 3,
+    });
+    expect(ABUSE_THRESHOLD_DEFAULTS.campaignReviewGross).toBe(100_000_000);
+  });
+
+  it("takes each Admin's latest row, and leaves the rest of the numbers alone", async () => {
+    const row = (kind: 'CAMPAIGN_REVIEW_GROSS' | 'DONATION_REVIEW_AMOUNT', value: number, setAt: string) => ({
+      kind,
+      value,
+      setById: 'admin-1',
+      setAt: new Date(setAt),
+    });
+    // Inserted out of time order: the newest setAt wins, not the last insert.
+    await world.db.insert(abuseThreshold).values([
+      row('CAMPAIGN_REVIEW_GROSS', 250_000_000, '2026-09-20T00:00:00Z'),
+      row('CAMPAIGN_REVIEW_GROSS', 60_000_000, '2026-09-01T00:00:00Z'),
+      row('DONATION_REVIEW_AMOUNT', 75_000_000, '2026-09-10T00:00:00Z'),
+    ]);
+
+    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual({
+      campaignReviewGross: 250_000_000,
+      donationReviewAmount: 75_000_000,
+      // Untouched kinds keep the PRD's number rather than dropping to zero.
+      campaignAuditGross: 500_000_000,
+      activeCampaignsPerFundraiser: 3,
+    });
+  });
 
   it('records the Admin and the time by inserting a row, never by editing one', async () => {
     const set = (value: number, now: Date) =>

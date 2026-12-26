@@ -1,5 +1,6 @@
 import { and, eq, gt, or, type SQL } from 'drizzle-orm';
-import type { registration as registrationTable } from '@/db/schema';
+import type { DrizzleWriter } from '@/db/reader';
+import { registration as registrationTable, volunteerBatch } from '@/db/schema';
 import { z } from 'zod';
 import {
   RegistrationStatus,
@@ -1096,39 +1097,42 @@ function legacyHoldFate(batchStatus: VolunteerBatchStatus): {
  * never written by a Settlement; the Payment a Settlement writes belongs to
  * a HOLD, which those writers lock but never follow to its Payment.
  *
- * It reads the Registration (`findUnique`) before the compare-and-set, and
- * that read is not the race guard: the CAS `updateMany WHERE status = HOLD`
+ * It reads the Registration before the compare-and-set, and
+ * that read is not the race guard: the CAS `UPDATE ... WHERE status = HOLD`
  * is. Its WHERE is re-evaluated after waiting on the Registration row lock a
  * concurrent `completeBatch` holds, so it finds EXPIRED and reports 'lapsed'.
  * The read only routes a legacy HOLD on a non-OPEN Batch (see `legacyHoldFate`).
  */
 export async function confirmRegistration(
-  tx: Tx,
+  tx: DrizzleWriter,
   params: { registrationId: string },
 ): Promise<{ outcome: ConfirmRegistrationOutcome }> {
   const { registrationId } = params;
+  const stillHeld = and(eq(registrationTable.id, registrationId), eq(registrationTable.status, RegistrationStatus.HOLD));
   // Defense-in-depth for legacy rows only: `completeBatch` and `cancelBatch`
   // now leave no HOLD on a finished Batch. This check is NOT what guards the
   // race with a concurrent `completeBatch`; the CAS below is (its WHERE is
   // re-evaluated after waiting on the Registration row lock).
-  const existing = await tx.registration.findUnique({
-    where: { id: registrationId },
-    include: { batch: { select: { status: true } } },
-  });
-  if (existing?.status === RegistrationStatus.HOLD && existing.batch.status !== VolunteerBatchStatus.OPEN) {
-    const fate = legacyHoldFate(existing.batch.status);
-    await tx.registration.updateMany({
-      where: { id: registrationId, status: RegistrationStatus.HOLD },
-      data: { status: fate.registrationStatus },
-    });
+  const [existing] = await tx
+    .select({ status: registrationTable.status, batchStatus: volunteerBatch.status })
+    .from(registrationTable)
+    .innerJoin(volunteerBatch, eq(volunteerBatch.id, registrationTable.batchId))
+    .where(eq(registrationTable.id, registrationId));
+  if (existing?.status === RegistrationStatus.HOLD && existing.batchStatus !== VolunteerBatchStatus.OPEN) {
+    const fate = legacyHoldFate(existing.batchStatus);
+    await tx.update(registrationTable).set({ status: fate.registrationStatus }).where(stillHeld);
     return { outcome: fate.outcome };
   }
-  const confirmed = await tx.registration.updateMany({
-    where: { id: registrationId, status: RegistrationStatus.HOLD },
-    data: { status: RegistrationStatus.CONFIRMED },
-  });
-  if (confirmed.count > 0) return { outcome: 'confirmed' };
-  const current = await tx.registration.findUnique({ where: { id: registrationId }, select: { status: true } });
+  const confirmed = await tx
+    .update(registrationTable)
+    .set({ status: RegistrationStatus.CONFIRMED })
+    .where(stillHeld)
+    .returning({ id: registrationTable.id });
+  if (confirmed.length > 0) return { outcome: 'confirmed' };
+  const [current] = await tx
+    .select({ status: registrationTable.status })
+    .from(registrationTable)
+    .where(eq(registrationTable.id, registrationId));
   return { outcome: current?.status === RegistrationStatus.CANCELLED ? 'cancelled' : 'lapsed' };
 }
 
@@ -1138,11 +1142,11 @@ export async function confirmRegistration(
  * after it has written the Payment, as `confirmRegistration` does and for
  * the same reason takes no lock. Any other status is left as it is.
  */
-export async function expireRegistrationHold(tx: Tx, params: { registrationId: string }): Promise<void> {
-  await tx.registration.updateMany({
-    where: { id: params.registrationId, status: RegistrationStatus.HOLD },
-    data: { status: RegistrationStatus.EXPIRED },
-  });
+export async function expireRegistrationHold(tx: DrizzleWriter, params: { registrationId: string }): Promise<void> {
+  await tx
+    .update(registrationTable)
+    .set({ status: RegistrationStatus.EXPIRED })
+    .where(and(eq(registrationTable.id, params.registrationId), eq(registrationTable.status, RegistrationStatus.HOLD)));
 }
 
 /**

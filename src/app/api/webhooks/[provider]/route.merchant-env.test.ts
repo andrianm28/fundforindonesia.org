@@ -39,6 +39,12 @@ vi.mock('@/lib/prisma', () => {
   return { prisma, default: prisma };
 });
 
+vi.mock('@/db', async () => {
+  const { prisma } = await import('@/lib/prisma');
+  const { webhookDb } = await import('../../../../../tests/support/webhook-db');
+  return { db: webhookDb(prisma as never).db };
+});
+
 import { POST as POST_MERCHANT } from './[merchant]/route';
 
 const ENV_KEYS = [

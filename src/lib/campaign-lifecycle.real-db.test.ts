@@ -47,7 +47,6 @@ import {
 import {
   activeCampaignCountsByFundraiserDrizzle,
   fundraisersExemptFromActiveLimitDrizzle,
-  resolveAbuseThresholds,
   resolveAbuseThresholdsDrizzle,
 } from './abuse-thresholds';
 import { organisationOf, organisationOfDrizzle } from './collecting-entity-guard';
@@ -259,7 +258,13 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
 
     const ids = ['creator-1', 'creator-2'];
     expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, ids)).toEqual(new Set(['creator-1']));
-    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual(await resolveAbuseThresholds(prisma));
+    expect(await resolveAbuseThresholdsDrizzle(world.db)).toEqual({
+      campaignReviewGross: 100_000_000,
+      campaignAuditGross: 500_000_000,
+      donationReviewAmount: 50_000_000,
+      // The newer of the two rows set above.
+      activeCampaignsPerFundraiser: 1,
+    });
     expect(await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW })).toEqual(new Map([['creator-1', 1]]));
     expect(
       await activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, fundraiserId: 'creator-1', excludeCampaignId: 'campaign-2' }),
@@ -278,9 +283,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
     }
   });
 
-  it('snapshots the same checklist for an amount review, raised in Prisma, as for a submission', async () => {
+  it('snapshots the same checklist for an amount review as for a submission', async () => {
     await world.db.update(campaign).set({ lifecycleStatus: 'ACTIVE' });
-    const raised = await prisma.$transaction((tx) =>
+    const raised = await world.db.transaction((tx) =>
       raiseAmountReviewVerificationRequest(tx, { campaignId: 'campaign-1', cumulativeGross: 2, threshold: 1, now: NOW }),
     );
     await world.db.update(campaign).set({ lifecycleStatus: 'DRAFT' });

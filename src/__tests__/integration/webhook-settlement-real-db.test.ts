@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * POST /api/webhooks/[provider] settling a Payment, against a REAL Postgres.
@@ -50,6 +52,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
 
   const databaseName = `webhook_settlement_${process.pid}`;
   let prisma: PrismaClient;
+  let appPool: import('pg').Pool | undefined;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let webhookForMerchant: typeof import('@/app/api/webhooks/[provider]/[merchant]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
@@ -88,6 +91,9 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
 
     // After the database exists, before anything resolving '@/lib/prisma' loads.
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    const drizzled = appDrizzleOver(url);
+    appPool = drizzled.pool;
+    vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
       return {
@@ -109,6 +115,7 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(appPool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -489,6 +496,196 @@ describe.skipIf(!DATABASE_URL)('payment webhook settlement -- against real Postg
       await prisma.notification.count({ where: { userId: registration.volunteerId, type: 'registration_confirmed' } }),
     ).toBe(1);
     expect(sentMail).toHaveLength(1);
+  });
+
+  it('two deliveries of one event at once book a Donation once', async () => {
+    const { donation, payment } = await pendingDonationPayment(false);
+    await prisma.campaign.update({ where: { id: donation.campaignId }, data: { kind: 'WAKAF' } });
+
+    const results = await Promise.all([
+      deliverSettlement(payment.providerRef, 100_000),
+      deliverSettlement(payment.providerRef, 100_000),
+    ]);
+
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    const legs = await prisma.ledgerEntry.findMany({ where: { paymentId: payment.id } });
+    expect(legs).toHaveLength(2);
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(1);
+    expect(await prisma.akadWakaf.count({ where: { donationId: donation.id } })).toBe(1);
+    expect(await prisma.webhookEvent.count({ where: { providerEventId: `evt-${payment.providerRef}` } })).toBe(1);
+    expect((await prisma.campaign.findUniqueOrThrow({ where: { id: donation.campaignId } })).collectedAmount).toBe(100_000);
+  });
+
+  it('two deliveries of one event at once confirm a Trip Fee once', async () => {
+    const { registration, payment } = await pendingTripFeePayment();
+
+    const results = await Promise.all([
+      deliverSettlement(payment.providerRef, 500_000),
+      deliverSettlement(payment.providerRef, 500_000),
+    ]);
+
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(2);
+    expect(await prisma.refund.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect((await prisma.registration.findUniqueOrThrow({ where: { id: registration.id } })).status).toBe('CONFIRMED');
+    expect(
+      await prisma.notification.count({ where: { userId: registration.volunteerId, type: 'registration_confirmed' } }),
+    ).toBe(1);
+  });
+
+  // The settlement is one transaction: whichever statement fails, none of what
+  // came before it stays. A failure on the ledger claim comes after the Payment,
+  // the Donation, the Receipt and the Akad Wakaf are written; a failure on the
+  // Campaign counter comes after the ledger legs too.
+  it.each(['ledger claim', 'campaign counter'] as const)(
+    'a settlement that fails at the %s leaves nothing behind, and a later delivery settles it',
+    async (failure) => {
+      sentMail.length = 0;
+      const { donation, payment } = await pendingDonationPayment(false);
+      await prisma.campaign.update({ where: { id: donation.campaignId }, data: { kind: 'WAKAF' } });
+      const eventId = `evt-${payment.providerRef}`;
+      const transactionId = `webhook:mock:${eventId}`;
+      if (failure === 'ledger claim') {
+        const { postTransaction, paymentSettledLegs } = await import('@/lib/money/ledger');
+        await postTransaction(
+          prisma,
+          paymentSettledLegs({ subject: { type: 'campaign', campaignId: donation.campaignId }, grossAmount: 1, providerFee: 0 }),
+          { sandbox: false, transactionId, merchantEntity: 'YAYASAN' },
+        );
+      } else {
+        await prisma.$executeRawUnsafe(
+          `CREATE FUNCTION test_refuse_counter() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'counter refused for test'; END $$ LANGUAGE plpgsql`,
+        );
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER test_refuse_counter BEFORE UPDATE ON "Campaign" FOR EACH ROW EXECUTE FUNCTION test_refuse_counter()`,
+        );
+      }
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const res = await deliverSettlement(payment.providerRef, 100_000);
+
+      consoleErrorSpy.mockRestore();
+      expect(res.status).toBe(500);
+      const after = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      expect(after).toMatchObject({ status: 'PENDING', paidAt: null, escrowReleaseAt: null });
+      expect((await prisma.donation.findUniqueOrThrow({ where: { id: donation.id } })).paymentStatus).toBe('pending');
+      expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(0);
+      expect(await prisma.akadWakaf.count({ where: { donationId: donation.id } })).toBe(0);
+      expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+      expect((await prisma.campaign.findUniqueOrThrow({ where: { id: donation.campaignId } })).collectedAmount).toBe(0);
+      const event = await prisma.webhookEvent.findFirstOrThrow({ where: { providerEventId: eventId } });
+      expect(event).toMatchObject({ processedAt: null, outcome: null });
+      expect(sentMail).toHaveLength(0);
+
+      // The claim is for good (a posted leg is never removed), so what settles
+      // the Payment after it is the provider's next event, not this one again.
+      if (failure === 'campaign counter') await prisma.$executeRawUnsafe(`DROP FUNCTION test_refuse_counter CASCADE`);
+      const retryEventId = failure === 'ledger claim' ? `${eventId}-next` : eventId;
+      expect((await deliverSettlement(payment.providerRef, 100_000, retryEventId)).status).toBe(200);
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PAID');
+      expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(2);
+    },
+  );
+
+  it('writes what a settlement says, to this Payment and its subject only', async () => {
+    const bystander = await pendingDonationPayment(false);
+    const { donation, payment } = await pendingDonationPayment(false);
+    const startedAt = new Date();
+
+    expect((await deliverSettlement(payment.providerRef, 100_000)).status).toBe(200);
+
+    const after = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+    expect(after).toMatchObject({ status: 'PAID', providerFee: 0 });
+    expect(after.paidAt).toBeInstanceOf(Date);
+    expect(after.settledAt).toBeInstanceOf(Date);
+    expect(after.escrowReleaseAt!.getTime() - after.settledAt!.getTime()).toBe(after.escrowHoldDays * MS_PER_DAY);
+    expect(after.rawPayload).toMatchObject({ order_id: payment.providerRef });
+    expect(after.updatedAt.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+    const receipt = await prisma.receipt.findUniqueOrThrow({ where: { donationId: donation.id } });
+    expect(receipt.sentAt).toEqual(after.paidAt);
+    expect(receipt.lastSentAt).toEqual(after.paidAt);
+    const [notification] = await prisma.notification.findMany({ where: { userId: donation.donorId! } });
+    expect(notification).toMatchObject({ type: 'donation_confirmed', isRead: false });
+    expect(notification!.createdAt.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+    const event = await prisma.webhookEvent.findFirstOrThrow({ where: { providerEventId: `evt-${payment.providerRef}` } });
+    expect(event.payload).toEqual(after.rawPayload);
+    expect(event.receivedAt.getTime()).toBeGreaterThanOrEqual(startedAt.getTime());
+    expect(event.processedAt).toBeInstanceOf(Date);
+
+    expect(await prisma.payment.findUniqueOrThrow({ where: { id: bystander.payment.id } })).toEqual(bystander.payment);
+    expect(await prisma.donation.findUniqueOrThrow({ where: { id: bystander.donation.id } })).toEqual(bystander.donation);
+    expect((await prisma.campaign.findUniqueOrThrow({ where: { id: bystander.donation.campaignId } })).collectedAmount).toBe(0);
+  });
+
+  it('an expiry fails its own Donation and Payment only', async () => {
+    const bystander = await pendingDonationPayment(false);
+    const { donation, payment } = await pendingDonationPayment(false);
+    const body = await provider.simulateWebhookPayload(payment.providerRef, 100_000, 'expire', `evt-x-${payment.providerRef}`);
+
+    const res = await webhook(
+      new NextRequest('http://localhost/api/webhooks/mock', {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      { params: Promise.resolve({ provider: 'mock' }) },
+    );
+
+    expect(res.status).toBe(200);
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('EXPIRED');
+    expect((await prisma.donation.findUniqueOrThrow({ where: { id: donation.id } })).paymentStatus).toBe('failed');
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await prisma.payment.findUniqueOrThrow({ where: { id: bystander.payment.id } })).toEqual(bystander.payment);
+    expect(await prisma.donation.findUniqueOrThrow({ where: { id: bystander.donation.id } })).toEqual(bystander.donation);
+  });
+
+  it('a sandbox Payment posts sandbox legs and a live one does not', async () => {
+    const sandbox = await pendingDonationPayment(false);
+    await prisma.payment.update({ where: { id: sandbox.payment.id }, data: { sandbox: true } });
+    const sandboxTrip = await pendingTripFeePayment();
+    await prisma.payment.update({ where: { id: sandboxTrip.payment.id }, data: { sandbox: true } });
+    const live = await pendingDonationPayment(false);
+
+    await deliverSettlement(sandbox.payment.providerRef, 100_000);
+    await deliverSettlement(sandboxTrip.payment.providerRef, 500_000);
+    await deliverSettlement(live.payment.providerRef, 100_000);
+
+    const flags = async (paymentId: string) =>
+      (await prisma.ledgerEntry.findMany({ where: { paymentId } })).map((e) => e.sandbox);
+    expect(await flags(sandbox.payment.id)).toEqual([true, true]);
+    expect(await flags(sandboxTrip.payment.id)).toEqual([true, true]);
+    expect(await flags(live.payment.id)).toEqual([false, false]);
+  });
+
+  it.each(['REFUNDED', 'PAID'] as const)('a paid event for a Payment already %s changes nothing', async (status) => {
+    sentMail.length = 0;
+    const { donation, payment } = await pendingDonationPayment(false);
+    await prisma.payment.update({ where: { id: payment.id }, data: { status } });
+    const before = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+
+    expect((await deliverSettlement(payment.providerRef, 100_000)).status).toBe(200);
+
+    expect(await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).toEqual(before);
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(0);
+    expect(sentMail).toHaveLength(0);
+    const event = await prisma.webhookEvent.findFirstOrThrow({ where: { providerEventId: `evt-${payment.providerRef}` } });
+    expect(event.outcome).toBe('IGNORED_TERMINAL');
+    expect(event.processedAt).toBeInstanceOf(Date);
+  });
+
+  it('an amount that disagrees books nothing and leaves the Payment PENDING', async () => {
+    const { donation, payment } = await pendingDonationPayment(false);
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await deliverSettlement(payment.providerRef, 90_000)).status).toBe(200);
+
+    consoleErrorSpy.mockRestore();
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PENDING');
+    expect(await prisma.ledgerEntry.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await prisma.receipt.count({ where: { donationId: donation.id } })).toBe(0);
+    const event = await prisma.webhookEvent.findFirstOrThrow({ where: { providerEventId: `evt-${payment.providerRef}` } });
+    expect(event.outcome).toBe('AMOUNT_MISMATCH');
   });
 
   // A registered Donor's account address is where the Receipt goes; the

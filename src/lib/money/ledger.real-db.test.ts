@@ -68,7 +68,8 @@ describe.skipIf(!TEST_DATABASE_URL)('ledger -- Prisma and Drizzle against real P
       (row) => row.transactionId === transactionId,
     );
   const comparable = (rows: Awaited<ReturnType<typeof rowsOf>>) =>
-    rows.map(({ id: _id, createdAt: _createdAt, transactionId: _transactionId, ...row }) => row);
+    // Everything but what differs by construction between two postings.
+    rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !['id', 'createdAt', 'transactionId'].includes(key))));
 
   const settlement: LedgerLeg[] = [
     { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: 100_000, memo: 'masuk' },

@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Ticket 52: a `paid` event for a Payment already EXPIRED or FAILED must not be
@@ -52,6 +54,7 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
 
   const databaseName = `webhook_late_paid_${process.pid}`;
   let prisma: PrismaClient;
+  let appPool: import('pg').Pool | undefined;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
   let sealDonationGuestEmail: typeof import('@/lib/contact-fields').sealDonationGuestEmail;
@@ -88,6 +91,9 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
 
     // After the database exists, before anything resolving '@/lib/prisma' loads.
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    const drizzled = appDrizzleOver(url);
+    appPool = drizzled.pool;
+    vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
       return {
@@ -107,6 +113,7 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(appPool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

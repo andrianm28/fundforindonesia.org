@@ -1,3 +1,5 @@
+import { db } from '@/db';
+import { notification } from '@/db/schema';
 import { prisma } from '@/lib/prisma';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -39,7 +41,9 @@ export async function notifyDonationConfirmed(params: {
   });
 
   if (notifications.length > 0) {
-    await prisma.notification.createMany({ data: notifications });
+    // One createdAt for the pair, as one insert.
+    const createdAt = new Date();
+    await db.insert(notification).values(notifications.map((row) => ({ ...row, createdAt })));
   }
 }
 
@@ -58,14 +62,13 @@ export async function notifyRegistrationConfirmed(params: {
 }) {
   const { volunteerId, tripSlug, tripTitle, amount } = params;
 
-  await prisma.notification.create({
-    data: {
-      type: 'registration_confirmed',
-      title: 'Registrasi Berhasil',
-      message: `Registrasi Anda untuk "${tripTitle}" sebesar ${formatRupiah(amount)} telah berhasil dikonfirmasi`,
-      userId: volunteerId,
-      link: `/volunteer-trip/${tripSlug}`,
-    },
+  await db.insert(notification).values({
+    type: 'registration_confirmed',
+    title: 'Registrasi Berhasil',
+    message: `Registrasi Anda untuk "${tripTitle}" sebesar ${formatRupiah(amount)} telah berhasil dikonfirmasi`,
+    userId: volunteerId,
+    link: `/volunteer-trip/${tripSlug}`,
+    createdAt: new Date(),
   });
 }
 
@@ -159,16 +162,15 @@ export async function notifyPaymentLapsed(params: {
   if (!donorId) return;
 
   const expired = outcome === 'expired';
-  await prisma.notification.create({
-    data: {
-      type: expired ? 'payment_expired' : 'payment_failed',
-      title: expired ? 'Pembayaran Kedaluwarsa' : 'Pembayaran Gagal',
-      message: expired
-        ? `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" kedaluwarsa. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`
-        : `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" gagal. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`,
-      userId: donorId,
-      link: `/campaign/${campaignId}`,
-    },
+  await db.insert(notification).values({
+    type: expired ? 'payment_expired' : 'payment_failed',
+    title: expired ? 'Pembayaran Kedaluwarsa' : 'Pembayaran Gagal',
+    message: expired
+      ? `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" kedaluwarsa. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`
+      : `Pembayaran donasi ${formatRupiah(amount)} untuk "${campaignTitle}" gagal. Jika saldo Anda sudah terpotong, pembayaran akan tetap tercatat otomatis; Anda juga bisa mencoba berdonasi lagi.`,
+    userId: donorId,
+    link: `/campaign/${campaignId}`,
+    createdAt: new Date(),
   });
 }
 
