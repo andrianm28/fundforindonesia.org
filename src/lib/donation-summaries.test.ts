@@ -15,7 +15,7 @@ function fakeDb(rows: Row[], campaigns: Array<{ id: string; slug: string; title:
     const w = args.where as {
       donorId?: string;
       paymentStatus?: string;
-            payments?: { some: { sandbox: boolean } };
+      payments?: { some: { sandbox: boolean } };
     };
     const matched = rows.filter(
       (r) =>

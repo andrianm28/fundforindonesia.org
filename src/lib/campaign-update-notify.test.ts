@@ -206,7 +206,12 @@ describe('notifyDonorsOfCampaignUpdate', () => {
       const { db, count } = dbWith([]);
       await notifyDonorsOfCampaignUpdate(db, { updateId: 'upd-1' }, new MockMailer());
       // 10:00Z on 30 Oct = 17:00 WIB on 30 Oct; the WIB day began 29 Oct 17:00Z.
-      expect(rendered(count.mock.calls[0][0].where).params).toEqual([
+      const earlier = rendered(count.mock.calls[0][0].where);
+      expect(earlier.sql).toBe(
+        '("CampaignUpdate"."campaignId" = $1 and "CampaignUpdate"."id" <> $2 and ' +
+          '"CampaignUpdate"."createdAt" >= $3 and "CampaignUpdate"."createdAt" < $4)',
+      );
+      expect(earlier.params).toEqual([
         'c-1',
         'upd-1',
         '2026-10-29T17:00:00.000Z',

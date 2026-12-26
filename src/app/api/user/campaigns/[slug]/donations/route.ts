@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, desc, eq, notExists } from 'drizzle-orm';
+import { and, count, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { campaign as campaignTable, donation, payment, user } from '@/db/schema';
+import { campaign as campaignTable, donation, user } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { campaignNotFound, PRIVATE_CACHE_CONTROL } from '@/lib/campaign-visibility-route';
+import { hasNoSandboxPayment } from '@/lib/money/counted-payment';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,12 +44,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const where = and(
       eq(donation.campaignId, campaign.id),
       eq(donation.paymentStatus, 'confirmed'),
-      notExists(
-        db
-          .select({ id: payment.id })
-          .from(payment)
-          .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
-      ),
+      hasNoSandboxPayment(db),
     );
 
     const [donations, [{ total }]] = await Promise.all([

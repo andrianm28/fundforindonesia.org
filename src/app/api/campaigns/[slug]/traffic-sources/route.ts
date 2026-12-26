@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, eq, notExists } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { campaign as campaignTable, donation, payment } from '@/db/schema';
+import { campaign as campaignTable, donation } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { effectiveStatus } from '@/lib/campaign-lifecycle';
 import { mayViewCampaign } from '@/lib/campaign-visibility';
 import { campaignNotFound } from '@/lib/campaign-visibility-route';
+import { hasNoSandboxPayment } from '@/lib/money/counted-payment';
 
 // Rendered per request: the answer depends on who asks (getServerSession),
 // same as every other owner-only sub-resource of /api/campaigns/[slug].
@@ -61,12 +62,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ sl
         and(
           eq(donation.campaignId, campaign.id),
           eq(donation.paymentStatus, 'confirmed'),
-          notExists(
-            db
-              .select({ id: payment.id })
-              .from(payment)
-              .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
-          ),
+          hasNoSandboxPayment(db),
         ),
       )
       .groupBy(donation.trafficSource);

@@ -1,6 +1,7 @@
-import { and, count, desc, eq, notExists } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import type { DrizzleReader } from "./reader";
-import { campaign, campaignStatusChange, donation, payment, verificationRequest, type kind } from "./schema";
+import { campaign, campaignStatusChange, donation, verificationRequest, type kind } from "./schema";
+import { hasNoSandboxPayment } from "@/lib/money/counted-payment";
 
 type Kind = (typeof kind.enumValues)[number];
 
@@ -68,12 +69,7 @@ export async function campaignDetail(db: DrizzleReader, slug: string) {
       and(
         eq(donation.campaignId, row.id),
         eq(donation.paymentStatus, "confirmed"),
-        notExists(
-          db
-            .select({ id: payment.id })
-            .from(payment)
-            .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
-        ),
+        hasNoSandboxPayment(db),
       ),
     );
 

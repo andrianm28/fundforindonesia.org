@@ -118,6 +118,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
       gift('beta', { donorId: 'donor', amount: 5_000_000, trafficSource: 'beta', createdAt: at(6) }),
       gift('pending', { donorId: 'donor', paymentStatus: 'pending', amount: 9_000_000, createdAt: at(7) }),
       gift('unpaid', { guestName: 'Tanpa Bayar', amount: 8_000_000, createdAt: at(1) }),
+      // Countable in every way, but given to another Campaign.
+      gift('elsewhere', { campaignId: 'other', guestName: 'Donatur Lain', amount: 700_000, trafficSource: 'lain' }),
     ]);
     await db.insert(payment).values([
       paid('named'),
@@ -126,6 +128,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
       paid('beta', { sandbox: true, amount: 500_000 }),
       paid('pending'),
       paid('unpaid', { status: 'PENDING' }),
+      paid('elsewhere'),
     ]);
 
     await db.insert(campaignUpdate).values([
@@ -207,6 +210,12 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
     for (const handler of [getUpdates, getDonations]) {
       const { status, body } = await call(handler, 'c1', '?limit=abc&page=xyz');
       expect({ status, page: body.page, limit: body.limit }).toEqual({ status: 200, page: 1, limit: 10 });
+    }
+  });
+
+  it('raises a limit below one to a single row', async () => {
+    for (const handler of [getUpdates, getDonations]) {
+      expect((await call(handler, 'c1', '?limit=0')).body.limit).toBe(1);
     }
   });
 

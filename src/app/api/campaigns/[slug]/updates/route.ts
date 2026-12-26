@@ -48,7 +48,8 @@ export async function GET(
     // Text that is no number falls back to the default: Drizzle drops a NaN
     // LIMIT without an error, which would answer with every row.
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '', 10) || 10));
+    const requested = parseInt(searchParams.get('limit') || '10', 10);
+    const limit = Math.min(50, Math.max(1, Number.isNaN(requested) ? 10 : requested));
     const skip = (page - 1) * limit;
 
     // An unapproved Campaign is private to its Fundraiser, Verifiers and

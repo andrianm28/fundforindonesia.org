@@ -11,6 +11,7 @@ import {
   cancellationRequest,
   category,
   user,
+  verificationRequest,
 } from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../../tests/support/real-drizzle-db';
@@ -69,22 +70,45 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
       category: 'bencana', creatorId: 'owner', lifecycleStatus: 'ACTIVE' as const, ...over,
     });
     await db.insert(campaign).values([
-      row('flagged', 'Ditandai'),
-      row('resolved', 'Sudah Selesai Ditandai'),
+      row('flagged', 'Sumur Desa'),
+      row('flag-only', 'Atap Sekolah'),
+      row('cancel-only', 'Bibit Pohon'),
+      row('resolved', 'Jembatan Kayu'),
       row('suspended', 'Ditangguhkan', { lifecycleStatus: 'SUSPENDED' }),
       row('draft', 'Masih Draf', { lifecycleStatus: 'DRAFT', galleryImages: null }),
     ]);
     await db.insert(campaignFlag).values([
       { id: 'open', campaignId: 'flagged', verifierId: 'verifier', reason: 'Laporan mencurigakan' },
+      { id: 'old', campaignId: 'flagged', verifierId: 'verifier', reason: 'Flag lama', resolution: 'DISMISSED' },
+      { id: 'elsewhere', campaignId: 'flag-only', verifierId: 'verifier', reason: 'Flag Campaign lain' },
       { id: 'done', campaignId: 'resolved', verifierId: 'verifier', reason: 'Sudah ditolak', resolution: 'DISMISSED' },
     ]);
     await db.insert(cancellationRequest).values([
       { id: 'cancel', campaignId: 'flagged', requestedById: 'owner', reason: 'Tidak butuh lagi' },
+      { id: 'earlier', campaignId: 'flagged', requestedById: 'owner', reason: 'Pengajuan lama', status: 'REJECTED' },
+      { id: 'elsewhere', campaignId: 'cancel-only', requestedById: 'owner', reason: 'Pengajuan Campaign lain' },
       { id: 'refused', campaignId: 'resolved', requestedById: 'owner', reason: 'Alasan lama', status: 'REJECTED' },
     ]);
-    await db.insert(campaignStatusChange).values({
-      campaignId: 'suspended', action: 'SUSPENDED', capacity: 'ADMIN', actorId: 'admin', reason: 'Diperiksa',
+    const change = (campaignId: string, day: number, actorId: string, action: 'SUSPENDED' | 'SUSPENSION_LIFTED') => ({
+      campaignId, action, capacity: 'ADMIN' as const, actorId, reason: 'Diperiksa', createdAt: new Date(Date.UTC(2026, 0, day)),
     });
+    await db.insert(campaignStatusChange).values([
+      // Ana imposed the Suspension in force; the one before it, its lifting
+      // and another Campaign's later Suspension were someone else's.
+      change('suspended', 1, 'verifier', 'SUSPENDED'),
+      change('suspended', 2, 'admin', 'SUSPENDED'),
+      change('suspended', 3, 'verifier', 'SUSPENSION_LIFTED'),
+      change('resolved', 4, 'verifier', 'SUSPENDED'),
+    ]);
+    const request = (id: string, campaignId: string, over: Record<string, unknown> = {}) => ({
+      id, campaignId, checklist: [], isFirst: false, kind: 'CHANGE' as const, outcome: 'PENDING' as const, ...over,
+    });
+    await db.insert(verificationRequest).values([
+      request('waiting', 'flagged'),
+      // None of these is a change of `resolved` still waiting.
+      request('decided', 'resolved', { outcome: 'REJECTED' }),
+      request('review', 'resolved', { kind: 'AMOUNT_REVIEW' }),
+    ]);
     await db.insert(campaignUpdate).values({ campaignId: 'flagged', title: 'Kabar', content: 'Isi' });
   }, 120_000);
 
@@ -95,10 +119,11 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
 
   it('queues the open Flag, the Suspended Campaign and the pending Cancellation only', async () => {
     const html = renderToStaticMarkup(await QueuePage());
-    expect(html).toContain('Ditandai');
+    expect(html).toContain('Atap Sekolah');
+    expect(html).toContain('Bibit Pohon');
     expect(html).toContain('Ditangguhkan');
     expect(html).toContain('Tidak butuh lagi');
-    expect(html).not.toContain('Sudah Selesai Ditandai');
+    expect(html).not.toContain('Jembatan Kayu');
     expect(html).not.toContain('Alasan lama');
     expect(html).not.toContain('Masih Draf');
   });
@@ -109,6 +134,9 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
     expect(html).toContain('Sari');
     expect(html).toContain('Tidak butuh lagi');
     expect(html).toContain('Budi');
+    for (const other of ['Flag lama', 'Flag Campaign lain', 'Pengajuan lama', 'Pengajuan Campaign lain']) {
+      expect(html).not.toContain(other);
+    }
     await expect(DetailPage(params('tidak-ada'))).rejects.toThrow('NEXT_NOT_FOUND');
   });
 
@@ -121,9 +149,17 @@ describe.skipIf(!TEST_DATABASE_URL)('lifecycle screens -- against real Postgres'
   it("reads the Fundraiser's own Campaign with its updates and waiting request", async () => {
     session.user = { id: 'owner', assignments: [] };
     const active = renderToStaticMarkup(await ManagePage(params('flagged')));
-    expect(active).toContain('Ditandai');
+    expect(active).toContain('Sumur Desa');
     expect(active).toContain('Daftar donasi');
-    const draft = renderToStaticMarkup(await ManagePage(params('draft')));
+    expect(active).toContain('change-request-waiting');
+    expect(active).toContain('cancellation-waiting');
+    expect(active).not.toContain('complete-needs-update');
+    // Only decided or unrelated requests, and another Campaign's update.
+    const quiet = renderToStaticMarkup(await ManagePage(params('resolved')));
+    expect(quiet).toContain('Jembatan Kayu');
+    expect(quiet).not.toContain('change-request-waiting');
+    expect(quiet).not.toContain('cancellation-waiting');
+    expect(quiet).toContain('complete-needs-update');    const draft = renderToStaticMarkup(await ManagePage(params('draft')));
     expect(draft).toContain('Masih Draf');
     expect(draft).toContain('Bencana Alam');
   });

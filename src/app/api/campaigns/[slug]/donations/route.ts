@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { and, count, desc, eq, notExists } from 'drizzle-orm';
+import { and, count, desc, eq } from 'drizzle-orm';
 import { db } from '@/db';
-import { donation, payment, user } from '@/db/schema';
+import { donation, user } from '@/db/schema';
 import { campaignNotFound, findViewableCampaign } from '@/lib/campaign-visibility-route';
+import { hasNoSandboxPayment } from '@/lib/money/counted-payment';
 
 // Rendered per request: an unapproved Campaign's answer depends on who asks
 // (findViewableCampaign reads the session), which a statically cached route
@@ -20,7 +21,8 @@ export async function GET(
     // Text that is no number falls back to the default: Drizzle drops a NaN
     // LIMIT without an error, which would answer with every row.
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '', 10) || 1);
-    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') ?? '', 10) || 10));
+    const requested = parseInt(searchParams.get('limit') || '10', 10);
+    const limit = Math.min(50, Math.max(1, Number.isNaN(requested) ? 10 : requested));
     const skip = (page - 1) * limit;
 
     // An unapproved Campaign is private to its Fundraiser, Verifiers and
@@ -34,12 +36,7 @@ export async function GET(
       // Real Donations only, the same rule as the headline count in
       // ../route.ts: one paid with a beta (sandbox) Payment is a test and
       // stays off the public list and out of `total` after go-live (PAY-06).
-      notExists(
-        db
-          .select({ id: payment.id })
-          .from(payment)
-          .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
-      ),
+      hasNoSandboxPayment(db),
     );
 
     const [donations, [{ total }]] = await Promise.all([

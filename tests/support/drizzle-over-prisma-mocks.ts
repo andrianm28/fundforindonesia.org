@@ -8,8 +8,9 @@ import { PgDialect } from 'drizzle-orm/pg-core';
  * `groupBy`, a `{ total }` one its `count`), an insert its `create`, an update
  * its `update`.
  * A creator selected after a write is the `creator` of the row the write's mock
- * returned. A lock or an update outside `transaction` throws. The route's real SQL is proven on a real Postgres
- * (campaign-writes.real-db.test.ts).
+ * returned. A lock or an update outside `transaction` throws. The routes' real
+ * SQL is proven on a real Postgres (campaign-writes.real-db.test.ts and
+ * campaign-reads.real-db.test.ts).
  */
 type Fn = (args?: unknown) => unknown;
 export type ModelMocks = Record<string, Record<string, Fn>> & { $transaction?: unknown; $queryRaw?: unknown };

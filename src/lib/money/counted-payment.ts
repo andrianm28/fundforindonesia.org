@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, notExists } from 'drizzle-orm';
 import { isDrizzle, type DrizzleReader } from '@/db/reader';
 import { donation, payment } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
@@ -36,6 +36,19 @@ export function countedPaymentWhere(): Prisma.PaymentWhereInput {
 /** The same rule as a Drizzle condition on `payment`. */
 export function countedPaymentCondition() {
   return eq(payment.sandbox, false);
+}
+
+/**
+ * As a Drizzle condition on `donation`: none of its Payments is a beta
+ * (sandbox) one, so a Donation without any Payment passes too.
+ */
+export function hasNoSandboxPayment(db: DrizzleReader) {
+  return notExists(
+    db
+      .select({ id: payment.id })
+      .from(payment)
+      .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
+  );
 }
 
 /** The same rule for a row already in hand. */
