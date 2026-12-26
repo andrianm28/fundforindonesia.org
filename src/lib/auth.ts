@@ -126,7 +126,7 @@ export const authOptions: NextAuthOptions = {
       if (token.id) {
         const dbUser = await db.query.user.findFirst({
           where: (table) => eq(table.id, token.id as string),
-          columns: { password: true },
+          columns: { passwordHash: true },
           with: { userAssignments: { columns: { assignment: true } } },
         });
 
@@ -137,7 +137,7 @@ export const authOptions: NextAuthOptions = {
           // claim existed has none and is upgraded to the current one, not
           // ended, so deploying it signs nobody out. The stored hash is only ever
           // changed outside the app now (there is no password sign-in or change).
-          const claim = sessionPasswordClaim(dbUser.password ?? null);
+          const claim = sessionPasswordClaim(dbUser.passwordHash ?? null);
           if (user || token.pwf === undefined) {
             token.pwf = claim;
           } else if (token.pwf !== claim) {

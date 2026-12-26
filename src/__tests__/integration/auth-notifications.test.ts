@@ -76,7 +76,7 @@ describe('Auth & Notifications Integration Tests', () => {
       // sealed rather than in the clear (ADR 0012).
       expect(mockBcryptHash).not.toHaveBeenCalled();
       const [{ values }] = inserted('User');
-      expect(values).toMatchObject({ name: 'John Doe', password: null });
+      expect(values).toMatchObject({ name: 'John Doe', passwordHash: null });
       expect(values).not.toHaveProperty('email');
       expect(values!.emailHmac).toBeDefined();
     });

@@ -187,7 +187,7 @@ describe.skipIf(!TEST_DATABASE_URL)('sign-in and account -- against real Postgre
     const { user: created } = await res.json();
     expect(await db.select().from(userConsent).where(eq(userConsent.userId, created.id))).toHaveLength(2);
     const [row] = await db.select().from(user).where(eq(user.id, created.id));
-    expect(row).toMatchObject({ password: null, emailVerifiedAt: null, profileType: 'INDIVIDUAL' });
+    expect(row).toMatchObject({ passwordHash: null, emailVerifiedAt: null, profileType: 'INDIVIDUAL' });
     expect((await register('BARU@example.test')).status).toBe(409);
     vi.mocked(console.error).mockRestore();
   });
