@@ -1,6 +1,6 @@
 # Migrasi Prisma ke Drizzle ORM
 
-**Status:** ready-for-agent
+**Status:** done (#349 sampai #392)
 
 Keputusan dan risikonya: [ADR 0029](../../docs/adr/0029-drizzle-replaces-prisma.md). Didahului upgrade Node 26 LTS (PR terpisah).
 
