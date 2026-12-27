@@ -35,6 +35,8 @@ export function Footer({
             <ul className="space-y-1 text-text-secondary">
               <li><Link href="/about" className="hover:text-primary">Tentang Kami</Link></li>
               <li><Link href="/impact" className="hover:text-primary">Impact &amp; Transparansi</Link></li>
+              <li><Link href="/stories" className="hover:text-primary">Stories</Link></li>
+              <li><Link href="/mitra" className="hover:text-primary">Mitra</Link></li>
               <li><Link href="/program" className="hover:text-primary">Portofolio CSR</Link></li>
               {zakatOpen && <li><Link href="/zakat" className="hover:text-primary">Zakat</Link></li>}
               <li><Link href="/wakaf" className="hover:text-primary">Wakaf</Link></li>
