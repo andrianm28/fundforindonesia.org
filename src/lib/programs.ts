@@ -1,9 +1,9 @@
 import type { DrizzleReader } from "@/db/reader";
-import type { PrismaClient, Program } from "@/generated/prisma/client";
 
 /**
  * CSR Programs (ticket csr-01; CONTEXT.md, Program): catalog items an Admin
- * creates and edits from the panel. A Program never takes money online, so
+ * creates and edits from the panel (the writes are in program-admin.ts). A
+ * Program never takes money online, so
  * there is deliberately no Kind here and no path to Donation, Payment,
  * Refund, Payout, or the ledger -- see program-money-isolation.test.ts, which
  * enforces that at the schema level.
@@ -214,7 +214,7 @@ type CleanedProgram = {
   reportedNote: string | null | undefined;
 };
 
-function cleanCommon(input: ProgramUpdateInput, required: boolean): CleanedProgram {
+export function cleanCommon(input: ProgramUpdateInput, required: boolean): CleanedProgram {
   return {
     title: cleanText(input.title, { field: 'Judul Program', max: MAX_TITLE_LENGTH, required }) as string | undefined,
     slug: cleanSlug(input.slug),
@@ -232,101 +232,6 @@ function cleanCommon(input: ProgramUpdateInput, required: boolean): CleanedProgr
     reportedAsOf: cleanDate(input.reportedAsOf, 'Tanggal angka di luar pembukuan'),
     reportedNote: cleanText(input.reportedNote, { field: 'Catatan angka di luar pembukuan', max: MAX_SHORT_LENGTH, required: false, nullable: true }),
   };
-}
-
-type ProgramDelegate = {
-  findUnique(args: {
-    where: Record<string, unknown>;
-    select?: Record<string, boolean>;
-  }): Promise<Program | null>;
-  create(args: { data: Record<string, unknown> }): Promise<Program>;
-  update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<Program>;
-};
-
-function delegateOf(prisma: PrismaClient): ProgramDelegate {
-  return prisma.program as unknown as ProgramDelegate;
-}
-
-async function uniqueSlug(
-  delegate: ProgramDelegate,
-  base: string,
-  ignoreId: string | null,
-): Promise<string> {
-  let candidate = base;
-  for (let n = 2; ; n += 1) {
-    const taken = await delegate.findUnique({ where: { slug: candidate } });
-    if (!taken || taken.id === ignoreId) return candidate;
-    candidate = `${base}-${n}`;
-  }
-}
-
-/** Creates a Program with a slug derived from its title unless one is given. */
-export async function createProgram(prisma: PrismaClient, input: ProgramCreateInput): Promise<Program> {
-  const cleaned = cleanCommon(input, true);
-  // cleanText already refused a missing title on the required path; this guard
-  // states the invariant the slug below relies on, rather than casting it away.
-  if (cleaned.title === undefined) throw new InvalidProgramInputError('Judul Program wajib diisi.');
-  const delegate = delegateOf(prisma);
-  const slug = await uniqueSlug(delegate, cleaned.slug ?? slugifyTitle(cleaned.title), null);
-
-  return delegate.create({
-    data: {
-      title: cleaned.title,
-      slug,
-      sector: cleaned.sector,
-      problem: cleaned.problem,
-      beneficiaries: cleaned.beneficiaries,
-      location: cleaned.location,
-      activities: cleaned.activities,
-      budget: cleaned.budget,
-      timeline: cleaned.timeline,
-      kpis: cleaned.kpis ?? [],
-      documentation: cleaned.documentation ?? [],
-      impactReport: cleaned.impactReport,
-      reportedAmount: cleaned.reportedAmount ?? 0,
-      reportedAsOf: cleaned.reportedAsOf,
-      reportedNote: cleaned.reportedNote,
-    },
-  });
-}
-
-/** Edits a Program: every field optional, but at least one change is required. */
-export async function updateProgram(
-  prisma: PrismaClient,
-  params: { programId: string; changes: ProgramUpdateInput },
-): Promise<Program> {
-  const delegate = delegateOf(prisma);
-  const current = await delegate.findUnique({ where: { id: params.programId } });
-  if (!current) throw new ProgramNotFoundError();
-
-  const cleaned = cleanCommon(params.changes, false);
-  const data: Record<string, unknown> = {};
-  if (cleaned.title !== undefined) data.title = cleaned.title;
-  if (cleaned.sector !== null) data.sector = cleaned.sector;
-  if (cleaned.problem !== undefined) data.problem = cleaned.problem;
-  if (cleaned.beneficiaries !== undefined) data.beneficiaries = cleaned.beneficiaries;
-  if (cleaned.location !== undefined) data.location = cleaned.location;
-  if (cleaned.activities !== undefined) data.activities = cleaned.activities;
-  if (cleaned.budget !== null) data.budget = cleaned.budget;
-  if (cleaned.timeline !== undefined) data.timeline = cleaned.timeline;
-  if (cleaned.kpis !== null) data.kpis = cleaned.kpis;
-  if (cleaned.documentation !== null) data.documentation = cleaned.documentation;
-  if (cleaned.impactReport !== undefined) data.impactReport = cleaned.impactReport;
-  if (cleaned.reportedAmount !== null) data.reportedAmount = cleaned.reportedAmount;
-  if (params.changes.reportedAsOf !== undefined) data.reportedAsOf = cleaned.reportedAsOf;
-  if (cleaned.reportedNote !== undefined) data.reportedNote = cleaned.reportedNote;
-  if (cleaned.slug !== null && cleaned.slug !== current.slug) {
-    const clash = await delegate.findUnique({ where: { slug: cleaned.slug } });
-    if (clash && clash.id !== current.id) {
-      throw new InvalidProgramInputError('Slug Program sudah dipakai Program lain.');
-    }
-    data.slug = cleaned.slug;
-  }
-  if (Object.keys(data).length === 0) {
-    throw new InvalidProgramInputError('Tidak ada perubahan untuk Program.');
-  }
-
-  return delegate.update({ where: { id: current.id }, data });
 }
 
 /**

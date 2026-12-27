@@ -4,22 +4,18 @@ import { NextRequest } from 'next/server';
 /** ADMIN-only Category list: 404 for anyone else (ticket 90), 400/409 on bad input. */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    category: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
-    campaign: { groupBy: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 import { GET, POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
+import { statements } from '../../../../../tests/support/db-double';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockFindMany = prisma.category.findMany as unknown as Mock;
-const mockFindFirst = prisma.category.findFirst as unknown as Mock;
-const mockCreate = prisma.category.create as unknown as Mock;
-const mockGroupBy = prisma.campaign.groupBy as unknown as Mock;
+/** The three selects of this route: the list, the counts and the taken check. */
+const mockFindMany = vi.fn();
+const mockFindFirst = vi.fn();
+const mockGroupBy = vi.fn();
+const mockCreate = statements.insert;
 const URL = 'http://localhost:3000/api/admin/categories';
 
 function post(body: unknown): Promise<Response> {
@@ -34,7 +30,13 @@ describe('/api/admin/categories', () => {
     vi.clearAllMocks();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
     mockFindFirst.mockResolvedValue(null);
-    mockCreate.mockImplementation(async ({ data }) => ({ id: 'c1', ...data }));
+    statements.select.mockImplementation(async ({ table, fields }) => {
+      if (table === 'Campaign') return mockGroupBy();
+      if (!fields) return mockFindMany();
+      const taken = await mockFindFirst();
+      return taken ? [taken] : [];
+    });
+    mockCreate.mockImplementation(async ({ values }) => [{ id: 'c1', ...values }]);
   });
 
   it('answers 404 to someone who is not an Admin, on both methods, and touches nothing', async () => {
@@ -56,7 +58,7 @@ describe('/api/admin/categories', () => {
       { id: 'c1', name: 'Masjid', slug: 'masjid', icon: '🕌', order: 1 },
       { id: 'c2', name: 'Sekolah', slug: 'sekolah', icon: '🏫', order: 2 },
     ]);
-    mockGroupBy.mockResolvedValue([{ category: 'masjid', _count: { _all: 3 } }]);
+    mockGroupBy.mockResolvedValue([{ category: 'masjid', total: 3 }]);
 
     const res = await get();
 
@@ -72,7 +74,7 @@ describe('/api/admin/categories', () => {
     const res = await post(valid);
 
     expect(res.status).toBe(201);
-    expect(mockCreate).toHaveBeenCalledWith({ data: valid });
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ table: 'Category', values: valid }));
   });
 
   it.each([
@@ -89,7 +91,7 @@ describe('/api/admin/categories', () => {
   });
 
   it('answers 409, not 500, when a concurrent create wins the unique race', async () => {
-    mockCreate.mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+    mockCreate.mockRejectedValue(Object.assign(new Error('Failed query'), { cause: { code: '23505' } }));
     const res = await post(valid);
     expect(res.status).toBe(409);
   });

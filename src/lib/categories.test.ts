@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { categoryExists, checkSlug, parseCategoryChange, parseNewCategory } from './categories';
+import { category } from '@/db/schema';
+import { rendered } from '../../tests/support/db-double';
 
 describe('checkSlug', () => {
   it.each(['masjid', 'rumah-ibadah', 'wakaf-2', 'a1'])('accepts %s', (slug) => {
@@ -49,11 +51,12 @@ describe('parseCategoryChange', () => {
 
 describe('categoryExists', () => {
   it('looks the slug up in the Category table', async () => {
-    const findUnique = vi.fn().mockResolvedValueOnce({ id: '1', slug: 'masjid' }).mockResolvedValueOnce(null);
-    const db = { category: { findUnique } };
+    const findFirst = vi.fn().mockResolvedValueOnce({ id: '1' }).mockResolvedValueOnce(undefined);
+    const db = { query: { category: { findFirst } } } as never;
 
     expect(await categoryExists(db, 'masjid')).toBe(true);
     expect(await categoryExists(db, 'lainnya')).toBe(false);
-    expect(findUnique).toHaveBeenCalledWith({ where: { slug: 'lainnya' } });
+    const [{ where }] = findFirst.mock.calls[1]!;
+    expect(rendered(where, category).params).toEqual(['lainnya']);
   });
 });

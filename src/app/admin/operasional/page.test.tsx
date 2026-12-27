@@ -3,13 +3,13 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { siteSetting: { findUnique: vi.fn() }, partnerOrganisation: { findMany: vi.fn().mockResolvedValue([]) } },
+const prisma = vi.hoisted(() => ({ siteSetting: { findUnique: vi.fn() }, partnerOrganisation: { findMany: vi.fn() } }));
+vi.mock('@/db', async () => ({
+  db: (await import('../../../../tests/support/settings-drizzle')).settingsDrizzle(() => prisma),
 }));
 const refresh = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
 
-import { prisma } from '@/lib/prisma';
 import AdminOperationsPage from './page';
 
 afterEach(() => {

@@ -7,16 +7,11 @@
  * Campaigns, fee overrides and Escrow Hold overrides all point at it.
  */
 
+import type { DrizzleReader } from '@/db/reader';
+
 export const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const MAX_NAME = 80;
 const MAX_ICON = 16;
-
-/** The few Prisma methods this module needs, so tests need no database. */
-export interface CategoryDb {
-  category: {
-    findUnique(args: { where: { slug: string } }): Promise<{ id: string; slug: string } | null>;
-  };
-}
 
 export type CategoryInput = { name: string; slug: string; icon: string; order: number };
 
@@ -102,6 +97,7 @@ export function parseCategoryChange(raw: unknown): CategoryCheck<Partial<Omit<Ca
 export const UNKNOWN_CATEGORY_MESSAGE = 'Kategori tidak dikenal. Pilih salah satu kategori yang tersedia.';
 
 /** Whether a Campaign may name this Category slug. */
-export async function categoryExists(db: CategoryDb, slug: string): Promise<boolean> {
-  return (await db.category.findUnique({ where: { slug } })) !== null;
+export async function categoryExists(db: DrizzleReader, slug: string): Promise<boolean> {
+  const row = await db.query.category.findFirst({ where: (row, { eq }) => eq(row.slug, slug), columns: { id: true } });
+  return row !== undefined;
 }

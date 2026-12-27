@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { asc, count, eq, or } from 'drizzle-orm';
+import { db } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
+import { campaign, category as categoryTable } from '@/db/schema';
 import { parseNewCategory } from '@/lib/categories';
 
 /**
@@ -18,10 +21,10 @@ import { parseNewCategory } from '@/lib/categories';
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async () => {
   const [rows, counts] = await Promise.all([
-    prisma.category.findMany({ orderBy: [{ order: 'asc' }, { name: 'asc' }] }),
-    prisma.campaign.groupBy({ by: ['category'], _count: { _all: true } }),
+    db.select().from(categoryTable).orderBy(asc(categoryTable.order), asc(categoryTable.name)),
+    db.select({ category: campaign.category, total: count() }).from(campaign).groupBy(campaign.category),
   ]);
-  const used = new Map(counts.map((c) => [c.category, c._count._all]));
+  const used = new Map(counts.map((c) => [c.category, Number(c.total)]));
   return NextResponse.json({
     categories: rows.map((c) => ({ ...c, campaignCount: used.get(c.slug) ?? 0 })),
   });
@@ -31,10 +34,11 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   const parsed = parseNewCategory(await req.json().catch(() => undefined));
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
-  const taken = await prisma.category.findFirst({
-    where: { OR: [{ slug: parsed.value.slug }, { name: parsed.value.name }] },
-    select: { slug: true },
-  });
+  const [taken] = await db
+    .select({ slug: categoryTable.slug })
+    .from(categoryTable)
+    .where(or(eq(categoryTable.slug, parsed.value.slug), eq(categoryTable.name, parsed.value.name)))
+    .limit(1);
   if (taken) {
     return NextResponse.json(
       { error: taken.slug === parsed.value.slug ? 'Slug sudah dipakai kategori lain.' : 'Nama kategori sudah dipakai.' },
@@ -43,7 +47,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   }
 
   try {
-    const category = await prisma.category.create({ data: parsed.value });
+    const [category] = await db.insert(categoryTable).values(parsed.value).returning();
     return NextResponse.json({ category }, { status: 201 });
   } catch (error) {
     if (isUniqueViolation(error)) {
@@ -52,8 +56,3 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
     throw error;
   }
 });
-
-/** A unique-constraint race (Prisma P2002) between the pre-check and the write. */
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
-}

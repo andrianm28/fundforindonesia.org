@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { Assignment, CampaignFeatureKind } from '@/generated/prisma/client';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { isUniqueViolation } from '@/db/errors';
 import { listCuration, setCampaignFeatures, setPrayerHighlights } from '@/lib/home-curation';
 
 const MAX_MARKS = 50;
@@ -28,7 +29,7 @@ const bodySchema = z.object({
  * only what the public rules allow.
  */
 export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async () => {
-  return NextResponse.json(await listCuration(prisma));
+  return NextResponse.json(await listCuration(db));
 });
 
 export const PUT = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextRequest) => {
@@ -46,7 +47,7 @@ export const PUT = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
 
   let outcome;
   try {
-    outcome = await prisma.$transaction((tx) =>
+    outcome = await db.transaction((tx) =>
       slot === 'SOROTAN_DOA'
         ? setPrayerHighlights(tx, { prayerIds: ids, actorId, now })
         : setCampaignFeatures(tx, {
@@ -60,7 +61,7 @@ export const PUT = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
     // Two Admins saving the same slot at once can both try to insert the same
     // mark (unique campaign+kind or prayer): the later one is refused, nothing
     // half-written (the transaction rolled back).
-    if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002') {
+    if (isUniqueViolation(error)) {
       return NextResponse.json(
         { error: 'Slot ini sedang disimpan oleh Admin lain. Coba simpan lagi.' },
         { status: 409 },

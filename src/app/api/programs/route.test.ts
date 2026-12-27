@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
+import { makeProgramDb } from '../../../../tests/support/in-memory-program-db';
 
 /**
  * POST /api/programs through the real handler and the real program module,
@@ -7,28 +8,13 @@ import { NextRequest } from 'next/server';
  * (src/lib/programs.test.ts); this file proves the ADMIN gate and that
  * requests reach the module.
  */
-const state = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
+const holder = vi.hoisted(() => ({
+  db: null as unknown as ReturnType<typeof import('../../../../tests/support/in-memory-program-db').makeProgramDb>,
+}));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    program: {
-      findUnique: async ({ where }: { where: Record<string, unknown> }) => {
-        const row = state.rows.find((r) =>
-          Object.entries(where).every(([key, value]) => r[key] === value),
-        );
-        return row ? { ...row } : null;
-      },
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        if (state.rows.some((r) => r.slug === data.slug)) {
-          throw new Error('Unique constraint failed on Program.slug');
-        }
-        const row = { id: `program-${state.rows.length + 1}`, ...data };
-        state.rows.push(row);
-        return { ...row };
-      },
-    },
-  },
+vi.mock('@/db', () => ({
+  db: new Proxy({}, { get: (_target, key: string) => (holder.db.db as Record<string, unknown>)[key] }),
 }));
 
 import { POST } from './route';
@@ -55,7 +41,7 @@ function post(body: unknown): Promise<Response> {
 describe('POST /api/programs', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    state.rows = [];
+    holder.db = makeProgramDb();
     mockSession.mockResolvedValue({ user: { id: 'admin-1', assignments: ['ADMIN'] } });
   });
 
@@ -66,7 +52,7 @@ describe('POST /api/programs', () => {
     expect(await res.json()).toEqual({
       program: expect.objectContaining({ title: 'Klinik Keliling Pesisir', slug: 'klinik-keliling-pesisir' }),
     });
-    expect(state.rows).toHaveLength(1);
+    expect(holder.db.programs).toHaveLength(1);
   });
 
   it('answers 400 with the reason for an invalid Program, writing nothing', async () => {
@@ -74,14 +60,14 @@ describe('POST /api/programs', () => {
 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('Sektor Program tidak dikenal.');
-    expect(state.rows).toHaveLength(0);
+    expect(holder.db.programs).toHaveLength(0);
   });
 
   it('answers 400 for a body that is not JSON', async () => {
     const res = await POST(new NextRequest(URL, { method: 'POST', body: 'nope' }));
 
     expect(res.status).toBe(400);
-    expect(state.rows).toHaveLength(0);
+    expect(holder.db.programs).toHaveLength(0);
   });
 
   it.each([
@@ -92,6 +78,6 @@ describe('POST /api/programs', () => {
     mockSession.mockResolvedValue(session);
 
     expect((await post(VALID)).status).toBe(status);
-    expect(state.rows).toHaveLength(0);
+    expect(holder.db.programs).toHaveLength(0);
   });
 });

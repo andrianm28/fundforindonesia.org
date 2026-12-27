@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
-import { createProgram, parseSector, programErrorToHttp, type ProgramCreateInput } from '@/lib/programs';
+import { db } from '@/db';
+import { createProgram, listAdminPrograms } from '@/lib/program-admin';
+import { parseSector, programErrorToHttp, type ProgramCreateInput } from '@/lib/programs';
 
 /**
  * The Admin's Program list (ticket 78; CONTEXT.md, Program). ADMIN only, and
@@ -23,10 +24,7 @@ export const GET = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: NextR
     return NextResponse.json({ error: 'Sektor Program tidak dikenal.' }, { status: 400 });
   }
 
-  const programs = await prisma.program.findMany({
-    where: sector === null ? {} : { sector },
-    orderBy: { createdAt: 'desc' },
-  });
+  const programs = await listAdminPrograms(db, sector);
   return NextResponse.json({ programs });
 });
 
@@ -37,7 +35,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   }
 
   try {
-    const program = await createProgram(prisma, body as ProgramCreateInput);
+    const program = await createProgram(db, body as ProgramCreateInput);
     return NextResponse.json({ program }, { status: 201 });
   } catch (error) {
     const refusal = programErrorToHttp(error);

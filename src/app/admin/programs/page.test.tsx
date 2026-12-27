@@ -3,14 +3,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({ prisma: { program: { findMany: vi.fn(), findUnique: vi.fn() } } }));
+const reads = vi.hoisted(() => ({ list: vi.fn(), find: vi.fn() }));
+vi.mock('@/db', () => ({ db: {} }));
+vi.mock('@/lib/program-admin', () => ({ listAdminPrograms: reads.list, findProgramById: reads.find }));
 const nav = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn(), notFound: vi.fn(() => { throw new Error('NEXT_NOT_FOUND'); }) }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: nav.refresh, push: nav.push }),
   notFound: nav.notFound,
 }));
 
-import { prisma } from '@/lib/prisma';
 import AdminProgramsPage from './page';
 import AdminNewProgramPage from './baru/page';
 import AdminEditProgramPage from './[id]/page';
@@ -42,7 +43,7 @@ const ROW = {
 
 describe('AdminProgramsPage', () => {
   it('lists Programs with Sector label and an edit link', async () => {
-    vi.mocked(prisma.program.findMany).mockResolvedValue([ROW] as never);
+    reads.list.mockResolvedValue([ROW] as never);
 
     render(await AdminProgramsPage({}));
 
@@ -50,18 +51,18 @@ describe('AdminProgramsPage', () => {
     expect(screen.getByText('Klinik Keliling')).toBeDefined();
     expect(screen.getAllByText('Kesehatan').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: 'Ubah' })).toHaveAttribute('href', '/admin/programs/p1');
-    expect(prisma.program.findMany).toHaveBeenCalledWith({ where: {}, orderBy: { createdAt: 'desc' } });
+    expect(reads.list).toHaveBeenCalledWith(expect.anything(), null);
   });
 
   it('narrows by Sector with parseSector and ignores an unknown one', async () => {
-    vi.mocked(prisma.program.findMany).mockResolvedValue([] as never);
+    reads.list.mockResolvedValue([] as never);
 
     render(await AdminProgramsPage({ searchParams: Promise.resolve({ sector: 'education' }) }));
-    expect(prisma.program.findMany).toHaveBeenLastCalledWith({ where: { sector: 'EDUCATION' }, orderBy: { createdAt: 'desc' } });
+    expect(reads.list).toHaveBeenLastCalledWith(expect.anything(), 'EDUCATION');
     expect(screen.getByText('Belum ada Program.')).toBeDefined();
 
     await AdminProgramsPage({ searchParams: Promise.resolve({ sector: 'sports' }) });
-    expect(prisma.program.findMany).toHaveBeenLastCalledWith({ where: {}, orderBy: { createdAt: 'desc' } });
+    expect(reads.list).toHaveBeenLastCalledWith(expect.anything(), null);
   });
 });
 
@@ -106,7 +107,7 @@ describe('AdminNewProgramPage form', () => {
 
 describe('AdminEditProgramPage', () => {
   it('fills the form from the Program and PATCHes it', async () => {
-    vi.mocked(prisma.program.findUnique).mockResolvedValue(ROW as never);
+    reads.find.mockResolvedValue(ROW as never);
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -125,7 +126,7 @@ describe('AdminEditProgramPage', () => {
   });
 
   it('is not found for an id no Program has', async () => {
-    vi.mocked(prisma.program.findUnique).mockResolvedValue(null);
+    reads.find.mockResolvedValue(null);
     await expect(AdminEditProgramPage({ params: Promise.resolve({ id: 'x' }) })).rejects.toThrow('NEXT_NOT_FOUND');
   });
 });

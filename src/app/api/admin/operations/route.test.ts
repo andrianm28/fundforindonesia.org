@@ -4,12 +4,12 @@ import { NextRequest } from 'next/server';
 /** ADMIN-only read and change of the operational switches (PKS ticket 01). */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { siteSetting: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() } },
+const prisma = vi.hoisted(() => ({ siteSetting: { findUnique: vi.fn(), create: vi.fn(), updateMany: vi.fn() } }));
+vi.mock('@/db', async () => ({
+  db: (await import('../../../../../tests/support/settings-drizzle')).settingsDrizzle(() => prisma),
 }));
 
 import { GET, POST } from './route';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
@@ -89,7 +89,7 @@ describe('/api/admin/operations', () => {
   });
 
   it('answers 409 when the first-row create loses the P2002 race', async () => {
-    mockCreate.mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+    mockCreate.mockRejectedValue(Object.assign(new Error('Failed query'), { cause: { code: '23505' } }));
 
     const res = await post({ donationsOpen: false });
 

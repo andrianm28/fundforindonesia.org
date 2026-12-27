@@ -1,7 +1,9 @@
-import { prisma } from '@/lib/prisma';
+import { asc, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign, category, prayer } from '@/db/schema';
 import { AdminHomeCuration, type CurationItem } from '@/components/admin/AdminHomeCuration';
 import { listCuration, type CuratedCampaign } from '@/lib/home-curation';
-import { publicPrayerWhere } from '@/lib/prayer-moderation';
+import { publicPrayerCondition } from '@/lib/prayer-moderation';
 import { Assignment } from '@/generated/prisma/client';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
@@ -22,22 +24,23 @@ function markedNote(by: string | null, at: Date, extra = ''): string {
 export default async function AdminKurasiPage() {
   await requireAssignmentPage(Assignment.ADMIN);
   const [overview, campaigns, prayers, categoryRows] = await Promise.all([
-    listCuration(prisma),
-    prisma.campaign.findMany({
-      where: { lifecycleStatus: 'ACTIVE' },
-      select: { id: true, title: true, category: true },
-      orderBy: { title: 'asc' },
-      take: 300,
-    }),
+    listCuration(db),
+    db
+      .select({ id: campaign.id, title: campaign.title, category: campaign.category })
+      .from(campaign)
+      .where(eq(campaign.lifecycleStatus, 'ACTIVE'))
+      .orderBy(asc(campaign.title))
+      .limit(300),
     // Prayers a visitor can see today; one already marked stays on its slot
     // below even after a moderator hides it.
-    prisma.prayer.findMany({
-      where: publicPrayerWhere(),
-      select: { id: true, text: true, campaign: { select: { title: true } } },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    }),
-    prisma.category.findMany({ select: { slug: true } }),
+    db
+      .select({ id: prayer.id, text: prayer.text, campaign: { title: campaign.title } })
+      .from(prayer)
+      .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+      .where(publicPrayerCondition())
+      .orderBy(desc(prayer.createdAt))
+      .limit(100),
+    db.select({ slug: category.slug }).from(category),
   ]);
   const knownCategories = new Set(categoryRows.map((c) => c.slug));
 

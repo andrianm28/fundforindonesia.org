@@ -17,11 +17,7 @@ const holder = vi.hoisted(() => ({
 }));
 
 vi.mock('@/db', () => ({
-  db: {
-    get query() {
-      return holder.db.db.query;
-    },
-  },
+  db: new Proxy({}, { get: (_target, key: string) => (holder.db.db as Record<string, unknown>)[key] }),
 }));
 
 import ProgramPortfolioPage from './page';
