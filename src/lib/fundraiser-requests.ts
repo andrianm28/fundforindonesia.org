@@ -2,7 +2,7 @@
  * The calls a Fundraiser's manage screen makes to the existing Campaign
  * routes (tickets 72, 65). Each resolves to null on success or to the
  * Indonesian refusal to show, the way verification-submission.ts does.
- * Browser-safe: no Prisma values.
+ * Browser-safe: no database values.
  */
 
 async function send(method: 'POST' | 'PATCH', url: string, body: unknown, fallback: string): Promise<string | null> {

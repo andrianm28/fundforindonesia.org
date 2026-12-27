@@ -109,7 +109,7 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
     }
 
     prisma = rowsOver(url);
-    // The feed reads through Drizzle, Aamiin still through Prisma: one rule, two forms.
+    // The feed and Aamiin read through Drizzle: one rule.
     pool = new Pool({ connectionString: url });
     const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
     vi.doMock('@/db', () => ({ db }));

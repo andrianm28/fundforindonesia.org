@@ -7,7 +7,7 @@ import type { Database } from '@/db';
  * assigns its PIC (an Admin), and writes a follow-up note, and every such
  * change leaves one row saying who made it, what changed and when. The
  * database is an in-memory stand-in; the tests assert on the rows left behind
- * and the answers returned, never on which Prisma methods ran.
+ * and the answers returned, never on which database calls ran.
  *
  * What this file also pins is the shape of the movement itself: free in either
  * direction, except that leaving Selesai or Tidak dilanjutkan needs a reason;

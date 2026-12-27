@@ -1,4 +1,4 @@
-// User entity types matching Prisma models
+// User entity types matching database rows
 
 export interface User {
   id: string;

@@ -15,7 +15,7 @@ const VA_EXPIRY_MS = 24 * 60 * 60 * 1000;
  * Midtrans sends gross_amount as a decimal string ("100000.00") even for
  * IDR, which has no subunit. Splitting on "." and parsing the integer part
  * keeps this off of parseFloat -- rupiah are Int, never float, all the way
- * through this boundary, not just once it reaches a Prisma column. A
+ * through this boundary, not just once it reaches a database column. A
  * malformed string parses to NaN, which compares unequal to every real
  * Payment.amount, so a corrupt amount fails closed as a mismatch rather than
  * silently becoming 0.

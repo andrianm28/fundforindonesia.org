@@ -39,8 +39,3 @@ if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$want" ]; then
   npm ci --no-audit --no-fund
   echo "$want" > "$stamp"
 fi
-
-# src/generated/prisma is gitignored; without it ~29 test files fail to
-# resolve "@/generated/prisma/client". Always regenerate: it is quick, and a
-# resumed session may have changed the schema.
-npx prisma generate

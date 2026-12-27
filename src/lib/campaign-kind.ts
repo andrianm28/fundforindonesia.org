@@ -3,8 +3,7 @@ import type { Kind } from "@/db/enums";
 /**
  * A Campaign's Kind and the rules it drives (CONTEXT.md, Kind; ADR 0002,
  * 0013), as both the server and the browser need them. A type-only import
- * of the Prisma enum, so the generated client never reaches a browser
- * bundle.
+ * of the database enum, so no database code reaches a browser bundle.
  *
  * Only the deadline rule lives here. The Fundraising Permit rule keys off
  * the same value (./collecting-entity.ts, prd-compliance 10); Kind
@@ -16,7 +15,7 @@ export type CampaignKind = Kind;
 /**
  * Every Kind the platform offers, in the order the creation form and the
  * catalogue show them. `ZAKAT` is deliberately absent: Zakat was taken out of
- * scope (2026-10-16) but stays in the Prisma enum so existing rows still load.
+ * scope (2026-10-16) but stays in the database enum so existing rows still load.
  */
 export const KINDS = ["DONATION", "WAKAF", "HIBAH"] as const satisfies readonly CampaignKind[];
 

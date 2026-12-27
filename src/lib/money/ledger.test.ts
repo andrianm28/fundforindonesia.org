@@ -667,7 +667,7 @@ describe('collectionAccountBalance', () => {
   });
 
   /**
-   * The claim is written in TWO places -- the enum member in schema.prisma and
+   * The claim is written in TWO places -- the enum member in src/db/enums.ts and
    * the reader in ledger.ts -- and it was contradicted in BOTH. A guard that
    * reads one of them is green while the other copy says the opposite, which is
    * how "only ever grows" was deleted from the schema and survived two lines
@@ -682,13 +682,11 @@ describe('collectionAccountBalance', () => {
    */
   const DOC_BLOCKS = [
     {
-      place: 'the enum member in prisma/schema.prisma',
-      source: `${process.cwd()}/prisma/schema.prisma`,
-      // The enum member's OWN doc block: every `///` line between the last
-      // non-comment line and the member, not one of the paragraphs on the way
-      // up to it. A bare `///` paragraph break is part of the block, so the
-      // run matches `///` with or without text after it.
-      pattern: /\n((?: {2}\/\/\/.*\n)+) {2}COLLECTION_ACCOUNT\n/,
+      place: 'the enum member in src/db/enums.ts',
+      source: `${process.cwd()}/src/db/enums.ts`,
+      // The enum member's OWN doc block: the `/** ... */` right above it, with
+      // no other comment's end in between.
+      pattern: /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*COLLECTION_ACCOUNT:/,
     },
     {
       place: 'collectionAccountBalance in src/lib/money/ledger.ts',

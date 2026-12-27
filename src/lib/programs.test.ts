@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
  * The Program service seam (ticket 01): an Admin creates and edits CSR
  * catalog Programs through createProgram / updateProgram. The database is a
  * tiny in-memory stand-in for the `program` model only; tests assert on the
- * program returned and the rows left behind, never on which Prisma methods
+ * program returned and the rows left behind, never on which database calls
  * were called.
  */
 import { createProgram, updateProgram } from './program-admin';

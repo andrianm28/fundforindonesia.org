@@ -20,7 +20,7 @@ echo "🚀 Deploying Fund for Indonesia..."
 
 # 1. Build app image
 echo "📦 Building Docker images..."
-docker compose build app
+docker compose build app migrate
 
 # 2. Start database
 echo "🗄️ Starting database..."

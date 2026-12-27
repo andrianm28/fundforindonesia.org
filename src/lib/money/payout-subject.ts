@@ -1,7 +1,7 @@
 /**
  * A Payout instructs money for exactly one thing -- a Campaign or a
  * Volunteer Trip, never both, never neither. This is the guard for that
- * invariant: Prisma cannot express "exactly one of these two columns is
+ * invariant: no database constraint expresses "exactly one of these two columns is
  * set" as a schema constraint, so this is checked here, in application
  * code, before a Payout is ever created.
  */

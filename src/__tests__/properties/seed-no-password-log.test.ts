@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 /**
  * prisma/seed.ts cannot be executed in this test process -- it opens a real
- * Postgres connection at module scope via PrismaPg -- so, matching the
+ * Postgres connection at module scope through src/db -- so, matching the
  * existing precedent for this file
  * (src/__tests__/properties/seed-user-assignments.test.ts), this asserts
  * against the source text rather than running it.

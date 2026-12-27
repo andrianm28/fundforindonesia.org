@@ -22,7 +22,7 @@ function applicationFiles(dir: string): string[] {
   });
 }
 
-// The type checker only sees Prisma's own types. A self-claimed verification
+// The type checker only sees the schema's own types. A self-claimed verification
 // can also travel as a hand-written field (a session, a view type, a JSON
 // payload), and the session and JWT index signatures accept any key, so
 // these are pinned by name.

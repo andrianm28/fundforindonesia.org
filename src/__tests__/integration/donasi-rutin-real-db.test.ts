@@ -22,7 +22,7 @@ import { rowsOver, type Rows } from '../../../tests/support/rows';
  * an ordinary PENDING Donation made through the existing donation path, every
  * gate that must stop a bill (switch, Admin switch, Campaign no longer
  * accepting, previous cycle still pending), the signed stop link, and the cycle
- * status the EXISTING webhook produces. A mock Prisma would return whatever it
+ * status the EXISTING webhook produces. A mocked database would return whatever it
  * was told and could not show the unique constraint doing its job.
  *
  * Skipped visibly, not passed, when TEST_DATABASE_URL is unset.

@@ -23,7 +23,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({}),
   usePathname: () => '/',
 }));
-// Any use of the database, through Prisma or Drizzle, is recorded and refused.
+// Any use of the database is recorded and refused.
 const refusing = vi.hoisted(
   () => (name: string) =>
     new Proxy(

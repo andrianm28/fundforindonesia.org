@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
-// Mock Prisma
+// Mock the database
 vi.mock('../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: {

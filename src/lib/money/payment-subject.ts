@@ -1,7 +1,7 @@
 /**
  * A Payment describes money for exactly one thing -- a Donation (Campaign
  * money) or a Registration (Volunteer Trip money), never both, never
- * neither. This is the guard for that invariant: Prisma cannot express
+ * neither. This is the guard for that invariant: no database constraint expresses
  * "exactly one of these two columns is set" as a schema constraint, so this
  * is checked here, in application code, before a Payment is ever created.
  */

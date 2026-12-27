@@ -9,8 +9,7 @@ CI on GitHub Actions stays the merge gate either way.
 
 The container (4 vCPU, 16 GB) is yours alone; its setup is in
 [cloud-environment.md](cloud-environment.md). The SessionStart hook
-(`.claude/hooks/session-start.sh`) puts Node 26 on `PATH`, runs `npm ci` and `npx prisma
-generate`. Before pushing, run what CI will run. `npm run ci:local` runs the four CI jobs
+(`.claude/hooks/session-start.sh`) puts Node 26 on `PATH`, runs `npm ci`. Before pushing, run what CI will run. `npm run ci:local` runs the four CI jobs
 (test, build, migrations against a throwaway local Postgres, ratchet) in CI's
 order; pass job names to run a subset (`npm run ci:local -- test ratchet`). By hand:
 
@@ -34,9 +33,7 @@ npx vitest run src/__tests__/foo.test.ts src/lib/bar.test.ts
 ```
 
 No full suite, project-wide `tsc`, `next build`, `docker build` or throwaway
-Docker Postgres there: push and let CI run them. In a fresh worktree, run
-`npx prisma generate` once after `npm install` (see
-[issue-tracker.md](issue-tracker.md#fresh-worktree-setup-gap)).
+Docker Postgres there: push and let CI run them.
 
 ### The one exception: a throwaway Postgres to develop a migration test
 
@@ -128,10 +125,11 @@ done and CI is green.
   that needs all three and fails if any did not succeed. Branch protection
   and `ci/deploy-gate.sh` match that name, so never rename it.
 - **build**: `next build` succeeds with placeholder env.
-- **migrations**: every migration applies to an empty Postgres 16, and
-  `prisma migrate diff` against `prisma/schema.prisma` is empty afterwards. A
-  schema change without a matching migration fails here. Fix it by adding or
-  correcting the migration, never by editing an applied one.
+- **migrations**: `scripts/migrate.mjs` applies every migration to an empty
+  Postgres, and `src/db/schema-parity.test.ts` finds the migrated database and
+  `src/db/schema.ts` the same. A schema change without a matching migration fails here. Fix it by adding or
+  correcting the migration, never by editing an applied one. How to write
+  one: "Menulis migrasi baru" in `README.md`.
 - **ratchet**: the `tsc` and lint error counts are at or below
   `ci/baselines.json`. The repo carries old errors, and the baselines only ever
   go down: raising one hides new errors. When the job fails, fix the new
@@ -153,7 +151,7 @@ done and CI is green.
 
 `.github/workflows/cd.yml` adds one more job. On a PR it runs only when the
 Dockerfile, `.dockerignore`, `package.json`, `package-lock.json`, `prisma/`,
-`prisma.config.ts`, `next.config.mjs`, `.trivyignore` or a workflow changes;
+`scripts/migrate.mjs`, `next.config.mjs`, `.trivyignore` or a workflow changes;
 otherwise `image` is skipped and shows as skipped, which counts as passing
 (decided by the small `image scope` job, not a workflow `paths:` filter, which
 would leave the check missing). Every push to `main` always builds it:

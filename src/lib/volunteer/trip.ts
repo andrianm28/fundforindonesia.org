@@ -1038,7 +1038,7 @@ async function writeRegistrationStatus(
   return { ...registration, status: to };
 }
 
-/** A CONFIRMED Registration always has a settled Payment (schema.prisma). */
+/** A CONFIRMED Registration always has a settled Payment (src/db/schema.ts). */
 function paymentOfConfirmed(registration: { id: string; payment: Payment | null }): Payment {
   if (!registration.payment) throw new Error(`CONFIRMED Registration ${registration.id} has no Payment`);
   return registration.payment;

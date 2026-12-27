@@ -6,7 +6,7 @@ import type { CampaignLifecycleStatus } from '@/types/campaign';
  * and Cancelled refuse, and so does every status before the Campaign has been
  * approved -- a Draft has raised nothing to pay out.
  *
- * Free of Prisma values, so a browser bundle can ask the same question the
+ * Free of database values, so a browser bundle can ask the same question the
  * server enforces. `requirePayoutAllowed` in ./subject-guard.ts is written
  * against this list rather than keeping its own copy, so the statuses a screen
  * offers and the statuses the money layer accepts cannot drift apart: there

@@ -403,7 +403,7 @@ export async function postTransaction(
  *
  * It is named at every call site on purpose. Three copies of this query used to
  * live in this file, and the Collection Account's copy was the one whose sign
- * differs -- so schema.prisma ended up documenting the account as
+ * differs -- so the schema ended up documenting the account as
  * credit-normal while the code read it debit-normal, with both comments
  * authoritative and neither derived from the other. Naming the sign at the one
  * call site that owns it makes the disagreement impossible to state: a new
@@ -588,12 +588,12 @@ export async function programBalance(
  * on the wrong side of the world.
  *
  * WHICH WAS THE DISAGREEMENT, AND WHY IT IS SETTLED BY THE CODE RATHER THAN BY
- * A COMMENT. schema.prisma used to document this account as credit-normal, and
+ * A COMMENT. The schema used to document this account as credit-normal, and
  * a doc that says the opposite of the movement two paragraphs above it leaves a
  * reader to adjudicate between them. So the sign is stated once, here, next to
  * the legs that make it true: the sweep DEBITS this account, so the balance is
  * debits - credits. That claim is written in two places -- the enum member in
- * schema.prisma and this comment -- and it was left contradicting itself in
+ * the schema (src/db/enums.ts) and this comment -- and it was left contradicting itself in
  * both, so ledger.test.ts checks the same two rules against both files rather
  * than against whichever one it was pointed at. And accountTotal is the one
  * place a balance is summed, so a new account has to declare its sign rather

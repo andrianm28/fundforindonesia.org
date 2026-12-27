@@ -28,3 +28,10 @@ Keputusan owner (andrianm28) 2026-11-28: akses data pindah dari Prisma ke Drizzl
 
 - Rencana dan tiket: `.scratch/drizzle-migration/`.
 - Deploy tidak berubah sampai tiket penutup; tiket penutup memperbarui Dockerfile, `docker-compose.prod.yml` dan prompt deploy untuk agent server owner.
+
+## Penutup, 2026-12-26: Prisma dihapus
+
+- **Sudah dihapus**: paket `prisma`, `@prisma/client`, `@prisma/adapter-pg`, klien hasil generate, `prisma.config.ts` dan `prisma/schema.prisma` (catatan domain dan aturan uangnya dipindah ke `src/db/schema.ts` dan `src/db/enums.ts`). `prisma/migrations` dan `prisma/seed.ts` tetap di tempatnya; nama dan isi migrasi tidak berubah karena riwayat produksi menyimpan checksum-nya. `src/__tests__/no-prisma.test.ts` menjaga tidak ada impor atau paket Prisma yang kembali.
+- **Runner**: `node scripts/migrate.mjs` menerapkan `prisma/migrations/*/migration.sql` dan mencatat di `_prisma_migrations` dengan format yang sama seperti `prisma migrate deploy` (checksum, advisory lock, P3005/P3009), sehingga database yang sudah jalan tidak menjalankan ulang apa pun. `node scripts/migrate.mjs status` hanya membaca.
+- **Menulis migrasi**: tulis `migration.sql` dengan tangan di folder `<YYYYMMDDHHMMSS>_<nama>` yang lebih baru dari semua folder lain, lalu ubah `src/db/schema.ts` (dan `relations.ts`) agar sama. Tidak ada `drizzle-kit push` atau `generate` ke repo. Rinciannya di "Menulis migrasi baru" pada `README.md`.
+- **Yang dibuktikan paritas**: `src/db/schema-parity.test.ts` (job `migrations`) membangun satu database dari `prisma/migrations` dan satu dari `src/db/schema.ts`, lalu membandingkan kolom (tipe, nullability, default), enum beserta urutannya, constraint dan index. Ia tidak membuktikan perilaku migrasi data pada database berisi (itu butuh tes database-asli tersendiri), dan dua check `NOT VALID` dibandingkan tanpa akhiran itu.

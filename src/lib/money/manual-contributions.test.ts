@@ -1002,8 +1002,7 @@ describe('reverseManualContribution', () => {
     // leave no evidence the money had ever been recorded. CONTEXT.md says a
     // Manual Contribution is never deleted, and no foreign key in the
     // database enforces it, so the whole of src is scanned rather than this
-    // one file -- the route is as able to delete it as the service is. The
-    // generated Prisma client is skipped: its own JSDoc mentions delete.
+    // one file -- the route is as able to delete it as the service is.
     const { readFileSync, readdirSync } = await import('node:fs');
     const { join } = await import('node:path');
     const source = readFileSync(join(process.cwd(), 'src', 'lib', 'money', 'manual-contributions.ts'), 'utf8');

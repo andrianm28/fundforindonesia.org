@@ -9,7 +9,7 @@ import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * The reveal on a real Postgres: the rules, the audit row in the same
- * transaction, and the subject lock shared with the Prisma Payout commands.
+ * transaction, and the subject lock shared with the Payout commands.
  */
 vi.mock('@/lib/contact-fields', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/contact-fields')>();

@@ -11,7 +11,7 @@ const eslintConfig = [
   {
     // .claude/worktrees holds agent checkouts in cloud sessions; linting them
     // multiplies the count (and nested configs clash).
-    ignores: ['src/generated/**', '.claude/**'],
+    ignores: ['.claude/**'],
   },
   ...nextCoreWebVitals,
   ...nextTypescript,

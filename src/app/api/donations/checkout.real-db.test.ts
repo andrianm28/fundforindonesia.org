@@ -10,8 +10,8 @@ import { rowsOver, type Rows } from '../../../../tests/support/rows';
 /**
  * Taking a Donation and paying again (drizzle-migration 06), against a real
  * Postgres: what is written, what a failure leaves behind, which rows each
- * read may see, and that the helpers volunteer registration still calls with
- * Prisma judge as the Drizzle side does.
+ * read may see, and that the helpers volunteer registration calls judge as
+ * checkout does.
  */
 
 describe.skipIf(!TEST_DATABASE_URL)('checkout -- against real Postgres', () => {

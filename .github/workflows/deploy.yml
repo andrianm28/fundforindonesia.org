@@ -33,8 +33,10 @@
 # keeps only the last 3 pulled). Migrations are forward-only: going back past
 # a migration leaves the newer schema in place, which older code may not
 # handle; the pre-deploy dump in the host's backups/ is the way back for data,
-# and restoring it is a human step. The host's logs/deploy.log has the whole
-# story of every run.
+# and restoring it is a human step. The migrate step of an older release
+# applies nothing to a newer database and says it is ahead
+# (scripts/migrate.mjs). The host's logs/deploy.log has the whole story of
+# every run.
 #
 # What this does not ship: ops/deploy.sh and docker-compose.prod.yml on the
 # host are copies the owner puts there (ticket 08). The deploy key can run
