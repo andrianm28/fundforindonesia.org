@@ -1,9 +1,16 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { abuseThreshold, payout, usageReport } from '@/db/schema';
+import { addBankAccount, addCampaign, addCategory, addUser } from '../../tests/support/moderation-world';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 import {
   ABUSE_THRESHOLD_DEFAULTS,
-  activeCampaignCountsByFundraiser,
+  activeCampaignCountsByFundraiserDrizzle,
+  fundraisersExemptFromActiveLimitDrizzle,
   InvalidAbuseThresholdError,
   resolveAbuseThresholds,
+  resolveAbuseThresholdsDrizzle,
   setAbuseThreshold,
 } from './abuse-thresholds';
 
@@ -18,7 +25,6 @@ import {
 type ThresholdRow = { kind: string; value: number; setAt: string };
 
 function makeDb(seed: { rows?: ThresholdRow[] } = {}) {
-  const created: Record<string, unknown>[] = [];
   const db = {
     abuseThreshold: {
       // The stand-in answers the query it is given, including its order: rows
@@ -29,14 +35,9 @@ function makeDb(seed: { rows?: ThresholdRow[] } = {}) {
         if (orderBy?.setAt === "desc") rows.sort((a, b) => b.setAt.localeCompare(a.setAt));
         return rows;
       },
-      create: async ({ data }: { data: { kind: string; value: number; setById: string; setAt: Date } }) => {
-        const row: Record<string, unknown> = { id: `threshold-${created.length + 1}`, ...data };
-        created.push(row);
-        return row;
-      },
     },
   };
-  return { db, created };
+  return { db };
 }
 
 describe('resolveAbuseThresholds', () => {
@@ -71,109 +72,86 @@ describe('resolveAbuseThresholds', () => {
   });
 });
 
-describe('setAbuseThreshold', () => {
-  it('records the Admin and the time by inserting a row, never by editing one', async () => {
-    const { db, created } = makeDb();
-    const now = new Date('2026-09-28T02:00:00Z');
+describe.skipIf(!TEST_DATABASE_URL)('the thresholds and who is at them -- against real Postgres', () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[abuse thresholds] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+  }
 
-    const row = await setAbuseThreshold(db as never, {
-      kind: 'CAMPAIGN_AUDIT_GROSS',
-      value: 750_000_000,
-      actorId: 'admin-1',
-      now,
-    });
-
-    expect(row).toMatchObject({ kind: 'CAMPAIGN_AUDIT_GROSS', value: 750_000_000, setById: 'admin-1', setAt: now });
-    expect(created).toHaveLength(1);
-  });
-
-  it('refuses a number that is not a whole rupiah amount above zero, and writes nothing', async () => {
-    const { db, created } = makeDb();
-
-    for (const value of [0, -1, 1.5, Number.NaN, '100000000']) {
-      await expect(
-        setAbuseThreshold(db as never, {
-          kind: 'DONATION_REVIEW_AMOUNT',
-          value: value as number,
-          actorId: 'admin-1',
-        })
-      ).rejects.toBeInstanceOf(InvalidAbuseThresholdError);
-    }
-    expect(created).toEqual([]);
-  });
-});
-
-describe('activeCampaignCountsByFundraiser', () => {
   const NOW = new Date('2026-09-28T07:00:00Z');
   const FUTURE = new Date('2026-12-31T00:00:00Z');
   const PAST = new Date('2026-09-01T00:00:00Z');
+  let world: RealDrizzleDb;
 
-  function dbWith(campaigns: { id: string; creatorId: string; lifecycleStatus: string; deadline: Date | null; isDemo: boolean }[]) {
-    return {
-      campaign: {
-        // Answers the where it is given, so the two clauses the count relies
-        // on -- stored ACTIVE and not a Demo -- are exercised rather than
-        // assumed.
-        findMany: async ({ where = {} }: { where?: { lifecycleStatus?: string; isDemo?: boolean } } = {}) =>
-          campaigns
-            .filter((c) => (where.lifecycleStatus === undefined || c.lifecycleStatus === where.lifecycleStatus))
-            .filter((c) => (where.isDemo === undefined || c.isDemo === where.isDemo))
-            .map(({ id, creatorId, lifecycleStatus, deadline }) => ({ id, creatorId, lifecycleStatus, deadline })),
-      },
-    };
-  }
-
-  it('counts a Fundraiser\'s Active Campaigns and nobody else\'s', async () => {
-    const counts = await activeCampaignCountsByFundraiser(
-      dbWith([
-        { id: 'c1', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: FUTURE, isDemo: false },
-        { id: 'c2', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: FUTURE, isDemo: false },
-        { id: 'c3', creatorId: 'creator-2', lifecycleStatus: 'ACTIVE', deadline: FUTURE, isDemo: false },
-      ]) as never,
-      { now: NOW }
-    );
-
-    expect(counts.get('creator-1')).toBe(2);
-    expect(counts.get('creator-2')).toBe(1);
+  beforeAll(async () => {
+    if (!TEST_DATABASE_URL) return;
+    useFieldKeys();
+    world = await createRealDrizzleDb('abuse_thresholds');
+    for (const id of ['admin-1', 'creator-1', 'creator-2']) await addUser(world.db, id, id);
+    await addCategory(world.db);
+    await addBankAccount(world.db, 'bank-1', 'creator-1');
+  });
+  afterAll(async () => {
+    await world?.drop();
+  });
+  beforeEach(async () => {
+    await world.db.execute(sql`TRUNCATE "Campaign", "AbuseThreshold", "Payout", "UsageReport" CASCADE`);
   });
 
-  it('counts a Campaign whose deadline has passed as no longer Active, and never a Demo one', async () => {
-    const counts = await activeCampaignCountsByFundraiser(
-      dbWith([
-        { id: 'c1', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: PAST, isDemo: false },
-        { id: 'c2', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: null, isDemo: true },
-      ]) as never,
-      { now: NOW }
-    );
+  const add = (id: string, over: Record<string, unknown> = {}) =>
+    addCampaign(world.db, id, id, { creatorId: 'creator-1', deadline: FUTURE, ...over });
+  const counts = (params: { excludeCampaignId?: string; fundraiserId?: string } = {}) =>
+    activeCampaignCountsByFundraiserDrizzle(world.db, { now: NOW, ...params });
 
-    expect(counts.get('creator-1')).toBeUndefined();
+  it('records the Admin and the time by inserting a row, never by editing one', async () => {
+    const set = (value: number, now: Date) =>
+      setAbuseThreshold(world.db, { kind: 'CAMPAIGN_AUDIT_GROSS', value, actorId: 'admin-1', now });
+    await set(600_000_000, PAST);
+    const row = await set(750_000_000, NOW);
+
+    expect(row).toEqual({ id: expect.any(String), kind: 'CAMPAIGN_AUDIT_GROSS', value: 750_000_000, setById: 'admin-1', setAt: NOW });
+    expect(await world.db.select().from(abuseThreshold)).toHaveLength(2);
+    expect((await resolveAbuseThresholdsDrizzle(world.db)).campaignAuditGross).toBe(750_000_000);
   });
 
-  it('leaves out the Campaign a caller is about to open, so approving it does not count itself', async () => {
-    const counts = await activeCampaignCountsByFundraiser(
-      dbWith([
-        { id: 'c1', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: FUTURE, isDemo: false },
-        { id: 'c2', creatorId: 'creator-1', lifecycleStatus: 'ACTIVE', deadline: FUTURE, isDemo: false },
-      ]) as never,
-      { now: NOW, excludeCampaignId: 'c2' }
-    );
-
-    expect(counts.get('creator-1')).toBe(1);
+  it('refuses a number that is not a whole rupiah amount above zero, and writes nothing', async () => {
+    for (const value of [0, -1, 1.5, Number.NaN, '100000000']) {
+      await expect(
+        setAbuseThreshold(world.db, { kind: 'DONATION_REVIEW_AMOUNT', value: value as number, actorId: 'admin-1' })
+      ).rejects.toBeInstanceOf(InvalidAbuseThresholdError);
+    }
+    expect(await world.db.select().from(abuseThreshold)).toEqual([]);
   });
 
-  it('reads only one Fundraiser when the caller names one', async () => {
-    const asked: { where?: { creatorId?: string } } = {};
-    const db = {
-      campaign: {
-        findMany: async ({ where }: { where?: { creatorId?: string } }) => {
-          asked.where = where;
-          return [];
-        },
-      },
-    };
+  it("counts a Fundraiser's Active Campaigns and nobody else's: not other statuses, lapsed or Demo ones", async () => {
+    await add('c1');
+    await add('c2', { deadline: null });
+    await add('c3', { creatorId: 'creator-2' });
+    await add('draft', { lifecycleStatus: 'DRAFT' });
+    await add('lapsed', { deadline: PAST });
+    await add('demo', { isDemo: true });
 
-    await activeCampaignCountsByFundraiser(db as never, { now: NOW, fundraiserId: 'creator-1' });
+    expect(await counts()).toEqual(new Map([['creator-1', 2], ['creator-2', 1]]));
+    // The Campaign a caller is about to open does not count itself.
+    expect(await counts({ excludeCampaignId: 'c2' })).toEqual(new Map([['creator-1', 1], ['creator-2', 1]]));
+    expect(await counts({ fundraiserId: 'creator-2' })).toEqual(new Map([['creator-2', 1]]));
+  });
 
-    expect(asked.where?.creatorId).toBe('creator-1');
+  it.each([
+    ['counts', {}, {}, 'creator-1', ['creator-1']],
+    ['is a beta one', { sandbox: true }, {}, 'creator-1', []],
+    ['is disputed', { disputedAt: PAST }, {}, 'creator-1', []],
+    ['is on a Demo Campaign', {}, { isDemo: true }, 'creator-1', []],
+    ['is another Fundraiser\'s', {}, {}, 'creator-2', []],
+  ])('lifts the limit only on a first Usage Report that %s', async (_label, report, campaignOver, asked, exempt) => {
+    await add('c1', campaignOver);
+    await world.db.insert(payout).values({
+      id: 'payout-1', campaignId: 'c1', bankAccountId: 'bank-1', amount: 1, description: 'd', requestedById: 'creator-1',
+    });
+    await world.db.insert(usageReport).values({
+      payoutId: 'payout-1', narrative: 'n', lineItems: [], beneficiaryCount: 1, submittedById: 'creator-1', ...report,
+    });
+
+    expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, [asked])).toEqual(new Set(exempt));
+    expect(await fundraisersExemptFromActiveLimitDrizzle(world.db, [])).toEqual(new Set());
   });
 });

@@ -1,3 +1,6 @@
+import { count } from "drizzle-orm";
+import { db } from "@/db";
+import { campaign, user } from "@/db/schema";
 import { prisma } from "@/lib/prisma";
 import { Assignment } from "@/generated/prisma/client";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
@@ -5,11 +8,13 @@ import { requireAssignmentPage } from "@/lib/require-assignment-page";
 export default async function AdminDashboardPage() {
   await requireAssignmentPage(Assignment.ADMIN);
 
-  const [totalUsers, totalCampaigns, totalDonations] = await Promise.all([
-    prisma.user.count(),
-    prisma.campaign.count(),
+  const [[users], [campaigns], totalDonations] = await Promise.all([
+    db.select({ total: count() }).from(user),
+    db.select({ total: count() }).from(campaign),
     prisma.donation.count(),
   ]);
+  const totalUsers = users!.total;
+  const totalCampaigns = campaigns!.total;
 
   return (
     <div>

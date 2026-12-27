@@ -1,4 +1,9 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { duplicateSimilarityThreshold } from '@/db/schema';
+import { addCampaign, addCategory, addUser } from '../../tests/support/moderation-world';
+import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 import {
   DuplicateCampaignNotFoundError,
   findDuplicateCampaignHints,
@@ -13,219 +18,130 @@ import {
  *
  * The three matches the PRD names -- same Fundraiser, trigram title
  * similarity over the Admin's threshold, identical beneficiary name -- are one
- * SQL question to Postgres, because the trigram similarity is a database
- * function and the other two are plain column comparisons on the same table.
- * So the stand-in below answers `$queryRaw` with the rows that statement would
- * return and records the statement it was asked, which is what the tests read
- * to pin the three matches, the cap, and the threshold.
+ * SQL question to Postgres, so they are asked of a real one.
  */
 
 const NOW = new Date('2026-09-27T09:00:00Z');
+const TITLE = 'Bantu Korban Banjir';
 
-type CampaignForHints = {
-  id: string;
-  title: string;
-  creatorId: string;
-  beneficiaryName: string | null;
-};
+describe.skipIf(!TEST_DATABASE_URL)('duplicate hints -- against real Postgres', () => {
+  if (!TEST_DATABASE_URL) {
+    console.warn('[duplicate hints] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+  }
 
-type RawCall = { sql: string; values: unknown[] };
+  let world: RealDrizzleDb;
 
-function hintRow(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'campaign-2',
-    slug: 'bantu-korban-banjir',
-    title: 'Bantu Korban Banjir Jawa Barat',
-    lifecycleStatus: 'ACTIVE',
-    reasons: ['SAME_FUNDRAISER'],
-    titleSimilarity: 0.42,
-    ...overrides,
-  };
-}
-
-function makeDb(
-  seed: {
-    campaign?: CampaignForHints | null;
-    threshold?: { threshold: number } | null;
-    rows?: Record<string, unknown>[];
-  } = {},
-) {
-  const calls: RawCall[] = [];
-  const rows = seed.rows ?? [];
-  const db = {
-    campaign: {
-      findUnique: async () =>
-        seed.campaign === undefined
-          ? {
-              id: 'campaign-1',
-              title: 'Bantu Korban Banjir',
-              creatorId: 'creator-1',
-              beneficiaryName: 'Keluarga Mahdi',
-            }
-          : seed.campaign,
-    },
-    duplicateSimilarityThreshold: { findFirst: async () => seed.threshold ?? null },
-    $queryRaw: async (query: { sql?: string; text?: string; values: unknown[] }) => {
-      calls.push({ sql: query.sql ?? query.text ?? '', values: query.values });
-      return rows;
-    },
-  };
-  return { db, calls };
-}
-
-describe('findDuplicateCampaignHints', () => {
-  it('asks Postgres for the same Fundraiser, a similar trigram title, or the same beneficiary name, and never for the Campaign itself', async () => {
-    const { db, calls } = makeDb({ rows: [] });
-
-    await findDuplicateCampaignHints(db as never, { campaignId: 'campaign-1' });
-
-    expect(calls).toHaveLength(1);
-    const { sql, values } = calls[0];
-    expect(sql).toContain('c."creatorId" = ?');
-    expect(sql).toContain('c."beneficiaryName" = ?');
-    // pg_trgm's own function, not a LIKE or a hand-rolled comparison.
-    expect(sql).toContain('similarity(c."title", ?) >= ?');
-    expect(sql).toContain('c."id" <> ?');
-    expect(sql).toContain('LIMIT 5');
-    // The Campaign's own values are parameters, never spliced into the text:
-    // a title with a quote in it cannot break the statement.
-    expect(values).toEqual(
-      expect.arrayContaining(['campaign-1', 'creator-1', 'Keluarga Mahdi', 'Bantu Korban Banjir', 0.6]),
-    );
+  beforeAll(async () => {
+    if (!TEST_DATABASE_URL) return;
+    useFieldKeys();
+    world = await createRealDrizzleDb('duplicate_hints');
+    for (const id of ['creator-1', 'creator-2', 'admin-1']) await addUser(world.db, id, id);
+    await addCategory(world.db);
+  });
+  afterAll(async () => {
+    await world?.drop();
+  });
+  beforeEach(async () => {
+    await world.db.execute(sql`TRUNCATE "Campaign", "DuplicateSimilarityThreshold" CASCADE`);
   });
 
-  it("matches titles on the threshold the Admin set, and on the PRD's 0.6 until they set one", async () => {
-    const unset = makeDb({ rows: [] });
-    await findDuplicateCampaignHints(unset.db as never, { campaignId: 'campaign-1' });
-    expect(unset.calls[0].values).toContain(0.6);
+  const add = (id: string, title: string, over: { creatorId?: string; beneficiaryName?: string | null } = {}) =>
+    addCampaign(world.db, id, title, { creatorId: 'creator-2', ...over });
+  const subject = (beneficiaryName: string | null = 'Keluarga Mahdi') =>
+    add('campaign-1', TITLE, { creatorId: 'creator-1', beneficiaryName });
+  const find = (campaignId = 'campaign-1', threshold?: number) =>
+    findDuplicateCampaignHints(world.db, { campaignId, threshold });
+  const ids = async () => (await find()).map((hint) => hint.campaignId);
 
-    const set = makeDb({ rows: [], threshold: { threshold: 0.85 } });
-    await findDuplicateCampaignHints(set.db as never, { campaignId: 'campaign-1' });
-    expect(set.calls[0].values).toContain(0.85);
-  });
+  it('names the Campaigns a Verifier should look at first, and why each one matched, never the Campaign itself', async () => {
+    await subject();
+    await add('unrelated', 'Sekolah untuk Anak Pedalaman', { beneficiaryName: 'Keluarga Lain' });
+    await add('same-name', 'Rumah Sihat untuk Mbak Sari', { beneficiaryName: 'Keluarga Mahdi' });
+    await add('same-title', TITLE);
+    await add('same-owner', 'Atap Masjid', { creatorId: 'creator-1' });
 
-  it('never matches two Campaigns that both name no beneficiary', async () => {
-    const { db, calls } = makeDb({ campaign: { id: 'campaign-1', title: 'Bantu Korban Banjir', creatorId: 'creator-1', beneficiaryName: null } });
-
-    await findDuplicateCampaignHints(db as never, { campaignId: 'campaign-1' });
-
-    // The absent name reaches the statement as the empty string, so it is
-    // compared against a NULL column and matches nothing, rather than
-    // matching every Campaign that also leaves the name out.
-    expect(calls[0].values).toContain('');
-    expect(calls[0].values).not.toContain(null);
-  });
-
-  it('never hands a Verifier more than five hints, whatever the statement returned', async () => {
-    const { db } = makeDb({
-      rows: Array.from({ length: 8 }, (_, index) =>
-        hintRow({ id: `campaign-${index + 2}`, reasons: ['SIMILAR_TITLE'] }),
-      ),
-    });
-
-    const hints = await findDuplicateCampaignHints(db as never, { campaignId: 'campaign-1' });
-
-    expect(hints).toHaveLength(5);
-  });
-
-  it('refuses a Campaign that is not there, rather than showing hints about nothing', async () => {
-    const { db, calls } = makeDb({ campaign: null });
-
-    await expect(findDuplicateCampaignHints(db as never, { campaignId: 'gone' })).rejects.toThrow(
-      DuplicateCampaignNotFoundError,
-    );
-    expect(calls).toHaveLength(0);
-  });
-
-  it('names the Campaigns a Verifier should look at first, and why each one matched', async () => {
-    const { db } = makeDb({
-      rows: [
-        hintRow({
-          id: 'campaign-2',
-          slug: 'bantu-korban-banjir-jawa-barat',
-          title: 'Bantu Korban Banjir Jawa Barat',
-          reasons: ['SAME_FUNDRAISER', 'SIMILAR_TITLE'],
-          titleSimilarity: 0.91,
-        }),
-        hintRow({
-          id: 'campaign-3',
-          slug: 'bantu-korban-banjir-jateng',
-          title: 'Bantu Korban Banjir Jawa Tengah',
-          reasons: ['SIMILAR_TITLE'],
-          titleSimilarity: 0.64,
-        }),
-        hintRow({
-          id: 'campaign-4',
-          slug: 'rumah-sihat-untuk-mba-sari',
-          title: 'Rumah Sihat untuk Mbak Sari',
-          reasons: ['SAME_BENEFICIARY'],
-          titleSimilarity: 0.08,
-        }),
-      ],
-    });
-
-    const hints = await findDuplicateCampaignHints(db as never, { campaignId: 'campaign-1' });
+    const hints = await find();
 
     expect(hints).toEqual([
       {
-        campaignId: 'campaign-2',
-        slug: 'bantu-korban-banjir-jawa-barat',
-        title: 'Bantu Korban Banjir Jawa Barat',
+        campaignId: 'same-owner',
+        slug: 'same-owner',
+        title: 'Atap Masjid',
         lifecycleStatus: 'ACTIVE',
-        reasons: ['SAME_FUNDRAISER', 'SIMILAR_TITLE'],
-        titleSimilarity: 0.91,
+        reasons: ['SAME_FUNDRAISER'],
+        titleSimilarity: expect.any(Number),
       },
       {
-        campaignId: 'campaign-3',
-        slug: 'bantu-korban-banjir-jateng',
-        title: 'Bantu Korban Banjir Jawa Tengah',
-        lifecycleStatus: 'ACTIVE',
-        reasons: ['SIMILAR_TITLE'],
-        titleSimilarity: 0.64,
-      },
-      {
-        campaignId: 'campaign-4',
-        slug: 'rumah-sihat-untuk-mba-sari',
+        campaignId: 'same-name',
+        slug: 'same-name',
         title: 'Rumah Sihat untuk Mbak Sari',
         lifecycleStatus: 'ACTIVE',
         reasons: ['SAME_BENEFICIARY'],
-        titleSimilarity: 0.08,
+        titleSimilarity: expect.any(Number),
+      },
+      {
+        campaignId: 'same-title',
+        slug: 'same-title',
+        title: TITLE,
+        lifecycleStatus: 'ACTIVE',
+        reasons: ['SIMILAR_TITLE'],
+        titleSimilarity: 1,
       },
     ]);
   });
-});
 
-describe('setDuplicateSimilarityThreshold', () => {
-  function makeSettingDb() {
-    const created: Record<string, unknown>[] = [];
-    const db = {
-      duplicateSimilarityThreshold: {
-        create: async ({ data }: { data: Record<string, unknown> }) => {
-          created.push(data);
-          return { id: `threshold-${created.length}`, ...data };
-        },
-      },
-    };
-    return { db, created };
-  }
+  it("matches titles on the threshold the Admin set last, and on the PRD's 0.6 until they set one", async () => {
+    await subject();
+    // similarity() of the two is between 0.6 and 0.85.
+    await add('near', 'Bantu Korban Banjir Jabar');
+    expect(await ids()).toEqual(['near']);
 
-  it('records the Admin and the time by inserting a new threshold, never by editing the old one', async () => {
-    const { db, created } = makeSettingDb();
-
-    await setDuplicateSimilarityThreshold(db as never, { threshold: 0.8, actorId: 'admin-1', now: NOW });
-
-    expect(created).toEqual([{ threshold: 0.8, setById: 'admin-1', setAt: NOW }]);
+    await world.db.insert(duplicateSimilarityThreshold).values([
+      { threshold: 0.5, setById: 'admin-1', setAt: new Date('2026-01-01T00:00:00Z') },
+      { threshold: 0.95, setById: 'admin-1', setAt: new Date('2026-02-01T00:00:00Z') },
+    ]);
+    expect(await ids()).toEqual([]);
+    expect((await find('campaign-1', 0.5)).map((h) => h.campaignId)).toEqual(['near']);
   });
 
-  it.each([0, -0.1, 1.1, Number.NaN, '0.7'])(
-    'refuses %p, which is no similarity score',
-    async (threshold) => {
-      const { db, created } = makeSettingDb();
+  it('never matches two Campaigns that both name no beneficiary', async () => {
+    await subject(null);
+    await add('nameless', 'Sekolah untuk Anak Pedalaman', { beneficiaryName: null });
 
-      await expect(
-        setDuplicateSimilarityThreshold(db as never, { threshold: threshold as number, actorId: 'admin-1' }),
-      ).rejects.toThrow(InvalidDuplicateSimilarityThresholdError);
-      expect(created).toEqual([]);
-    },
-  );
+    expect(await ids()).toEqual([]);
+  });
+
+  it('never hands a Verifier more than five hints', async () => {
+    await subject();
+    for (let i = 0; i < 8; i++) await add(`copy-${i}`, TITLE);
+
+    expect(await find()).toHaveLength(5);
+  });
+
+  it('keeps a quote in a title a parameter', async () => {
+    await add('quoted', "Bantu 'Korban' Banjir", { creatorId: 'creator-1' });
+    await add('other', 'Atap Masjid', { creatorId: 'creator-1' });
+
+    expect((await find('quoted')).map((h) => h.campaignId)).toEqual(['other']);
+  });
+
+  it('refuses a Campaign that is not there, rather than showing hints about nothing', async () => {
+    await subject();
+    await expect(find('gone')).rejects.toThrow(DuplicateCampaignNotFoundError);
+  });
+
+  it('records the Admin and the time by inserting a new threshold, never by editing the old one', async () => {
+    await setDuplicateSimilarityThreshold(world.db, { threshold: 0.7, actorId: 'admin-1', now: new Date('2026-09-01T00:00:00Z') });
+    const row = await setDuplicateSimilarityThreshold(world.db, { threshold: 0.8, actorId: 'admin-1', now: NOW });
+
+    expect(row).toEqual({ id: expect.any(String), threshold: 0.8, setById: 'admin-1', setAt: NOW });
+    expect(await world.db.select().from(duplicateSimilarityThreshold)).toHaveLength(2);
+  });
+
+  it.each([0, -0.1, 1.1, Number.NaN, '0.7'])('refuses %p, which is no similarity score', async (threshold) => {
+    await expect(
+      setDuplicateSimilarityThreshold(world.db, { threshold: threshold as number, actorId: 'admin-1' }),
+    ).rejects.toThrow(InvalidDuplicateSimilarityThresholdError);
+    expect(await world.db.select().from(duplicateSimilarityThreshold)).toEqual([]);
+  });
 });

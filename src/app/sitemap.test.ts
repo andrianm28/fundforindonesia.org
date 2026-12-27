@@ -99,7 +99,7 @@ describeDb('the sitemap links the canonical public site', () => {
 
     expect(urls).toContain('https://fundforindonesia.org');
     expect(urls).toContain('https://fundforindonesia.org/campaign/active');
-    expect(urls.every((url) => url.startsWith('https://fundforindonesia.org'))).toBe(true);
+    expect(urls.every((url) => new URL(url).origin === 'https://fundforindonesia.org')).toBe(true);
   });
 
   it('uses NEXT_PUBLIC_BASE_URL, without its trailing slash', async () => {

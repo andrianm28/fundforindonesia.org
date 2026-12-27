@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { revalidatePath } from 'next/cache';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { moderatePrayer, PRAYER_MODERATION_ACTIONS } from '@/lib/prayer-moderation';
 import { prayerModerationRoute } from '@/lib/prayer-moderation-route';
@@ -26,7 +26,7 @@ export const PATCH = prayerModerationRoute(
       return NextResponse.json({ error: 'Tindakan harus hide, show, atau delete' }, { status: 400 });
     }
 
-    const outcome = await moderatePrayer(prisma, {
+    const outcome = await moderatePrayer(db, {
       prayerId: id,
       action: parsed.data.action,
       actorId,

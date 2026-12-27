@@ -1,13 +1,7 @@
 import { render, screen, cleanup, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaignAuditMarker: { findMany: vi.fn() },
-    donationReviewMarker: { findMany: vi.fn() },
-    payment: { findMany: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -19,7 +13,9 @@ vi.mock('next/navigation', () => ({
   }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { getTableName, is } from 'drizzle-orm';
+import { PgColumn } from 'drizzle-orm/pg-core';
+import { rendered, statements } from '../../../../tests/support/db-double';
 import { getServerSession } from '@/lib/auth';
 import AdminScrutinyPage from './page';
 
@@ -42,9 +38,25 @@ function givenRows({
   /** What the sandbox-Gross lookup (src/lib/money/counted-payment.ts) finds. */
   sandboxPayments?: unknown[];
 }) {
-  vi.mocked(prisma.campaignAuditMarker.findMany).mockResolvedValue(audit as never);
-  vi.mocked(prisma.donationReviewMarker.findMany).mockResolvedValue(donations as never);
-  vi.mocked(prisma.payment.findMany).mockResolvedValue(sandboxPayments as never);
+  const rows: Record<string, unknown[]> = {
+    CampaignAuditMarker: audit,
+    DonationReviewMarker: donations,
+    Payment: sandboxPayments,
+  };
+  statements.select.mockImplementation(async ({ table }) => rows[table] ?? []);
+}
+
+/** The read of one table the page made. */
+const readOf = (table: string) => statements.select.mock.calls.map(([s]) => s).find((s) => s.table === table)!;
+
+/** The selected columns as `Table.column`, nested as asked. */
+function columnsOf(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [
+      key,
+      is(value, PgColumn) ? `${getTableName(value.table)}.${value.name}` : columnsOf(value as Record<string, unknown>),
+    ]),
+  );
 }
 
 function donationMarker(over: Record<string, unknown> = {}) {
@@ -244,12 +256,11 @@ describe('AdminScrutinyPage', () => {
 
     await AdminScrutinyPage();
 
-    expect(prisma.campaignAuditMarker.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ orderBy: { placedAt: 'desc' }, take: 100 }),
-    );
-    expect(prisma.donationReviewMarker.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ orderBy: { flaggedAt: 'desc' }, take: 100 }),
-    );
+    const audit = readOf('CampaignAuditMarker');
+    const donation = readOf('DonationReviewMarker');
+    expect(rendered(audit.orderBy![0]).sql).toBe('"CampaignAuditMarker"."placedAt" desc');
+    expect(rendered(donation.orderBy![0]).sql).toBe('"DonationReviewMarker"."flaggedAt" desc');
+    expect([audit.limit, donation.limit]).toEqual([100, 100]);
   });
 
   // No Donor data is read at all, not just left unrendered: the query asks
@@ -261,27 +272,30 @@ describe('AdminScrutinyPage', () => {
 
     await AdminScrutinyPage();
 
-    const auditArgs = vi.mocked(prisma.campaignAuditMarker.findMany).mock.calls[0][0] as { select: object };
-    const donationArgs = vi.mocked(prisma.donationReviewMarker.findMany).mock.calls[0][0] as { select: object };
-    expect(auditArgs.select).toEqual({
-      id: true,
-      threshold: true,
-      placedAt: true,
-      campaign: { select: { id: true, title: true, slug: true, collectedAmount: true } },
+    expect(columnsOf(readOf('CampaignAuditMarker').fields!)).toEqual({
+      id: 'CampaignAuditMarker.id',
+      threshold: 'CampaignAuditMarker.threshold',
+      placedAt: 'CampaignAuditMarker.placedAt',
+      campaign: {
+        id: 'Campaign.id',
+        title: 'Campaign.title',
+        slug: 'Campaign.slug',
+        collectedAmount: 'Campaign.collectedAmount',
+      },
     });
-    expect(donationArgs.select).toEqual({
-      id: true,
-      donationId: true,
-      amount: true,
-      threshold: true,
-      flaggedAt: true,
-      campaign: { select: { title: true, slug: true } },
+    expect(columnsOf(readOf('DonationReviewMarker').fields!)).toEqual({
+      id: 'DonationReviewMarker.id',
+      donationId: 'DonationReviewMarker.donationId',
+      amount: 'DonationReviewMarker.amount',
+      threshold: 'DonationReviewMarker.threshold',
+      flaggedAt: 'DonationReviewMarker.flaggedAt',
+      campaign: { title: 'Campaign.title', slug: 'Campaign.slug' },
     });
   });
 
   // Beta data (ticket 92): a Donation settled by a sandbox Payment is test data.
   // Whether a Donation counts is the Payment's say, through the one predicate
-  // (countedPaymentWhere), and the proof against a real database is in
+  // (countedPaymentCondition), and the proof against a real database is in
   // src/__tests__/integration/admin-scrutiny-page-real-db.test.ts; this pins
   // that the question is asked at all, in the query, so the 100-row cut-off
   // applies to markers that are shown.
@@ -291,17 +305,9 @@ describe('AdminScrutinyPage', () => {
 
     await AdminScrutinyPage();
 
-    expect(prisma.donationReviewMarker.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          donation: {
-            payments: {
-              some: expect.objectContaining({ sandbox: false, status: { in: ['PAID', 'REFUNDED'] } }),
-            },
-          },
-        },
-      }),
-    );
+    const { sql, params } = rendered(readOf('DonationReviewMarker').where);
+    expect(sql).toMatch(/exists \(select .* from "Payment" where .*"Payment"\."sandbox" = \$\d.*"Payment"\."status" in/);
+    expect(params).toEqual([false, 'PAID', 'REFUNDED']);
   });
 
   // Admin power comes only from the ADMIN assignment (ADR 0005). The /admin
@@ -318,7 +324,6 @@ describe('AdminScrutinyPage', () => {
 
     await expect(AdminScrutinyPage()).rejects.toThrow('NEXT_NOT_FOUND');
 
-    expect(prisma.donationReviewMarker.findMany).not.toHaveBeenCalled();
-    expect(prisma.campaignAuditMarker.findMany).not.toHaveBeenCalled();
+    expect(statements.select).not.toHaveBeenCalled();
   });
 });

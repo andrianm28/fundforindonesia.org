@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { listPrayersForModeration } from '@/lib/prayer-moderation';
 import { canModeratePrayers } from '@/lib/prayer-moderation-route';
@@ -26,7 +26,7 @@ export async function PrayerModerationScreen({
 
   const { filter: asked } = await searchParams;
   const filter = asked === 'hidden' ? 'hidden' : 'visible';
-  const { prayers, total } = await listPrayersForModeration(prisma, { filter, page: 1, limit: PAGE_SIZE });
+  const { prayers, total } = await listPrayersForModeration(db, { filter, page: 1, limit: PAGE_SIZE });
 
   return (
     <div className="space-y-4">

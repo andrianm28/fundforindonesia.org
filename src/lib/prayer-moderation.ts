@@ -1,7 +1,7 @@
-import { and, eq, exists, isNull, notExists, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, exists, inArray, isNull, notExists, type SQL } from 'drizzle-orm';
 import { QueryBuilder } from 'drizzle-orm/pg-core';
-import { donation, payment, prayer } from '@/db/schema';
-import type { Prisma } from '@/generated/prisma/client';
+import type { Database } from '@/db';
+import { campaign, donation, payment, prayer, user } from '@/db/schema';
 
 /**
  * Prayer (doa) moderation (PKS Pasal 3.7c). A Verifier or an Admin may hide a
@@ -14,8 +14,8 @@ export type PrayerModerationAction = (typeof PRAYER_MODERATION_ACTIONS)[number];
 /**
  * THE public Prayer rule. Every reader that shows Prayers to visitors (the
  * Campaign page and Prayer Wall feeds, the home page, Aamiin) puts it in its
- * query, as `publicPrayerCondition()` in Drizzle or `publicPrayerWhere()` in
- * Prisma (Aamiin and the Admin's curation screen, until those move); nobody writes `hidden: false` themselves. A Prayer is public when
+ * query as `publicPrayerCondition()`; nobody writes `hidden: false` themselves.
+ * A Prayer is public when
  *  - no moderator hid or deleted it;
  *  - its Donation settled with real money. The row is written at checkout,
  *    before anything is paid (src/app/api/donations/route.ts), so the rule, not
@@ -24,18 +24,9 @@ export type PrayerModerationAction = (typeof PRAYER_MODERATION_ACTIONS)[number];
  *
  * Which Campaigns a platform-wide feed may name is a separate rule:
  * `feedCampaignWhere` in src/lib/subject-guard.ts.
- */
-export function publicPrayerWhere() {
-  return {
-    hidden: false,
-    deletedAt: null,
-    donation: { paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-  } satisfies Prisma.PrayerWhereInput;
-}
-
-/**
- * The same rule as a Drizzle condition on the Prayer table. It looks the
- * Donation up itself, so a query need not join it for the rule to hold.
+ *
+ * The condition looks the Donation up itself, so a query need not join it for
+ * the rule to hold.
  */
 export function publicPrayerCondition(): SQL {
   const query = new QueryBuilder();
@@ -58,38 +49,39 @@ export function publicPrayerCondition(): SQL {
 export type PrayerModerationOutcome = 'OK' | 'NOT_FOUND' | 'GONE' | 'UNCHANGED';
 
 /**
- * Each change is one guarded `updateMany`, so two moderators racing cannot
+ * Each change is one guarded update, so two moderators racing cannot
  * overwrite each other's record: hiding only touches a Prayer that is not yet
  * hidden (the first moderator and time stay), showing only one that is, and
  * nothing touches a deleted one. When the guard matches nothing the Prayer is
  * read once to say why.
  */
 export async function moderatePrayer(
-  db: Pick<Prisma.TransactionClient, 'prayer'>,
+  db: Pick<Database, 'select' | 'update'>,
   input: { prayerId: string; action: PrayerModerationAction; actorId: string; now: Date },
 ): Promise<PrayerModerationOutcome> {
   const { prayerId, action, actorId, now } = input;
   // Survives 'show', which clears the hide record: who moderated last, and when.
   const trace = { lastModeratedAt: now, lastModeratedById: actorId };
+  const notDeleted = and(eq(prayer.id, prayerId), isNull(prayer.deletedAt));
 
-  const changed =
+  const change =
     action === 'hide'
-      ? await db.prayer.updateMany({
-          where: { id: prayerId, deletedAt: null, hidden: false },
-          data: { hidden: true, hiddenAt: now, hiddenById: actorId, ...trace },
-        })
+      ? { where: and(notDeleted, eq(prayer.hidden, false)), data: { hidden: true, hiddenAt: now, hiddenById: actorId } }
       : action === 'show'
-        ? await db.prayer.updateMany({
-            where: { id: prayerId, deletedAt: null, hidden: true },
-            data: { hidden: false, hiddenAt: null, hiddenById: null, ...trace },
-          })
-        : await db.prayer.updateMany({
-            where: { id: prayerId, deletedAt: null },
-            data: { deletedAt: now, deletedById: actorId, ...trace },
-          });
-  if (changed.count > 0) return 'OK';
+        ? { where: and(notDeleted, eq(prayer.hidden, true)), data: { hidden: false, hiddenAt: null, hiddenById: null } }
+        : { where: notDeleted, data: { deletedAt: now, deletedById: actorId } };
+  const changed = await db
+    .update(prayer)
+    .set({ ...change.data, ...trace })
+    .where(change.where)
+    .returning({ id: prayer.id });
+  if (changed.length > 0) return 'OK';
 
-  const existing = await db.prayer.findUnique({ where: { id: prayerId }, select: { id: true, deletedAt: true } });
+  const [existing] = await db
+    .select({ id: prayer.id, deletedAt: prayer.deletedAt })
+    .from(prayer)
+    .where(eq(prayer.id, prayerId))
+    .limit(1);
   if (!existing) return 'NOT_FOUND';
   // Deleted: final. Otherwise the Prayer is already in the state asked for.
   return existing.deletedAt ? 'GONE' : 'UNCHANGED';
@@ -118,48 +110,43 @@ export interface PrayerForModeration {
  * offers it again.
  */
 export async function listPrayersForModeration(
-  db: Pick<Prisma.TransactionClient, 'prayer' | 'user'>,
+  db: Pick<Database, 'select'>,
   input: { filter: PrayerModerationFilter; page: number; limit: number },
 ): Promise<{ prayers: PrayerForModeration[]; total: number }> {
-  const where: Prisma.PrayerWhereInput = { deletedAt: null, hidden: input.filter === 'hidden' };
-  const [rows, total] = await Promise.all([
-    db.prayer.findMany({
-      where,
-      select: {
-        id: true,
-        text: true,
-        amiinCount: true,
-        createdAt: true,
-        hidden: true,
-        hiddenAt: true,
-        hiddenById: true,
-        campaign: { select: { slug: true, title: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      skip: (input.page - 1) * input.limit,
-      take: input.limit,
-    }),
-    db.prayer.count({ where }),
+  const where = and(isNull(prayer.deletedAt), eq(prayer.hidden, input.filter === 'hidden'));
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select({
+        id: prayer.id,
+        text: prayer.text,
+        amiinCount: prayer.amiinCount,
+        createdAt: prayer.createdAt,
+        hidden: prayer.hidden,
+        hiddenAt: prayer.hiddenAt,
+        hiddenById: prayer.hiddenById,
+        campaignSlug: campaign.slug,
+        campaignTitle: campaign.title,
+      })
+      .from(prayer)
+      .innerJoin(campaign, eq(campaign.id, prayer.campaignId))
+      .where(where)
+      .orderBy(desc(prayer.createdAt))
+      .offset((input.page - 1) * input.limit)
+      .limit(input.limit),
+    db.select({ total: count() }).from(prayer).where(where),
   ]);
 
   const moderatorIds = [...new Set(rows.flatMap((r) => (r.hiddenById ? [r.hiddenById] : [])))];
   const moderators = moderatorIds.length
-    ? await db.user.findMany({ where: { id: { in: moderatorIds } }, select: { id: true, name: true } })
+    ? await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, moderatorIds))
     : [];
   const nameOf = new Map(moderators.map((m) => [m.id, m.name]));
 
   return {
-    total,
-    prayers: rows.map((r) => ({
-      id: r.id,
-      text: r.text,
-      amiinCount: r.amiinCount,
-      createdAt: r.createdAt,
-      campaignSlug: r.campaign.slug,
-      campaignTitle: r.campaign.title,
-      hidden: r.hidden,
-      hiddenAt: r.hiddenAt,
-      hiddenByName: r.hiddenById ? (nameOf.get(r.hiddenById) ?? null) : null,
+    total: counted!.total,
+    prayers: rows.map(({ hiddenById, ...r }) => ({
+      ...r,
+      hiddenByName: hiddenById ? (nameOf.get(hiddenById) ?? null) : null,
     })),
   };
 }

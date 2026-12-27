@@ -1,9 +1,10 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
-import { readUserEmail, SELECT_USER_EMAIL } from "@/lib/contact-fields";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { readUserEmail } from "@/lib/contact-fields";
 import { db } from "@/db";
-import { prisma } from "@/lib/prisma";
+import { identityVerification, verificationChecklistItem, verificationRequest } from "@/db/schema";
 import { effectiveStatus, FLAGGABLE, type ChecklistEntry } from "@/lib/campaign-lifecycle";
 import { CampaignStatusBadge } from "@/components/campaign/CampaignStatusBadge";
 import { CampaignStatusHistory } from "@/components/campaign/CampaignStatusHistory";
@@ -16,7 +17,7 @@ import { isValidCoverImage } from "@/lib/cover-image";
 import { KIND_LABEL } from "@/lib/campaign-kind";
 import { STATUS_LABEL } from "@/lib/campaign-status-label";
 import { formatRupiah } from "@/lib/utils/currency";
-import { campaignDocuments, partnerOrganisationDocuments, type DocumentSummary } from "@/lib/documents";
+import { listCampaignDocuments, partnerOrganisationDocuments, type DocumentSummary } from "@/lib/documents";
 import { DocumentList } from "@/components/documents/DocumentList";
 import {
   findDuplicateCampaignHints,
@@ -70,24 +71,28 @@ export default async function ModerasiCampaignDetailPage({ params }: PageProps) 
   await requireAssignmentPage(Assignment.VERIFIER);
   const { id } = await params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { id },
-    include: {
-      creator: {
-        // Decrypted where it is shown (ADR 0012 stores a ciphertext).
-        select: { name: true, ...SELECT_USER_EMAIL },
-      },
-      collectingEntity: {
-        select: {
-          id: true,
-          name: true,
-          fundraiserId: true,
-          permits: { select: { kinds: true, validFrom: true, validTo: true } },
-          kindAuthorisations: { select: { kind: true, validFrom: true, validTo: true } },
+  const found = await db.query.campaign.findFirst({
+    where: (row, { eq }) => eq(row.id, id),
+    with: {
+      // Decrypted where it is shown (ADR 0012 stores a ciphertext).
+      user: { columns: { name: true, emailCiphertext: true, emailKeyId: true } },
+      partnerOrganisation: {
+        columns: { id: true, name: true, fundraiserId: true },
+        with: {
+          fundraisingPermits: { columns: { kinds: true, validFrom: true, validTo: true } },
+          kindAuthorisations: { columns: { kind: true, validFrom: true, validTo: true } },
         },
       },
     },
   });
+  const campaign = found && {
+    ...found,
+    creator: found.user,
+    collectingEntity: found.partnerOrganisation && {
+      ...found.partnerOrganisation,
+      permits: found.partnerOrganisation.fundraisingPermits.map((permit) => ({ ...permit, kinds: permit.kinds ?? [] })),
+    },
+  };
 
   if (!campaign) {
     notFound();
@@ -111,33 +116,39 @@ export default async function ModerasiCampaignDetailPage({ params }: PageProps) 
   // The duplicate hints come with it: the up-to-five Campaigns this one most
   // resembles, so a duplicate or a repeat fraud is caught before the Campaign
   // is published rather than after (PRD FFI-05, prd-compliance 14).
-  const [openRequest, identity, hints, similarityThreshold, history] = await Promise.all([
-    prisma.verificationRequest.findFirst({
-      where: { campaignId: campaign.id, outcome: "PENDING" },
-      orderBy: { submittedAt: "desc" },
-    }),
-    prisma.identityVerification.findUnique({ where: { userId: campaign.creatorId } }),
-    findDuplicateCampaignHints(prisma, { campaignId: campaign.id }),
-    resolveDuplicateSimilarityThreshold(prisma),
+  const [[openRequest], [identity], hints, similarityThreshold, history] = await Promise.all([
+    db
+      .select()
+      .from(verificationRequest)
+      .where(and(eq(verificationRequest.campaignId, campaign.id), eq(verificationRequest.outcome, "PENDING")))
+      .orderBy(desc(verificationRequest.submittedAt))
+      .limit(1),
+    db
+      .select({ verifiedAt: identityVerification.verifiedAt })
+      .from(identityVerification)
+      .where(eq(identityVerification.userId, campaign.creatorId))
+      .limit(1),
+    findDuplicateCampaignHints(db, { campaignId: campaign.id }),
+    resolveDuplicateSimilarityThreshold(db),
     loadCampaignStatusHistory(db, campaign.id),
   ]);
   // The papers behind the checklist (ticket 64): the Campaign's own, by the
   // item they evidence, and the Collecting Entity's legal documents.
   const [documents, entityDocuments] = await Promise.all([
-    campaignDocuments(prisma, campaign.id),
-    entity ? partnerOrganisationDocuments(prisma, entity.id) : Promise.resolve([] as DocumentSummary[]),
+    listCampaignDocuments(db, campaign.id),
+    entity ? partnerOrganisationDocuments(db, entity.id) : Promise.resolve([] as DocumentSummary[]),
   ]);
   // A second, independent check at render, as the public page does: only an upload path or an https URL is ever shown.
-  const galleryImages = campaign.galleryImages.filter(isValidCoverImage);
+  const galleryImages = (campaign.galleryImages ?? []).filter(isValidCoverImage);
   const checklist = (openRequest?.checklist as ChecklistEntry[] | undefined) ?? [];
   // A snapshot taken before ticket 64 does not say which items need a paper;
   // the item's current setting does, as the server judges it.
   const unflagged = checklist.filter((entry) => entry.requiresDocument === undefined).map((entry) => entry.id);
   const liveFlags = unflagged.length
-    ? await prisma.verificationChecklistItem.findMany({
-        where: { id: { in: unflagged } },
-        select: { id: true, requiresDocument: true },
-      })
+    ? await db
+        .select({ id: verificationChecklistItem.id, requiresDocument: verificationChecklistItem.requiresDocument })
+        .from(verificationChecklistItem)
+        .where(inArray(verificationChecklistItem.id, unflagged))
     : [];
   const liveFlag = new Map(liveFlags.map((item) => [item.id, item.requiresDocument]));
   const checklistWithFlags = checklist.map((entry) => ({

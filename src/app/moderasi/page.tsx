@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { count, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { bankAccountVerificationRequest, verificationRequest } from "@/db/schema";
 import { expiringWindows } from "@/lib/collecting-entity";
 import { KIND_LABEL } from "@/lib/campaign-kind";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
@@ -9,28 +11,35 @@ export default async function ModerasiPage() {
   await requireAssignmentPage(Assignment.VERIFIER);
 
   // What waits for a Verifier is an open Verification Request (CONTEXT.md).
-  const pendingRequestsCount = await prisma.verificationRequest.count({
-    where: { outcome: VerificationOutcome.PENDING },
-  });
+  const [pendingRequests] = await db
+    .select({ total: count() })
+    .from(verificationRequest)
+    .where(eq(verificationRequest.outcome, VerificationOutcome.PENDING));
+  const pendingRequestsCount = pendingRequests!.total;
 
   // Ticket 16: a Bank Account's Verification Request lives in a separate
-  // table (decision 4), which prisma.verificationRequest.count above does
-  // not join, so its own count is a fourth card, not folded into the third.
-  const pendingBankAccountsCount = await prisma.bankAccountVerificationRequest.count({
-    where: { outcome: VerificationOutcome.PENDING },
-  });
+  // table (decision 4), which the count above does not join, so its own
+  // count is a fourth card, not folded into the third.
+  const [pendingBankAccounts] = await db
+    .select({ total: count() })
+    .from(bankAccountVerificationRequest)
+    .where(eq(bankAccountVerificationRequest.outcome, VerificationOutcome.PENDING));
+  const pendingBankAccountsCount = pendingBankAccounts!.total;
 
   // The 30-day warning before a Fundraising Permit or Kind Authorisation
   // lapses (prd-compliance 11), until scheduled email reminders exist.
   const now = new Date();
-  const organisations = await prisma.partnerOrganisation.findMany({
-    select: {
-      id: true,
-      name: true,
-      permits: { select: { kinds: true, validFrom: true, validTo: true } },
-      kindAuthorisations: { select: { kind: true, validFrom: true, validTo: true } },
+  const found = await db.query.partnerOrganisation.findMany({
+    columns: { id: true, name: true },
+    with: {
+      fundraisingPermits: { columns: { kinds: true, validFrom: true, validTo: true } },
+      kindAuthorisations: { columns: { kind: true, validFrom: true, validTo: true } },
     },
   });
+  const organisations = found.map(({ fundraisingPermits, ...organisation }) => ({
+    ...organisation,
+    permits: fundraisingPermits.map((permit) => ({ ...permit, kinds: permit.kinds ?? [] })),
+  }));
   const expiring = expiringWindows(organisations, now);
 
   return (

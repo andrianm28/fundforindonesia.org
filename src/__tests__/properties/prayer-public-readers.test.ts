@@ -6,9 +6,8 @@ import { join } from 'node:path';
  * A hidden or deleted Prayer never reaches a visitor (PKS pemenuhan 10, Pasal
  * 3.7c). Every application file that reads the Prayer table is listed here
  * with the reason it may, and each PUBLIC reader must go through the one rule
- * in src/lib/prayer-moderation.ts (`publicPrayerCondition` for a Drizzle query,
- * `publicPrayerWhere` for a Prisma one). A new reader is a reviewer's call, made
- * visibly in this diff.
+ * in src/lib/prayer-moderation.ts, `publicPrayerCondition`. A new reader is a
+ * reviewer's call, made visibly in this diff.
  */
 const PUBLIC_READERS: Record<string, RegExp> = {
   // The Campaign page's Prayer list and the platform-wide feed.
@@ -17,7 +16,7 @@ const PUBLIC_READERS: Record<string, RegExp> = {
   // behind the latter (PKS pemenuhan 15). Each reader is pinned below.
   'src/lib/home-curation.ts': /\bpublicPrayerCondition\(/,
   // Aamiin on a Prayer a visitor can no longer see is refused as not found.
-  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerWhere\(/,
+  'src/app/api/prayers/[id]/amiin/route.ts': /\bpublicPrayerCondition\(/,
   // The Admin's curation screen offers only Prayers a visitor can see today as
   // candidates for "Sorotan doa" (PKS pemenuhan 15).
   'src/app/admin/kurasi/page.tsx': /\.where\(publicPrayerCondition\(\)\)/,

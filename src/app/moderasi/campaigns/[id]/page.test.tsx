@@ -4,19 +4,6 @@ import type { CampaignStatus } from '@/generated/prisma/client';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['VERIFIER'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findUnique: vi.fn() },
-    verificationRequest: { findFirst: vi.fn() },
-    identityVerification: { findUnique: vi.fn() },
-    duplicateSimilarityThreshold: { findFirst: vi.fn() },
-    document: { findMany: vi.fn(async () => []) },
-    verificationChecklistItem: { findMany: vi.fn(async () => []) },
-    $queryRaw: vi.fn(),
-  },
-}));
-
-// The status history is read through `db`.
 vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('next/navigation', () => ({
@@ -26,8 +13,7 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
-import { statements } from '../../../../../tests/support/db-double';
+import { dbDouble, rendered, statements } from '../../../../../tests/support/db-double';
 import ModerasiCampaignDetailPage from './page';
 
 function campaign(lifecycleStatus: CampaignStatus, overrides: Record<string, unknown> = {}) {
@@ -68,6 +54,9 @@ const PENDING_REQUEST = {
   ],
 };
 
+/** What each table's read answers; a table not named answers no rows. */
+const answers: Record<string, unknown[]> = {};
+
 async function renderFor(
   row: ReturnType<typeof campaign>,
   {
@@ -76,17 +65,29 @@ async function renderFor(
     hints = [] as Record<string, unknown>[],
   } = {},
 ) {
-  vi.mocked(prisma.campaign.findUnique).mockResolvedValue(row as any);
-  vi.mocked(prisma.verificationRequest.findFirst).mockResolvedValue(request as any);
-  vi.mocked(prisma.identityVerification.findUnique).mockResolvedValue(identity as any);
-  vi.mocked(prisma.duplicateSimilarityThreshold.findFirst).mockResolvedValue(null as never);
-  vi.mocked(prisma.$queryRaw).mockResolvedValue(hints as never);
+  const { creator, collectingEntity, ...stored } = row as ReturnType<typeof campaign> & {
+    collectingEntity?: { permits: unknown[] } | null;
+  };
+  const { permits, ...entity } = collectingEntity ?? { permits: [] };
+  statements.findFirst.mockResolvedValue({
+    ...stored,
+    user: creator,
+    partnerOrganisation: collectingEntity ? { kindAuthorisations: [], ...entity, fundraisingPermits: permits } : null,
+  });
+  answers.VerificationRequest = request ? [request] : [];
+  answers.IdentityVerification = identity ? [identity] : [];
+  // The duplicate hints read the Campaign itself, then ask Postgres for the rest.
+  answers.Campaign = [row];
+  vi.spyOn(dbDouble, 'execute').mockResolvedValue({ rows: hints });
   render(await ModerasiCampaignDetailPage({ params: Promise.resolve({ id: row.id }) }));
 }
 
 const fetchMock = vi.fn();
 
 beforeEach(() => {
+  for (const table of Object.keys(answers)) delete answers[table];
+  statements.select.mockReset();
+  statements.select.mockImplementation(async ({ table }) => answers[table] ?? []);
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
   vi.stubGlobal('fetch', fetchMock);
@@ -339,9 +340,10 @@ describe('the moderation page of one Campaign', () => {
   it('asks only for the open request of this Campaign', async () => {
     await renderFor(campaign('SUBMITTED'), { request: PENDING_REQUEST });
 
-    expect(prisma.verificationRequest.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { campaignId: 'campaign-1', outcome: 'PENDING' } }),
-    );
+    const asked = statements.select.mock.calls.map(([s]) => s).find((s) => s.table === 'VerificationRequest')!;
+    const { sql, params } = rendered(asked.where);
+    expect(sql).toBe('("VerificationRequest"."campaignId" = $1 and "VerificationRequest"."outcome" = $2)');
+    expect(params).toEqual(['campaign-1', 'PENDING']);
   });
 
   it('shows an Active Campaign past its deadline as Expired', async () => {
@@ -521,7 +523,7 @@ describe('the documents on the moderation page (ticket 64)', () => {
   const ktpBox = () => screen.getByRole('checkbox', { name: /KTP Fundraiser/ }) as HTMLInputElement;
 
   it('keeps a document item disabled, and says why, while the Fundraiser has uploaded nothing for it', async () => {
-    vi.mocked(prisma.document.findMany).mockResolvedValue([] as never);
+    answers.Document = [];
     await renderFor(campaign('SUBMITTED'), { request: WITH_DOCUMENT_ITEM });
 
     expect(ktpBox().disabled).toBe(true);
@@ -531,7 +533,7 @@ describe('the documents on the moderation page (ticket 64)', () => {
   });
 
   it('enables the item once a document exists, linking it only through the ACL route', async () => {
-    vi.mocked(prisma.document.findMany).mockResolvedValue([KTP_DOCUMENT] as never);
+    answers.Document = [KTP_DOCUMENT];
     await renderFor(campaign('SUBMITTED'), { request: WITH_DOCUMENT_ITEM });
 
     expect(ktpBox().disabled).toBe(false);
@@ -545,22 +547,21 @@ describe('the documents on the moderation page (ticket 64)', () => {
   });
 
   it('judges a request snapshotted before ticket 64 by the current setting of its items', async () => {
-    vi.mocked(prisma.document.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.verificationChecklistItem.findMany).mockResolvedValue([
+    answers.Document = [];
+    answers.VerificationChecklistItem = [
       { id: 'item-1', requiresDocument: true },
       { id: 'item-2', requiresDocument: false },
-    ] as never);
+    ];
     await renderFor(campaign('SUBMITTED'), { request: PENDING_REQUEST });
 
     expect((screen.getByRole('checkbox', { name: /KTP penanggung jawab/ }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole('checkbox', { name: /Foto kondisi/ }) as HTMLInputElement).disabled).toBe(false);
-    vi.mocked(prisma.verificationChecklistItem.findMany).mockResolvedValue([] as never);
   });
 });
 
 describe('what PKS pasal 3.3 and 3.4 add to the moderation page', () => {
   it('shows the status history, oldest first, so the Verifier sees how the Campaign got here', async () => {
-    statements.select.mockResolvedValue([
+    answers.CampaignStatusChange = ([
       { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-01T01:00:00Z'), actorName: 'Budi' },
       { id: 'c2', action: 'SUBMISSION_REJECTED', final: false, capacity: 'VERIFIER', reason: 'KTP buram.', createdAt: new Date('2026-09-02T01:00:00Z'), actorName: 'Sari' },
       { id: 'c3', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-09-03T01:00:00Z'), actorName: 'Budi' },
@@ -574,17 +575,15 @@ describe('what PKS pasal 3.3 and 3.4 add to the moderation page', () => {
       'Diajukan',
     ]);
     expect(history.textContent).toContain('KTP buram.');
-    statements.select.mockResolvedValue([]);
   });
 
   it('shows Disetujui in the history of an approved Campaign', async () => {
-    statements.select.mockResolvedValue([
+    answers.CampaignStatusChange = ([
       { id: 'c1', action: 'SUBMISSION_APPROVED', final: false, capacity: 'VERIFIER', reason: null, createdAt: new Date('2026-09-02T01:00:00Z'), actorName: 'Sari' },
-    ] as never);
+    ]);
     await renderFor(campaign('ACTIVE'));
 
     expect(screen.getByRole('region', { name: 'Riwayat Status' }).textContent).toContain('Disetujui');
-    statements.select.mockResolvedValue([]);
   });
 
   it('badges a final rejection Ditolak and a revisable one Perlu revisi', async () => {

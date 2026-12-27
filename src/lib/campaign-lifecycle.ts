@@ -814,7 +814,7 @@ export class TooManyActiveCampaignsError extends CampaignLifecycleError {
  * it can be: on the approval that would open one more.
  *
  * The escape is the Fundraiser's first Usage Report (C12, 2026-10-04): once
- * one counts (fundraisersExemptFromActiveLimit) the limit no longer applies
+ * one counts (fundraisersExemptFromActiveLimitDrizzle) the limit no longer applies
  * to them. Until then the only way a fourth Active Campaign becomes possible
  * is for one of the first three to leave Active on its own -- reach its
  * deadline, be Completed, be Cancelled, be Suspended -- and the count is of
@@ -823,7 +823,7 @@ export class TooManyActiveCampaignsError extends CampaignLifecycleError {
  *
  * A Demo Campaign does not count, and a Campaign past its deadline has
  * already stopped counting: both are decided by
- * activeCampaignCountsByFundraiser, the one place this rule's arithmetic
+ * activeCampaignCountsByFundraiserDrizzle, the one place this rule's arithmetic
  * lives, which the Admin's scrutiny view reads too.
  *
  * THE RACE, STATED PLAINLY. The count is read under this Campaign's row lock,

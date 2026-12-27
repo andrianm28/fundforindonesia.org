@@ -1,5 +1,7 @@
-import { readUserEmail, SELECT_USER_EMAIL } from "@/lib/contact-fields";
-import { prisma } from "@/lib/prisma";
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { campaign as campaignTable, user } from "@/db/schema";
+import { readUserEmail } from "@/lib/contact-fields";
 import { withCountedCollectedAmount } from "@/lib/money/counted-payment";
 import Link from "next/link";
 import { effectiveStatus } from "@/lib/campaign-lifecycle";
@@ -9,19 +11,27 @@ import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function AdminCampaignsPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const stored = await prisma.campaign.findMany({
-    take: 50,
-    orderBy: { createdAt: "desc" },
-    include: {
-      creator: {
-        // Decrypted for display (ADR 0012 stores a ciphertext); the panel showing
-        // it is the case the ADR says this scheme does not defend against.
-        select: { name: true, ...SELECT_USER_EMAIL },
-      },
-    },
-  });
+  const stored = await db
+    .select({
+      id: campaignTable.id,
+      slug: campaignTable.slug,
+      title: campaignTable.title,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+      rejectionFinal: campaignTable.rejectionFinal,
+      targetAmount: campaignTable.targetAmount,
+      collectedAmount: campaignTable.collectedAmount,
+      createdAt: campaignTable.createdAt,
+      // Decrypted for display (ADR 0012 stores a ciphertext); the panel showing
+      // it is the case the ADR says this scheme does not defend against.
+      creator: { name: user.name, emailCiphertext: user.emailCiphertext, emailKeyId: user.emailKeyId },
+    })
+    .from(campaignTable)
+    .innerJoin(user, eq(user.id, campaignTable.creatorId))
+    .orderBy(desc(campaignTable.createdAt))
+    .limit(50);
   // Real money only (ticket 94): the stored counter also holds beta Payments.
-  const campaigns = await withCountedCollectedAmount(prisma, stored);
+  const campaigns = await withCountedCollectedAmount(db, stored);
   const now = new Date();
 
   return (
