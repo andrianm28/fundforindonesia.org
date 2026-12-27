@@ -22,7 +22,7 @@ describe('holdRegistration', () => {
   it('holds a seat for the Volunteer, locking the Trip then the Batch, and names the Trip Fee to charge', async () => {
     const db = openTrip();
 
-    const result = await holdRegistration(db.prisma as never, {
+    const result = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -41,7 +41,7 @@ describe('holdRegistration', () => {
     const liveHold = (id: string, batchId: string) =>
       registrationRow({ id, volunteerId: 'volunteer-9', batchId, status: 'HOLD', holdExpiresAt: FUTURE });
     const hold = (db: ReturnType<typeof openTrip>) =>
-      holdRegistration(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
+      holdRegistration(db.drizzle, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
 
     it('refuses a hold beyond the cap, counted across other Batches, with a domain error and no new row', async () => {
       const live = Array.from({ length: MAX_LIVE_HOLDS_PER_VOLUNTEER }, (_, i) => liveHold(`reg-${i}`, `other-batch-${i}`));
@@ -89,7 +89,7 @@ describe('holdRegistration', () => {
   it('refuses the Trip\'s own Fundraiser with a typed 403, holding nothing', async () => {
     const db = openTrip();
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'fundraiser-1',
@@ -110,7 +110,7 @@ describe('holdRegistration', () => {
       batchRow({ maxQuota: 2 }),
     );
 
-    await holdRegistration(db.prisma as never, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
+    await holdRegistration(db.drizzle, { tripId: 'trip-1', batchId: 'batch-1', volunteerId: 'volunteer-9', now: NOW });
 
     expect(Object.fromEntries(db.registrations.map((r) => [r.volunteerId, r.status]))).toEqual({
       'volunteer-a': 'CONFIRMED',
@@ -150,7 +150,7 @@ describe('holdRegistration', () => {
     });
     const before = db.registrations.length;
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -164,7 +164,7 @@ describe('holdRegistration', () => {
   it('judges the Batch before the Trip, as the hold route always answered', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUSPENDED' })], batches: [batchRow({ tripId: 'trip-2' })] });
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-9',
@@ -180,7 +180,7 @@ describe('holdRegistration', () => {
       data.registrations.push(registrationRow({ id: 'reg-first', volunteerId: 'volunteer-a', status: 'HOLD' }));
     });
 
-    const error = await holdRegistration(db.prisma as never, {
+    const error = await holdRegistration(db.drizzle, {
       tripId: 'trip-1',
       batchId: 'batch-1',
       volunteerId: 'volunteer-b',

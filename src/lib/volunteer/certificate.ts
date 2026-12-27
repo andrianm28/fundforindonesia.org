@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
-import type { DrizzleReader } from '@/db/reader';
-import { volunteerCertificate } from '@/db/schema';
-import { RegistrationStatus, type Prisma } from '@/generated/prisma/client';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
+import { registration, user, volunteerCertificate, volunteerTrip } from '@/db/schema';
+import { RegistrationStatus } from '@/generated/prisma/client';
 import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
 
 /**
@@ -11,8 +11,6 @@ import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
  * own transaction, so a certificate exists exactly when the Batch was
  * completed with that Volunteer marked attended.
  */
-
-type Tx = Prisma.TransactionClient;
 
 const CODE_BYTES = 16;
 /** base64url of 16 bytes, no padding: 22 characters of [A-Za-z0-9_-]. */
@@ -83,7 +81,7 @@ export async function getCertificateByCode(db: DrizzleReader, code: string): Pro
  * the throw rolls back the whole `completeBatch` so the Batch stays OPEN.
  */
 export async function issueCertificates(
-  tx: Tx,
+  tx: DrizzleTransaction,
   params: {
     registrationIds: readonly string[];
     batch: { id: string; tripId: string; startDate: Date; endDate: Date };
@@ -94,20 +92,31 @@ export async function issueCertificates(
   const registrationIds = [...new Set(params.registrationIds)];
   if (registrationIds.length === 0) return;
 
-  const trip = await tx.volunteerTrip.findUniqueOrThrow({ where: { id: batch.tripId } });
-  const registrations = await tx.registration.findMany({
-    where: { id: { in: registrationIds }, batchId: batch.id, status: RegistrationStatus.CONFIRMED },
-  });
+  const [trip] = await tx
+    .select({ fundraiserId: volunteerTrip.fundraiserId, title: volunteerTrip.title, destination: volunteerTrip.destination })
+    .from(volunteerTrip)
+    .where(eq(volunteerTrip.id, batch.tripId));
+  if (!trip) throw new Error('No VolunteerTrip found');
+  const registrations = await tx
+    .select({ id: registration.id, volunteerId: registration.volunteerId })
+    .from(registration)
+    .where(
+      and(
+        inArray(registration.id, registrationIds),
+        eq(registration.batchId, batch.id),
+        eq(registration.status, RegistrationStatus.CONFIRMED),
+      ),
+    );
   if (registrations.length !== registrationIds.length) {
     throw new Error(
       'Sertifikat tidak diterbitkan: daftar hadir memuat Registration yang bukan CONFIRMED pada Batch ini.',
     );
   }
 
-  const people = await tx.user.findMany({
-    where: { id: { in: [...new Set([trip.fundraiserId, ...registrations.map((r) => r.volunteerId)])] } },
-    select: { id: true, name: true },
-  });
+  const people = await tx
+    .select({ id: user.id, name: user.name })
+    .from(user)
+    .where(inArray(user.id, [...new Set([trip.fundraiserId, ...registrations.map((r) => r.volunteerId)])]));
   const nameOf = new Map(people.map((p) => [p.id, p.name?.trim() ?? '']));
 
   const organizerName = nameOf.get(trip.fundraiserId) ?? '';
@@ -116,27 +125,35 @@ export async function issueCertificates(
     if ((nameOf.get(r.volunteerId) ?? '') === '') throw new CertificateNameMissingError('volunteer', r.id);
   }
 
-  const existing = await tx.volunteerCertificate.findMany({
-    where: { registrationId: { in: registrationIds } },
-    select: { registrationId: true },
-  });
+  const existing = await tx
+    .select({ registrationId: volunteerCertificate.registrationId })
+    .from(volunteerCertificate)
+    .where(inArray(volunteerCertificate.registrationId, registrationIds));
   const issued = new Set(existing.map((c) => c.registrationId));
   const toIssue = registrations.filter((r) => !issued.has(r.id));
 
-  const { count } = await tx.volunteerCertificate.createMany({
-    data: toIssue.map((r) => ({
-      registrationId: r.id,
-      code: generateCertificateCode(),
-      volunteerName: nameOf.get(r.volunteerId) as string,
-      tripTitle: trip.title,
-      destination: trip.destination,
-      batchStartDate: batch.startDate,
-      batchEndDate: batch.endDate,
-      organizerName,
-      issuedAt: now,
-    })),
-    skipDuplicates: true,
-  });
+  // An empty VALUES is not SQL; nothing to issue writes nothing.
+  const written =
+    toIssue.length === 0
+      ? []
+      : await tx
+          .insert(volunteerCertificate)
+          .values(
+            toIssue.map((r) => ({
+              registrationId: r.id,
+              code: generateCertificateCode(),
+              volunteerName: nameOf.get(r.volunteerId) as string,
+              tripTitle: trip.title,
+              destination: trip.destination,
+              batchStartDate: batch.startDate,
+              batchEndDate: batch.endDate,
+              organizerName,
+              issuedAt: now,
+            })),
+          )
+          .onConflictDoNothing()
+          .returning({ id: volunteerCertificate.id });
+  const count = written.length;
   if (count !== toIssue.length) {
     throw new Error(`Sertifikat tidak lengkap: ${count} dari ${toIssue.length} baris terbit.`);
   }

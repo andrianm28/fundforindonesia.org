@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 // The rules (status, Capacity, lock, log, notification) are the module's and
 // are tested there (src/lib/volunteer/trip.test.ts). This route only calls
 // decideTripSubmission and maps its result.
-vi.mock('@/lib/prisma', () => ({ prisma: { tag: 'prisma' } }));
+vi.mock('@/db', () => ({ db: { tag: 'db' } }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -15,7 +15,7 @@ vi.mock('@/lib/volunteer/trip', async (importOriginal) => {
   return { ...actual, decideTripSubmission: vi.fn() };
 });
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { decideTripSubmission } from '@/lib/volunteer/trip';
 import { OwnSubjectConflictError } from '@/lib/capacity';
@@ -69,7 +69,7 @@ describe('PATCH /api/moderasi/volunteer-trips/[id]', () => {
   it.each(['approve', 'reject'] as const)('passes %s to decideTripSubmission with the session as actor', async (action) => {
     const response = await PATCH(actionRequest(action), routeContext());
     expect(response.status).toBe(200);
-    expect(mockDecide).toHaveBeenCalledWith(prisma, {
+    expect(mockDecide).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       actor: { userId: 'verifier-1', assignments: ['VERIFIER'] },
       decision: action,
@@ -81,7 +81,7 @@ describe('PATCH /api/moderasi/volunteer-trips/[id]', () => {
   it('passes the reason of a rejection through to decideTripSubmission', async () => {
     const response = await PATCH(actionRequest('reject', 'Itinerary belum jelas'), routeContext());
     expect(response.status).toBe(200);
-    expect(mockDecide).toHaveBeenCalledWith(prisma, {
+    expect(mockDecide).toHaveBeenCalledWith(db, {
       tripId: 'trip-1',
       actor: { userId: 'verifier-1', assignments: ['VERIFIER'] },
       decision: 'reject',

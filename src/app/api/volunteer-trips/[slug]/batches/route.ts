@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { createBatch } from '@/lib/volunteer/trip';
@@ -32,10 +34,10 @@ export async function POST(
 
     const { slug } = await params;
 
-    const trip = await prisma.volunteerTrip.findUnique({
-      where: { slug },
-      select: { id: true, fundraiserId: true },
-    });
+    const [trip] = await db
+      .select({ id: volunteerTrip.id, fundraiserId: volunteerTrip.fundraiserId })
+      .from(volunteerTrip)
+      .where(eq(volunteerTrip.slug, slug));
 
     if (!trip) {
       return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
@@ -51,7 +53,7 @@ export async function POST(
       return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
     }
 
-    const { batch } = await createBatch(prisma, {
+    const { batch } = await createBatch(db, {
       tripId: trip.id,
       actor: { userId: session.user.id, assignments: session.user.assignments ?? [] },
       fields: {

@@ -19,7 +19,7 @@ describe('submitTrip', () => {
   it('submits a Draft Trip for review and records who submitted it as its Fundraiser', async () => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    const result = await submitTrip(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, now: NOW });
+    const result = await submitTrip(db.drizzle, { tripId: 'trip-1', actor: fundraiser, now: NOW });
 
     expect(result.trip).toMatchObject({ id: 'trip-1', status: 'SUBMITTED' });
     expect(db.trip().status).toBe('SUBMITTED');
@@ -40,7 +40,7 @@ describe('submitTrip', () => {
   it('resubmits a Rejected Trip, logged from REJECTED', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'REJECTED' })] });
 
-    await submitTrip(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, now: NOW });
+    await submitTrip(db.drizzle, { tripId: 'trip-1', actor: fundraiser, now: NOW });
 
     expect(db.trip().status).toBe('SUBMITTED');
     expect(db.statusChanges).toEqual([
@@ -53,7 +53,7 @@ describe('submitTrip', () => {
     async (status) => {
       const db = makeTripDb({ trips: [tripRow({ status, title: 'Asli' })] });
 
-      const error = await submitTrip(db.prisma as never, {
+      const error = await submitTrip(db.drizzle, {
         tripId: 'trip-1',
         actor: fundraiser,
         edits: { title: 'Diubah' },
@@ -70,7 +70,7 @@ describe('submitTrip', () => {
   it('applies the edits sent with the submit in the same write', async () => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    const result = await submitTrip(db.prisma as never, {
+    const result = await submitTrip(db.drizzle, {
       tripId: 'trip-1',
       actor: fundraiser,
       edits: { title: 'Judul Baru', tripFeeAmount: 3_000_000 },
@@ -88,7 +88,7 @@ describe('submitTrip', () => {
   ])('refuses %s: only the Fundraiser submits their Trip', async (_who, actor) => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    const error = await submitTrip(db.prisma as never, { tripId: 'trip-1', actor, now: NOW }).catch((e: unknown) => e);
+    const error = await submitTrip(db.drizzle, { tripId: 'trip-1', actor, now: NOW }).catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(NotAuthorizedError);
     expect(domainErrorToHttp(error)).toEqual({
@@ -102,7 +102,7 @@ describe('submitTrip', () => {
   it('refuses an unknown Trip with a 404 TRIP_NOT_FOUND', async () => {
     const db = makeTripDb({ trips: [] });
 
-    const error = await submitTrip(db.prisma as never, { tripId: 'nope', actor: fundraiser, now: NOW }).catch(
+    const error = await submitTrip(db.drizzle, { tripId: 'nope', actor: fundraiser, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -113,7 +113,7 @@ describe('submitTrip', () => {
   it('takes the Trip row lock before it reads the status', async () => {
     const db = makeTripDb({ trips: [tripRow()] });
 
-    await submitTrip(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, now: NOW });
+    await submitTrip(db.drizzle, { tripId: 'trip-1', actor: fundraiser, now: NOW });
 
     expect(db.rowLocks).toEqual(['VolunteerTrip:trip-1']);
   });
@@ -124,7 +124,7 @@ describe('submitTrip', () => {
       data.trips[0].status = 'SUBMITTED';
     });
 
-    const error = await submitTrip(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, now: NOW }).catch(
+    const error = await submitTrip(db.drizzle, { tripId: 'trip-1', actor: fundraiser, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -139,7 +139,7 @@ describe('submitTrip', () => {
       data.trips[0].status = 'ACTIVE';
     });
 
-    const error = await submitTrip(db.prisma as never, { tripId: 'trip-1', actor: fundraiser, now: NOW }).catch(
+    const error = await submitTrip(db.drizzle, { tripId: 'trip-1', actor: fundraiser, now: NOW }).catch(
       (e: unknown) => e,
     );
 
@@ -156,7 +156,7 @@ describe('decideTripSubmission', () => {
     it('is stored trimmed on the status change, in the same write as the change', async () => {
       const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-      await decideTripSubmission(db.prisma as never, {
+      await decideTripSubmission(db.drizzle, {
         tripId: 'trip-1',
         actor: verifier,
         decision: 'reject',
@@ -172,7 +172,7 @@ describe('decideTripSubmission', () => {
       async (reason) => {
         const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-        const error = await decideTripSubmission(db.prisma as never, {
+        const error = await decideTripSubmission(db.drizzle, {
           tripId: 'trip-1',
           actor: verifier,
           decision: 'reject',
@@ -190,7 +190,7 @@ describe('decideTripSubmission', () => {
 
     it('accepts a reason of exactly the bound', async () => {
       const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
-      await decideTripSubmission(db.prisma as never, {
+      await decideTripSubmission(db.drizzle, {
         tripId: 'trip-1',
         actor: verifier,
         decision: 'reject',
@@ -203,11 +203,11 @@ describe('decideTripSubmission', () => {
     it('is not needed for an approval, and one sent with it is not stored', async () => {
       const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-      await decideTripSubmission(db.prisma as never, { tripId: 'trip-1', actor: verifier, decision: 'approve', now: NOW });
+      await decideTripSubmission(db.drizzle, { tripId: 'trip-1', actor: verifier, decision: 'approve', now: NOW });
       expect(db.statusChanges[0].reason).toBeNull();
 
       const db2 = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
-      await decideTripSubmission(db2.prisma as never, {
+      await decideTripSubmission(db2.drizzle, {
         tripId: 'trip-1',
         actor: verifier,
         decision: 'approve',
@@ -226,7 +226,7 @@ describe('decideTripSubmission', () => {
     async (decision, to, action, title, message) => {
       const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-      const result = await decideTripSubmission(db.prisma as never, {
+      const result = await decideTripSubmission(db.drizzle, {
         tripId: 'trip-1',
         actor: verifier,
         decision,
@@ -266,7 +266,7 @@ describe('decideTripSubmission', () => {
       async (status) => {
         const db = makeTripDb({ trips: [tripRow({ status })] });
 
-        const error = await decideTripSubmission(db.prisma as never, {
+        const error = await decideTripSubmission(db.drizzle, {
           tripId: 'trip-1',
           actor: verifier,
           decision,
@@ -288,7 +288,7 @@ describe('decideTripSubmission', () => {
     async (decision) => {
       const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED', fundraiserId: 'verifier-1' })] });
 
-      const error = await decideTripSubmission(db.prisma as never, {
+      const error = await decideTripSubmission(db.drizzle, {
         tripId: 'trip-1',
         actor: verifier,
         decision,
@@ -314,7 +314,7 @@ describe('decideTripSubmission', () => {
   it('refuses someone without the VERIFIER assignment before it locks anything', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-    const error = await decideTripSubmission(db.prisma as never, {
+    const error = await decideTripSubmission(db.drizzle, {
       tripId: 'trip-1',
       actor: { userId: 'admin-1', assignments: ['ADMIN'] },
       decision: 'approve',
@@ -329,7 +329,7 @@ describe('decideTripSubmission', () => {
   it('refuses an unknown Trip with a 404 TRIP_NOT_FOUND', async () => {
     const db = makeTripDb({ trips: [] });
 
-    const error = await decideTripSubmission(db.prisma as never, {
+    const error = await decideTripSubmission(db.drizzle, {
       tripId: 'nope',
       actor: verifier,
       decision: 'approve',
@@ -345,7 +345,7 @@ describe('decideTripSubmission', () => {
       data.trips[0].status = 'ACTIVE';
     });
 
-    const error = await decideTripSubmission(db.prisma as never, {
+    const error = await decideTripSubmission(db.drizzle, {
       tripId: 'trip-1',
       actor: verifier,
       decision: 'reject',
@@ -371,7 +371,7 @@ describe('decideTripSubmission', () => {
 
 describe('decideTripSubmission: Identity Verification', () => {
   const approve = (db: ReturnType<typeof makeTripDb>, actor = verifier) =>
-    decideTripSubmission(db.prisma as never, { tripId: 'trip-1', actor, decision: 'approve', now: NOW });
+    decideTripSubmission(db.drizzle, { tripId: 'trip-1', actor, decision: 'approve', now: NOW });
 
   it("approving a Fundraiser's first Trip records their Identity Verification, by this Verifier, now", async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
@@ -386,7 +386,7 @@ describe('decideTripSubmission: Identity Verification', () => {
   it('a rejection records none', async () => {
     const db = makeTripDb({ trips: [tripRow({ status: 'SUBMITTED' })] });
 
-    await decideTripSubmission(db.prisma as never, {
+    await decideTripSubmission(db.drizzle, {
       tripId: 'trip-1',
       actor: verifier,
       decision: 'reject',

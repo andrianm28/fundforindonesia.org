@@ -1,21 +1,20 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    volunteerTrip: { findMany: vi.fn() },
-  },
+const { mockFindMany } = vi.hoisted(() => ({ mockFindMany: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: { select: () => ({ from: () => ({ where: (where: unknown) => ({ orderBy: () => mockFindMany(where) }) }) }) },
 }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { GET } from './route';
 
-const mockFindMany = prisma.volunteerTrip.findMany as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 
 function listRequest(): NextRequest {
@@ -44,7 +43,7 @@ describe('GET /api/moderasi/volunteer-trips', () => {
   it('queries only SUBMITTED trips', async () => {
     await GET(listRequest());
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ status: 'SUBMITTED' }) }),
+      eq(volunteerTrip.status, 'SUBMITTED'),
     );
   });
 

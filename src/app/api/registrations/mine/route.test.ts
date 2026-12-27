@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    registration: { findMany: vi.fn(), count: vi.fn() },
+// Which rows the query takes is proven on a real Postgres
+// (src/app/volunteer-trip/trip-surfaces.real-db.test.tsx); this pins what the
+// route asks for and how it answers.
+const { mockFindMany, mockCount } = vi.hoisted(() => ({ mockFindMany: vi.fn(), mockCount: vi.fn() }));
+vi.mock('@/db', () => ({
+  db: {
+    query: { registration: { findMany: mockFindMany } },
+    select: () => ({ from: () => ({ where: async (where: unknown) => [{ total: await mockCount(where) }] }) }),
   },
 }));
 
@@ -11,12 +16,11 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { registration as registrationTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { GET } from './route';
 
-const mockFindMany = prisma.registration.findMany as unknown as Mock;
-const mockCount = prisma.registration.count as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 
 function mineRequest(query = ''): NextRequest {
@@ -34,17 +38,17 @@ function makeRow(overrides: Partial<{
     status: overrides.status ?? 'CONFIRMED',
     holdExpiresAt: new Date('2026-11-01T00:00:00.000Z'),
     createdAt: new Date('2026-10-01T00:00:00.000Z'),
-    batch: {
+    volunteerBatch: {
       id: 'batch-1',
       startDate: new Date('2026-12-01T00:00:00.000Z'),
       endDate: new Date('2026-12-05T00:00:00.000Z'),
       status: overrides.batchStatus ?? 'OPEN',
-      trip: { title: 'Trip Judul', slug: 'trip-judul', coverImage: null },
+      volunteerTrip: { title: 'Trip Judul', slug: 'trip-judul', coverImage: null },
     },
-    payment:
-      overrides.payment === undefined
-        ? { amount: 500_000, method: 'qris', status: 'SETTLED' }
-        : overrides.payment,
+    payments:
+      overrides.payment === null
+        ? []
+        : [overrides.payment ?? { amount: 500_000, method: 'qris', status: 'SETTLED' }],
   };
 }
 
@@ -66,9 +70,9 @@ describe('GET /api/registrations/mine', () => {
   it('scopes the query to the requesting Volunteer only', async () => {
     await GET(mineRequest());
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { volunteerId: 'volunteer-1' } }),
+      expect.objectContaining({ where: eq(registrationTable.volunteerId, 'volunteer-1') }),
     );
-    expect(mockCount).toHaveBeenCalledWith({ where: { volunteerId: 'volunteer-1' } });
+    expect(mockCount).toHaveBeenCalledWith(eq(registrationTable.volunteerId, 'volunteer-1'));
   });
 
   it('returns an empty list with total 0 for a Volunteer with no Registrations', async () => {
@@ -153,21 +157,21 @@ describe('GET /api/registrations/mine', () => {
   it('defaults to page 1, limit 10', async () => {
     await GET(mineRequest());
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skip: 0, take: 10 }),
+      expect.objectContaining({ offset: 0, limit: 10 }),
     );
   });
 
   it('honors page and limit query params', async () => {
     await GET(mineRequest('?page=2&limit=5'));
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skip: 5, take: 5 }),
+      expect.objectContaining({ offset: 5, limit: 5 }),
     );
   });
 
   it('clamps limit to a maximum of 50', async () => {
     await GET(mineRequest('?limit=500'));
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ take: 50 }),
+      expect.objectContaining({ limit: 50 }),
     );
   });
 
@@ -202,7 +206,7 @@ describe('GET /api/registrations/mine', () => {
     const data = await response.json();
     expect(data).toMatchObject({ page: 1, limit: 10 });
     expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({ skip: 0, take: 10 }),
+      expect.objectContaining({ offset: 0, limit: 10 }),
     );
   });
 });

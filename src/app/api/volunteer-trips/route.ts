@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
-import { prisma } from '@/lib/prisma';
+import { count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { PUBLIC_TRIP_LIST_SELECT } from '@/lib/volunteer/trip-public';
 import { tripFeeAmountSchema } from '@/lib/volunteer/trip';
@@ -49,14 +51,16 @@ export async function POST(request: NextRequest) {
 
     const slug = generateSlug(result.data.title);
 
-    const trip = await prisma.volunteerTrip.create({
-      data: {
+    const [trip] = await db
+      .insert(volunteerTrip)
+      .values({
         slug,
         ...result.data,
         fundraiserId: session.user.id,
         status: 'DRAFT',
-      },
-    });
+        createdAt: new Date(),
+      })
+      .returning();
 
     return NextResponse.json(trip, { status: 201 });
   } catch (error) {
@@ -75,17 +79,19 @@ export async function GET(request: NextRequest) {
     // Always ACTIVE, never a client-controllable status filter -- this route
     // is public and unauthenticated. A SUBMITTED or DRAFT Trip is only ever
     // visible through the Verifier-gated /api/moderasi/volunteer-trips queue.
-    const where = { status: 'ACTIVE' as const };
+    const where = eq(volunteerTrip.status, 'ACTIVE');
+    // Drizzle silently drops a NaN LIMIT; an unreadable page or limit is a failed read.
+    if (Number.isNaN(skip) || Number.isNaN(limit)) throw new Error('page and limit must be numbers');
 
-    const [trips, total] = await Promise.all([
-      prisma.volunteerTrip.findMany({
+    const [trips, [{ total }]] = await Promise.all([
+      db.query.volunteerTrip.findMany({
         where,
-        select: PUBLIC_TRIP_LIST_SELECT,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit,
+        columns: PUBLIC_TRIP_LIST_SELECT,
+        orderBy: desc(volunteerTrip.createdAt),
+        offset: skip,
+        limit,
       }),
-      prisma.volunteerTrip.count({ where }),
+      db.select({ total: count() }).from(volunteerTrip).where(where),
     ]);
 
     return NextResponse.json({

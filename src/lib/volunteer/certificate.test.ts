@@ -3,6 +3,7 @@ import { volunteerCertificate } from '@/db/schema';
 import { setUpVolunteerReadDb, TEST_DATABASE_URL } from '../../../tests/support/volunteer-read-world';
 import { completeBatch } from './trip';
 import { issueCertificates } from './certificate';
+import type { Database } from '@/db';
 import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { generateCertificateCode, getCertificateByCode, isWellFormedCertificateCode } from './certificate';
@@ -31,7 +32,7 @@ const seed = () =>
     ],
   });
 const complete = (db: ReturnType<typeof seed>, ids: string[]) =>
-  completeBatch(db.prisma as never, {
+  completeBatch(db.drizzle, {
     tripId: 'trip-1',
     batchId: 'batch-1',
     actor: fundraiser,
@@ -147,7 +148,7 @@ describe('issueCertificates defends itself (ticket 37 review)', () => {
   it('throws for a Registration that is not CONFIRMED even if the caller let it through', async () => {
     const db = seed();
     await expect(
-      db.prisma.$transaction((tx) => issueCertificates(tx as never, { registrationIds: ['r1', 'r4'], batch, now: NOW })),
+      (db.drizzle as Database).transaction((tx) => issueCertificates(tx, { registrationIds: ['r1', 'r4'], batch, now: NOW })),
     ).rejects.toThrow(/sertifikat/i);
     expect(db.certificates).toEqual([]);
   });
@@ -155,14 +156,14 @@ describe('issueCertificates defends itself (ticket 37 review)', () => {
   it('throws for an id that names no Registration of the Batch', async () => {
     const db = seed();
     await expect(
-      db.prisma.$transaction((tx) => issueCertificates(tx as never, { registrationIds: ['r1', 'nope'], batch, now: NOW })),
+      (db.drizzle as Database).transaction((tx) => issueCertificates(tx, { registrationIds: ['r1', 'nope'], batch, now: NOW })),
     ).rejects.toThrow(/sertifikat/i);
   });
 
   it('is idempotent: a Registration that already has its certificate is skipped, not an error', async () => {
     const db = seed();
     const run = () =>
-      db.prisma.$transaction((tx) => issueCertificates(tx as never, { registrationIds: ['r1', 'r2'], batch, now: NOW }));
+      (db.drizzle as Database).transaction((tx) => issueCertificates(tx, { registrationIds: ['r1', 'r2'], batch, now: NOW }));
     await run();
     const first = db.certificates.map((c) => ({ ...c }));
     await run();

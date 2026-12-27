@@ -24,6 +24,8 @@ export type DrizzleBackend = {
   lockRow(table: string, id: string): void;
   /** A competitor that commits just before this predicated Campaign write. */
   beforeCampaignWrite(): void;
+  /** A stand-in with its own raw statements answers them; otherwise only a row lock by id is understood. */
+  execute?(sql: string, params: unknown[]): unknown[];
 };
 
 const dialect = new PgDialect();
@@ -267,12 +269,16 @@ export function drizzleOver(backend: () => DrizzleBackend) {
     select: (fields?: Fields) => select(fields, false),
     selectDistinct: (fields?: Fields) => select(fields, true),
     insert: (table: Table) => ({
-      values(values: Row) {
+      values(values: Row | Row[]) {
         let ignoreConflict = false;
         const { statement } = write(async () => {
-          const row = await backend().insert(getTableName(table), values);
-          if (!row && !ignoreConflict) throw new Error(`unique violation on ${getTableName(table)}`);
-          return row ? [row] : [];
+          const written: Row[] = [];
+          for (const one of Array.isArray(values) ? values : [values]) {
+            const row = await backend().insert(getTableName(table), one);
+            if (!row && !ignoreConflict) throw new Error(`unique violation on ${getTableName(table)}`);
+            if (row) written.push(row);
+          }
+          return written;
         });
         return Object.assign(statement, {
           onConflictDoNothing() {
@@ -303,6 +309,8 @@ export function drizzleOver(backend: () => DrizzleBackend) {
     }),
     async execute(query: SQL) {
       const { sql, params } = dialect.sqlToQuery(query);
+      const own = backend().execute;
+      if (own) return { rows: own(sql, params) };
       const table = /FROM "(\w+)" WHERE id = \$1 FOR UPDATE/.exec(sql)?.[1];
       if (!table) throw new Error(`in-memory db does not understand: ${sql}`);
       backend().lockRow(table, String(params[0]));

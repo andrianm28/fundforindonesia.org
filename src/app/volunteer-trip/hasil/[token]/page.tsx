@@ -2,7 +2,9 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { PaymentStatus } from '@/generated/prisma/client';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { registration as registrationTable } from '@/db/schema';
 import { verifyRegistrationResultToken } from '@/lib/money/registration-result-token';
 import { transactionDetails } from '@/lib/money/payment-result';
 import { safePaymentLink } from '@/lib/payments/payment-link';
@@ -90,19 +92,17 @@ export default async function RegistrationResultPage({ params, searchParams }: R
   const registrationId = verifyRegistrationResultToken(token, now.getTime());
   if (!registrationId) notFound();
 
-  const registration = await prisma.registration.findUnique({
-    where: { id: registrationId },
-    select: {
-      id: true,
-      batch: {
-        select: {
-          startDate: true,
-          endDate: true,
-          trip: { select: { slug: true, title: true, tripFeeAmount: true } },
-        },
+  const registration = await db.query.registration.findFirst({
+    where: eq(registrationTable.id, registrationId),
+    columns: { id: true },
+    with: {
+      volunteerBatch: {
+        columns: { startDate: true, endDate: true },
+        with: { volunteerTrip: { columns: { slug: true, title: true, tripFeeAmount: true } } },
       },
-      payment: {
-        select: {
+      // At most one: Payment.registrationId is unique.
+      payments: {
+        columns: {
           amount: true,
           status: true,
           expiresAt: true,
@@ -118,7 +118,9 @@ export default async function RegistrationResultPage({ params, searchParams }: R
   });
   if (!registration) notFound();
 
-  const { payment, batch } = registration;
+  const payment = registration.payments[0] ?? null;
+  const batch = registration.volunteerBatch;
+  const trip = batch.volunteerTrip;
   const status: PaymentStatus | 'NONE' = payment?.status ?? 'NONE';
   const copy = COPY[status];
   const transaction = payment ? transactionDetails([payment]) : null;
@@ -137,13 +139,13 @@ export default async function RegistrationResultPage({ params, searchParams }: R
       <div className="px-4 mt-4 space-y-3">
         <div className="rounded-xl bg-white p-4 shadow-xs">
           <p className="text-text-secondary text-xs">Trip Fee untuk</p>
-          <Link href={`/volunteer-trip/${batch.trip.slug}`} className="text-text text-sm font-semibold hover:underline">
-            {batch.trip.title}
+          <Link href={`/volunteer-trip/${trip.slug}`} className="text-text text-sm font-semibold hover:underline">
+            {trip.title}
           </Link>
           <p className="mt-1 text-text-secondary text-xs">
             Batch {formatWibDate(batch.startDate)} - {formatWibDate(batch.endDate)}
           </p>
-          <p className="mt-2 text-[#0073E6] text-base font-bold">{formatRupiah(payment?.amount ?? batch.trip.tripFeeAmount)}</p>
+          <p className="mt-2 text-[#0073E6] text-base font-bold">{formatRupiah(payment?.amount ?? trip.tripFeeAmount)}</p>
         </div>
 
         {cancelled && (

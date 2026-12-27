@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { count, desc, eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { registration as registrationTable } from '@/db/schema';
 
 const MAX_PAGE = 10_000;
 const MAX_LIMIT = 50;
@@ -38,46 +40,39 @@ export async function GET(request: NextRequest) {
   const { page, limit } = parsed.data;
   const skip = (page - 1) * limit;
 
-  const where = { volunteerId: session.user.id as string };
+  const where = eq(registrationTable.volunteerId, session.user.id as string);
 
-  const [registrations, total] = await Promise.all([
-    prisma.registration.findMany({
+  const [registrations, [{ total }]] = await Promise.all([
+    db.query.registration.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
-      skip,
-      take: limit,
-      select: {
-        id: true,
-        status: true,
-        holdExpiresAt: true,
-        createdAt: true,
-        batch: {
-          select: {
-            id: true,
-            startDate: true,
-            endDate: true,
-            status: true,
-            trip: {
-              select: { title: true, slug: true, coverImage: true },
-            },
-          },
+      orderBy: desc(registrationTable.createdAt),
+      offset: skip,
+      limit,
+      columns: { id: true, status: true, holdExpiresAt: true, createdAt: true },
+      with: {
+        volunteerBatch: {
+          columns: { id: true, startDate: true, endDate: true, status: true },
+          with: { volunteerTrip: { columns: { title: true, slug: true, coverImage: true } } },
         },
-        payment: {
-          select: { amount: true, method: true, status: true },
-        },
+        // At most one: Payment.registrationId is unique.
+        payments: { columns: { amount: true, method: true, status: true } },
       },
     }),
-    prisma.registration.count({ where }),
+    db.select({ total: count() }).from(registrationTable).where(where),
   ]);
 
   const totalPages = Math.ceil(total / limit);
 
   return NextResponse.json({
-    registrations: registrations.map((registration) => ({
-      ...registration,
-      isCompletedParticipation:
-        registration.status === 'CONFIRMED' && registration.batch.status === 'COMPLETED',
-    })),
+    registrations: registrations.map(({ volunteerBatch, payments, ...registration }) => {
+      const { volunteerTrip, ...batch } = volunteerBatch;
+      return {
+        ...registration,
+        batch: { ...batch, trip: volunteerTrip },
+        payment: payments[0] ?? null,
+        isCompletedParticipation: registration.status === 'CONFIRMED' && batch.status === 'COMPLETED',
+      };
+    }),
     total,
     page,
     limit,

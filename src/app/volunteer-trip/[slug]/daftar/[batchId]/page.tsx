@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { getTripDetail } from '@/lib/volunteer/catalog';
 import { findOwnLiveRegistration } from '@/lib/volunteer/registration-view';
@@ -36,7 +35,7 @@ interface PageProps {
  */
 async function paymentMethodOfActiveProvider() {
   try {
-    const { provider, enabledMethods } = await resolveActivePaymentProvider(prisma);
+    const { provider, enabledMethods } = await resolveActivePaymentProvider(db);
     // Trip Fee is paid by QRIS or bank transfer; an e-wallet-only provider has
     // nothing to offer here, which the API then refuses on its own.
     const method =

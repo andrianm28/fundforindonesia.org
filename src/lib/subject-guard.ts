@@ -1,7 +1,7 @@
 import { and, eq, gte, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@/db";
 import type { DrizzleReader } from "@/db/reader";
-import { campaign as campaignTable } from "@/db/schema";
+import { campaign as campaignTable, volunteerTrip as volunteerTripTable } from "@/db/schema";
 import {
   Assignment,
   CampaignStatus,
@@ -310,6 +310,14 @@ function campaignState(
   };
 }
 
+/** The guard's answer about a Trip, from the columns both lock functions below read. */
+function tripState(
+  id: string,
+  trip: { fundraiserId: string; status: VolunteerTripStatus }
+): Extract<SubjectState, { kind: "trip" }> {
+  return { kind: "trip", id, ownerId: trip.fundraiserId, isDemo: false, effectiveStatus: trip.status };
+}
+
 /**
  * Takes the row lock on the subject, then reads it, in the caller's
  * transaction. The lock is held until that transaction ends, so the state
@@ -345,14 +353,7 @@ export async function lockAndLoad(
     where: { id },
     select: { fundraiserId: true, status: true },
   });
-  if (!trip) return null;
-  return {
-    kind: "trip",
-    id,
-    ownerId: trip.fundraiserId,
-    isDemo: false,
-    effectiveStatus: trip.status,
-  };
+  return trip ? tripState(id, trip) : null;
 }
 
 /**
@@ -378,6 +379,19 @@ export async function lockAndLoadCampaignDrizzle(
     .from(campaignTable)
     .where(eq(campaignTable.id, id));
   return campaign ? campaignState(id, campaign, now) : null;
+}
+
+/** The Drizzle twin of `lockAndLoad` for a Volunteer Trip: the same row lock first, then the same read. */
+export async function lockAndLoadTripDrizzle(
+  tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+  id: string
+): Promise<Extract<SubjectState, { kind: "trip" }> | null> {
+  await tx.execute(sql`SELECT id FROM "VolunteerTrip" WHERE id = ${id} FOR UPDATE`);
+  const [trip] = await tx
+    .select({ fundraiserId: volunteerTripTable.fundraiserId, status: volunteerTripTable.status })
+    .from(volunteerTripTable)
+    .where(eq(volunteerTripTable.id, id));
+  return trip ? tripState(id, trip) : null;
 }
 
 /**
