@@ -1,7 +1,8 @@
-import { and, eq, inArray, isNotNull, sum, type SQL } from 'drizzle-orm';
-import type { DrizzleReader } from '@/db/reader';
-import { ledgerEntry } from '@/db/schema';
-import type { ManualContribution, Prisma, PrismaClient } from '@/generated/prisma/client';
+import { and, eq, inArray, isNotNull, sql, sum, type SQL } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
+import { campaign as campaignTable, ledgerEntry, manualContribution, program as programTable } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
 import {
   campaignBalance,
@@ -119,6 +120,11 @@ export {
   OwnSubjectConflictError,
 };
 
+type ManualContribution = typeof manualContribution.$inferSelect;
+
+/** How long each of these transactions may wait to start and may run. */
+const LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
+
 const MAX_PROOF_REFERENCE_LENGTH = 500;
 const MAX_NOTE_LENGTH = 1000;
 const MAX_REASON_LENGTH = 1000;
@@ -234,15 +240,18 @@ function cleanReason(value: unknown): string {
 }
 
 async function assertTargetExists(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   subject: ManualContributionSubject,
 ): Promise<void> {
   if (subject.type === 'campaign') {
-    const campaign = await tx.campaign.findUnique({ where: { id: subject.campaignId }, select: { id: true } });
+    const [campaign] = await tx
+      .select({ id: campaignTable.id })
+      .from(campaignTable)
+      .where(eq(campaignTable.id, subject.campaignId));
     if (!campaign) throw new ManualContributionNotFoundError(subject.campaignId);
     return;
   }
-  const program = await tx.program.findUnique({ where: { id: subject.programId }, select: { id: true } });
+  const [program] = await tx.select({ id: programTable.id }).from(programTable).where(eq(programTable.id, subject.programId));
   if (!program) throw new ManualContributionNotFoundError(subject.programId);
 }
 
@@ -270,7 +279,7 @@ function requireNotDemoCampaign(state: SubjectState): void {
  * must not be able to slip out from under the write.
  */
 export async function recordManualContribution(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   params: {
     target: ManualContributionTarget;
     amount: number;
@@ -297,8 +306,10 @@ export async function recordManualContribution(
     }
   }
 
-  return tx.manualContribution.create({
-    data: {
+  const now = new Date();
+  const [recorded] = await tx
+    .insert(manualContribution)
+    .values({
       amount: params.amount,
       campaignId: subject.type === 'campaign' ? subject.campaignId : null,
       programId: subject.type === 'program' ? subject.programId : null,
@@ -306,8 +317,11 @@ export async function recordManualContribution(
       note,
       recordedById: params.recordedById,
       status: 'PENDING',
-    },
-  });
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+  return recorded!;
 }
 
 /**
@@ -343,7 +357,7 @@ function subjectOf(
  * would be decoration.
  */
 async function lockTargetAndJudge(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   subject: ManualContributionSubject,
   actorId: string,
   sandbox: boolean,
@@ -364,8 +378,33 @@ async function lockTargetAndJudge(
     }
     return campaignBalance(tx, subject.campaignId, sandbox);
   }
-  await tx.$queryRaw`SELECT id FROM "Program" WHERE id = ${subject.programId} FOR UPDATE`;
+  await tx.execute(sql`SELECT id FROM "Program" WHERE id = ${subject.programId} FOR UPDATE`);
   return programBalance(tx, subject.programId, sandbox);
+}
+
+/** The row a command decides on, as it is now; refuses one that does not exist. */
+async function loadContribution(db: DrizzleReader, id: string): Promise<ManualContribution> {
+  const [row] = await db.select().from(manualContribution).where(eq(manualContribution.id, id));
+  if (!row) throw new ManualContributionNotFoundError(id);
+  return row;
+}
+
+/**
+ * Takes a contribution from one status to the next, only if it is still in the
+ * first: false when another decision committed in between.
+ */
+async function claim(
+  tx: DrizzleTransaction,
+  id: string,
+  from: ManualContribution['status'],
+  data: Partial<typeof manualContribution.$inferInsert>,
+): Promise<boolean> {
+  const claimed = await tx
+    .update(manualContribution)
+    .set(data)
+    .where(and(eq(manualContribution.id, id), eq(manualContribution.status, from)))
+    .returning({ id: manualContribution.id });
+  return claimed.length > 0;
 }
 
 /**
@@ -379,18 +418,13 @@ async function lockTargetAndJudge(
  * approval of the same row a no-op rather than a second credit.
  */
 export async function approveManualContribution(
-  prisma: PrismaClient,
+  db: Database,
   params: { manualContributionId: string; decidedById: string },
 ): Promise<ManualContribution> {
   const { manualContributionId, decidedById } = params;
 
-  await prisma.$transaction(async (tx) => {
-    const contribution = await tx.manualContribution.findUnique({
-      where: { id: manualContributionId },
-    });
-    if (!contribution) {
-      throw new ManualContributionNotFoundError(manualContributionId);
-    }
+  await transactionWithin(db, LIMITS, async (tx) => {
+    const contribution = await loadContribution(tx, manualContributionId);
 
     // The entire two-person rule, checked before any write: a self-approval
     // leaves the contribution completely untouched, because it is an error,
@@ -418,11 +452,12 @@ export async function approveManualContribution(
     const sandbox = currentSandboxStamp();
     await lockTargetAndJudge(tx, subject, decidedById, sandbox);
 
-    const claimed = await tx.manualContribution.updateMany({
-      where: { id: manualContributionId, status: 'PENDING' },
-      data: { status: 'APPROVED', decidedById, decidedAt: new Date() },
+    const claimed = await claim(tx, manualContributionId, 'PENDING', {
+      status: 'APPROVED',
+      decidedById,
+      decidedAt: new Date(),
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       // Another approval committed between the read above and this claim.
       throw new ManualContributionNotPendingError(
         'unknown (changed concurrently)',
@@ -452,14 +487,14 @@ export async function approveManualContribution(
     // Test money never touches the live counter (Campaign.collectedAmount is
     // public progress, and a sandbox contribution is not a real one).
     if (subject.type === 'campaign' && !sandbox) {
-      await tx.campaign.update({
-        where: { id: subject.campaignId },
-        data: { collectedAmount: { increment: contribution.amount } },
-      });
+      await tx
+        .update(campaignTable)
+        .set({ collectedAmount: sql`${campaignTable.collectedAmount} + ${contribution.amount}` })
+        .where(eq(campaignTable.id, subject.campaignId));
     }
   });
 
-  return prisma.manualContribution.findUniqueOrThrow({ where: { id: manualContributionId } });
+  return loadContribution(db, manualContributionId);
 }
 
 /**
@@ -468,19 +503,14 @@ export async function approveManualContribution(
  * decision and this ledger's whole point is that decisions leave a trace.
  */
 export async function rejectManualContribution(
-  prisma: PrismaClient,
+  db: Database,
   params: { manualContributionId: string; decidedById: string; reason: string },
 ): Promise<ManualContribution> {
   const { manualContributionId, decidedById } = params;
   const reason = cleanReason(params.reason);
 
-  await prisma.$transaction(async (tx) => {
-    const contribution = await tx.manualContribution.findUnique({
-      where: { id: manualContributionId },
-    });
-    if (!contribution) {
-      throw new ManualContributionNotFoundError(manualContributionId);
-    }
+  await transactionWithin(db, LIMITS, async (tx) => {
+    const contribution = await loadContribution(tx, manualContributionId);
     if (contribution.recordedById === decidedById) {
       throw new SelfApprovalError('Manual Contribution');
     }
@@ -488,16 +518,18 @@ export async function rejectManualContribution(
       throw new ManualContributionNotPendingError(contribution.status);
     }
 
-    const claimed = await tx.manualContribution.updateMany({
-      where: { id: manualContributionId, status: 'PENDING' },
-      data: { status: 'REJECTED', decidedById, decidedAt: new Date(), decisionReason: reason },
+    const claimed = await claim(tx, manualContributionId, 'PENDING', {
+      status: 'REJECTED',
+      decidedById,
+      decidedAt: new Date(),
+      decisionReason: reason,
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new ManualContributionNotPendingError('unknown (changed concurrently)', 'lost the race');
     }
   });
 
-  return prisma.manualContribution.findUniqueOrThrow({ where: { id: manualContributionId } });
+  return loadContribution(db, manualContributionId);
 }
 
 /**
@@ -516,19 +548,14 @@ export async function rejectManualContribution(
  * move money in or out of it while wearing the ADMIN hat.
  */
 export async function reverseManualContribution(
-  prisma: PrismaClient,
+  db: Database,
   params: { manualContributionId: string; reversedById: string; reason: string },
 ): Promise<ManualContribution> {
   const { manualContributionId, reversedById } = params;
   const reason = cleanReason(params.reason);
 
-  await prisma.$transaction(async (tx) => {
-    const contribution = await tx.manualContribution.findUnique({
-      where: { id: manualContributionId },
-    });
-    if (!contribution) {
-      throw new ManualContributionNotFoundError(manualContributionId);
-    }
+  await transactionWithin(db, LIMITS, async (tx) => {
+    const contribution = await loadContribution(tx, manualContributionId);
     // Status first: a contribution that is not APPROVED has nothing to take
     // back, whoever asks, and that is the more basic thing to tell an Admin
     // than who they are (UAT round 2: the recorder reversing a still-pending
@@ -556,10 +583,11 @@ export async function reverseManualContribution(
     const subject = subjectOf(contribution);
     // The mode it was booked in, read off its own entries: the marker may have
     // changed since, and a reversal must come out of the pool the money went in.
-    const booked = await tx.ledgerEntry.findFirst({
-      where: { transactionId: `manual-contribution-${contribution.id}` },
-      select: { sandbox: true },
-    });
+    const [booked] = await tx
+      .select({ sandbox: ledgerEntry.sandbox })
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.transactionId, `manual-contribution-${contribution.id}`))
+      .limit(1);
     const sandbox = booked ? sandboxModeOf(booked) : false;
     const balance = await lockTargetAndJudge(tx, subject, reversedById, sandbox);
 
@@ -570,11 +598,13 @@ export async function reverseManualContribution(
       throw new ManualContributionAlreadySpentError(contribution.amount, balance);
     }
 
-    const claimed = await tx.manualContribution.updateMany({
-      where: { id: manualContributionId, status: 'APPROVED' },
-      data: { status: 'REVERSED', reversedById, reversedAt: new Date(), decisionReason: reason },
+    const claimed = await claim(tx, manualContributionId, 'APPROVED', {
+      status: 'REVERSED',
+      reversedById,
+      reversedAt: new Date(),
+      decisionReason: reason,
     });
-    if (claimed.count === 0) {
+    if (!claimed) {
       throw new ManualContributionNotApprovedError('unknown (changed concurrently)');
     }
 
@@ -591,14 +621,14 @@ export async function reverseManualContribution(
     );
 
     if (subject.type === 'campaign' && !sandbox) {
-      await tx.campaign.update({
-        where: { id: subject.campaignId },
-        data: { collectedAmount: { decrement: contribution.amount } },
-      });
+      await tx
+        .update(campaignTable)
+        .set({ collectedAmount: sql`${campaignTable.collectedAmount} - ${contribution.amount}` })
+        .where(eq(campaignTable.id, subject.campaignId));
     }
   });
 
-  return prisma.manualContribution.findUniqueOrThrow({ where: { id: manualContributionId } });
+  return loadContribution(db, manualContributionId);
 }
 
 /**

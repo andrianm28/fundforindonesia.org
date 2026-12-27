@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { and, asc, count, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { db } from '@/db';
+import { bankAccount, campaign as campaignTable, document, payout as payoutTable, payoutBalanceCheck } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { getServerSession } from '@/lib/auth';
 import { refuseUnlessFundraiser } from '@/lib/refusal-response';
 import { PRIVATE_CACHE_CONTROL } from '@/lib/campaign-visibility-route';
@@ -57,15 +60,21 @@ export async function GET(_request: Request, context: RouteContext) {
   }
   const userId = session.user.id as string;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      creatorId: campaignTable.creatorId,
+      isDemo: campaignTable.isDemo,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+    })
+    .from(campaignTable)
     // lifecycleStatus and deadline because the response carries the Campaign's
     // EFFECTIVE status (effectiveStatus below), which is what the screen needs
     // in order to decide whether a Payout may be asked for at all. Without it
     // the form is offered on a Suspended or Cancelled Campaign and the
     // Fundraiser only learns from the refusal.
-    select: { id: true, creatorId: true, isDemo: true, lifecycleStatus: true, deadline: true },
-  });
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
@@ -78,19 +87,23 @@ export async function GET(_request: Request, context: RouteContext) {
   // real money only. The answer says which (`sandbox`), so the screen can label
   // every figure UJI instead of passing it off as real.
   const sandbox = currentSandboxStamp();
-  const [escrowHold, available, payouts] = await prisma.$transaction(async (tx) =>
-    Promise.all([
-      escrowBalance(tx, campaign.id, sandbox),
-      campaignBalance(tx, campaign.id, sandbox),
+  // Prisma's defaults for an interactive transaction. One connection, so the
+  // reads run one after another.
+  const [escrowHold, available, payouts] = await transactionWithin(
+    db,
+    { maxWaitMs: 2_000, timeoutMs: 5_000 },
+    async (tx) => [
+      await escrowBalance(tx, campaign.id, sandbox),
+      await campaignBalance(tx, campaign.id, sandbox),
 
       // Every status, not only the COMPLETED ones the public Campaign page
       // shows (./api/campaigns/[slug]/disbursements). FFI-07 requires the
       // Fundraiser to see where their Payout stands throughout, and "menunggu
       // persetujuan Admin" is the state they spend the most time in. Scoped
       // to this Campaign alone, so one Fundraiser never sees another's.
-      tx.payout.findMany({
-        where: { campaignId: campaign.id, sandbox },
-        select: {
+      await tx.query.payout.findMany({
+        where: and(eq(payoutTable.campaignId, campaign.id), eq(payoutTable.sandbox, sandbox)),
+        columns: {
           id: true,
           amount: true,
           description: true,
@@ -99,28 +112,30 @@ export async function GET(_request: Request, context: RouteContext) {
           // (shown while REVISION_REQUESTED), and the papers attached so far.
           supportingNote: true,
           revisionReason: true,
-          documents: {
-            select: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
-            orderBy: { uploadedAt: 'asc' },
-          },
           createdAt: true,
           approvedAt: true,
           completedAt: true,
+        },
+        with: {
+          documents: {
+            columns: { id: true, label: true, contentType: true, sizeBytes: true, uploadedAt: true },
+            orderBy: asc(document.uploadedAt),
+          },
           // Ticket 22 (PRD FFI-07a): only its id and whether it was marked
           // disputed are needed to compute usageReportStatus below -- never
           // the report's own content, which this Fundraiser already wrote
           // and can read on the public Campaign page.
-          usageReport: { select: { id: true, disputedAt: true } },
+          usageReports: { columns: { id: true, disputedAt: true } },
           // Ticket 30: only WHEN a DRAFT Payout was last checked, never the
           // provider or the balance itself -- owner decision 2026-09-28
           // says the Fundraiser sees "menunggu saldo penyedia, dicek
           // [tanggal]" and nothing about the figure a provider's dashboard
           // showed.
-          balanceChecks: { select: { checkedAt: true }, orderBy: { checkedAt: 'desc' }, take: 1 },
+          payoutBalanceChecks: { columns: { checkedAt: true }, orderBy: desc(payoutBalanceCheck.checkedAt), limit: 1 },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: desc(payoutTable.createdAt),
       }),
-    ]),
+    ] as const,
   );
 
   // Whether each COMPLETED Payout still blocks the next one from being
@@ -128,25 +143,28 @@ export async function GET(_request: Request, context: RouteContext) {
   // campaignBlockingUsageReport, which this mirrors read-only): 'missing' or
   // 'disputed' both block, 'submitted' does not. Null for a Payout that is
   // not yet COMPLETED -- the question does not apply to it yet.
-  const payoutsWithUsageReportStatus = payouts.map(({ usageReport, balanceChecks, ...payout }) => ({
-    ...payout,
-    usageReportStatus:
-      payout.status !== 'COMPLETED'
-        ? null
-        : !usageReport
-          ? ('missing' as const)
-          : usageReport.disputedAt
-            ? ('disputed' as const)
-            : ('submitted' as const),
-    // ticket 30: resolved the moment the Payout leaves DRAFT (owner decision
-    // 2026-09-28) -- an APPROVED or COMPLETED Payout shows its ordinary
-    // status instead, whatever its check history holds, so this is null for
-    // anything but a still-DRAFT Payout with at least one recorded check.
-    shortCheckedAt:
-      payout.status === 'DRAFT' && balanceChecks && balanceChecks.length > 0
-        ? balanceChecks[0].checkedAt.toISOString()
-        : null,
-  }));
+  const payoutsWithUsageReportStatus = payouts.map(({ usageReports, payoutBalanceChecks: balanceChecks, ...payout }) => {
+    const usageReport = usageReports[0];
+    return {
+      ...payout,
+      usageReportStatus:
+        payout.status !== 'COMPLETED'
+          ? null
+          : !usageReport
+            ? ('missing' as const)
+            : usageReport.disputedAt
+              ? ('disputed' as const)
+              : ('submitted' as const),
+      // ticket 30: resolved the moment the Payout leaves DRAFT (owner decision
+      // 2026-09-28) -- an APPROVED or COMPLETED Payout shows its ordinary
+      // status instead, whatever its check history holds, so this is null for
+      // anything but a still-DRAFT Payout with at least one recorded check.
+      shortCheckedAt:
+        payout.status === 'DRAFT' && balanceChecks && balanceChecks.length > 0
+          ? balanceChecks[0].checkedAt.toISOString()
+          : null,
+    };
+  });
 
   // The picker offers exactly what requestPayout will accept: this person's
   // own accounts, and only the verified ones. An account whose verification
@@ -160,11 +178,11 @@ export async function GET(_request: Request, context: RouteContext) {
   // entered the number themselves and do not need to read it back to recognise
   // their own account; the Admin who instructs the transfer decrypts it at
   // that point, which is the moment ADR 0012 already accounts for.
-  const bankAccounts = await prisma.bankAccount.findMany({
-    where: { ownerId: userId, verifiedAt: { not: null } },
-    select: { id: true, bankCode: true, accountName: true },
-    orderBy: { createdAt: 'asc' },
-  });
+  const bankAccounts = await db
+    .select({ id: bankAccount.id, bankCode: bankAccount.bankCode, accountName: bankAccount.accountName })
+    .from(bankAccount)
+    .where(and(eq(bankAccount.ownerId, userId), isNotNull(bankAccount.verifiedAt)))
+    .orderBy(asc(bankAccount.createdAt));
 
   // Ticket 17: the empty picker is one screen for two different people, and
   // today's sentence cannot tell them apart -- someone who has never added a
@@ -175,7 +193,12 @@ export async function GET(_request: Request, context: RouteContext) {
   // change, and the read would have no reader.
   const hasUnverifiedBankAccount =
     bankAccounts.length === 0
-      ? (await prisma.bankAccount.count({ where: { ownerId: userId, verifiedAt: null } })) > 0
+      ? (
+          await db
+            .select({ total: count() })
+            .from(bankAccount)
+            .where(and(eq(bankAccount.ownerId, userId), isNull(bankAccount.verifiedAt)))
+        )[0]!.total > 0
       : false;
 
   const response = NextResponse.json({

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { approveCampaignTransfer, rejectCampaignTransfer } from '@/lib/money/campaign-transfers';
 
@@ -33,11 +33,11 @@ export const POST = withHiddenAssignmentCheck(
 
     try {
       if (decision === 'approve') {
-        const transfer = await approveCampaignTransfer(prisma, { campaignTransferId: id, decidedById: actorId });
+        const transfer = await approveCampaignTransfer(db, { campaignTransferId: id, decidedById: actorId });
         return NextResponse.json({ transfer }, { status: 200 });
       }
       if (decision === 'reject') {
-        const transfer = await rejectCampaignTransfer(prisma, {
+        const transfer = await rejectCampaignTransfer(db, {
           campaignTransferId: id,
           decidedById: actorId,
           reason: reason as string,

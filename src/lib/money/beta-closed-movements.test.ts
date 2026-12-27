@@ -33,9 +33,9 @@ describe('Campaign Transfer in the beta', () => {
 describe('Provider Withdrawal in the beta', () => {
   it('is refused before the transaction opens, so nothing is posted', async () => {
     vi.stubEnv('BETA_SANDBOX', 'true');
-    const prisma = { $transaction: vi.fn() };
+    const db = { transaction: vi.fn() };
     await expect(
-      recordProviderWithdrawal(prisma as never, {
+      recordProviderWithdrawal(db as never, {
         provider: 'sumopod',
         reference: 'WD-1',
         destinationName: 'PT Jaya Korpora Prima',
@@ -46,6 +46,6 @@ describe('Provider Withdrawal in the beta', () => {
         recordedById: 'admin-1',
       } as never),
     ).rejects.toMatchObject({ message: expect.stringContaining('Beta') });
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
   });
 });

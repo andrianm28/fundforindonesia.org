@@ -184,13 +184,13 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const payout = await draftPayout(campaign, NET);
     const before = await pots();
 
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: payout.id,
       approvedById: await makeUser(),
       provider: 'sumopod',
       providerBalance: 10_000_000,
     });
-    await payouts.completePayout(prisma, { payoutId: payout.id, completedById: await makeUser(), ...proof });
+    await payouts.completePayout(reads.db, { payoutId: payout.id, completedById: await makeUser(), ...proof });
 
     const after = await pots();
     expect((after.sumopod ?? 0) - (before.sumopod ?? 0)).toBe(-NET);
@@ -206,9 +206,9 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     await seedPayment(campaign.id, 'mock');
     const payout = await draftPayout(campaign, NET);
     const approver = await makeUser();
-    await payouts.approvePayout(prisma, { payoutId: payout.id, approvedById: approver, provider: 'mock', providerBalance: 10_000_000 });
+    await payouts.approvePayout(reads.db, { payoutId: payout.id, approvedById: approver, provider: 'mock', providerBalance: 10_000_000 });
 
-    await payouts.failPayout(prisma, { payoutId: payout.id, failedById: await makeUser(), reason: 'Transfer ditolak' });
+    await payouts.failPayout(reads.db, { payoutId: payout.id, failedById: await makeUser(), reason: 'Transfer ditolak' });
 
     const legs = await prisma.ledgerEntry.findMany({ where: { payoutId: payout.id } });
     expect(legs.length).toBe(4);
@@ -302,8 +302,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     // Payout of 277_500 completes through sumopod; a full Refund of the first
     // sumopod Payment (300_000) completes through sumopod's Payment too.
     const payout = await draftPayout(campaign, 277_500);
-    await payouts.approvePayout(prisma, { payoutId: payout.id, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 10_000_000 });
-    await payouts.completePayout(prisma, { payoutId: payout.id, completedById: await makeUser(), ...proof });
+    await payouts.approvePayout(reads.db, { payoutId: payout.id, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 10_000_000 });
+    await payouts.completePayout(reads.db, { payoutId: payout.id, completedById: await makeUser(), ...proof });
     const requestedById = await makeUser();
     const refund = await prisma.$transaction((tx) =>
       refunds.createRefund(tx, {
@@ -359,7 +359,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     );
     const before = await pots();
 
-    await payouts.completePayout(prisma, { payoutId: draft.id, completedById: await makeUser(), ...proof });
+    await payouts.completePayout(reads.db, { payoutId: draft.id, completedById: await makeUser(), ...proof });
 
     const after = await pots();
     expect((after.UNNAMED ?? 0) - (before.UNNAMED ?? 0)).toBe(-NET);

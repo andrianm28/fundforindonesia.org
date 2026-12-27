@@ -13,23 +13,26 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => {
+vi.mock('@/db', async () => {
+  const { moneyDb } = await import('../../../../../tests/support/money-db-mock');
   const tx = {
     providerWithdrawal: { create: vi.fn() },
     partnerOrganisation: { findUnique: vi.fn() },
     ledgerEntry: { createMany: vi.fn() },
   };
-  return { prisma: { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) } };
+  const fake = { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) };
+  return { db: moneyDb(() => fake), fake };
 });
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+// @ts-expect-error the mock's own handle on its fakes
+import { fake } from '@/db';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockCreate = prisma.providerWithdrawal.create as unknown as Mock;
-const mockEntityFind = prisma.partnerOrganisation.findUnique as unknown as Mock;
-const mockCreateMany = prisma.ledgerEntry.createMany as unknown as Mock;
+const mockCreate = fake.providerWithdrawal.create as unknown as Mock;
+const mockEntityFind = fake.partnerOrganisation.findUnique as unknown as Mock;
+const mockCreateMany = fake.ledgerEntry.createMany as unknown as Mock;
 const URL = 'http://localhost:3000/api/admin/provider-withdrawals';
 
 const VALID = {

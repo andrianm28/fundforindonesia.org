@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 // A failed Guest Donor email is queued through the shared failure reporting
 // (PKS pemenuhan 05); the queue's database write is the seam, replaced here
-// because this file's Prisma is a hand-made fake.
+// because this file's database is a hand-made fake.
 const queued = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/mail/failed-queue', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/mail/failed-queue')>()),
@@ -28,6 +28,7 @@ import {
 } from './campaign-transfers';
 import { requireKindAndDeadlineEditable, KindImmutableError } from '../subject-guard';
 import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
+import { moneyDb, moneyTx } from '../../../tests/support/money-db-mock';
 
 /**
  * Campaign Transfer (prd-compliance 33; PRD §7.2; ADR 0015): a Suspended zakat
@@ -187,11 +188,12 @@ function makeTx(
   return { tx, state, rows, lockOrder, events, campaigns };
 }
 
-function makePrisma(tx: unknown, finalRow: Record<string, unknown> = transfer({ status: 'APPROVED' })) {
-  return {
+function makeDb(tx: unknown, finalRow: Record<string, unknown> = transfer({ status: 'APPROVED' })) {
+  const fake = {
     $transaction: vi.fn((cb: (client: unknown) => unknown) => cb(tx)),
     campaignTransfer: { findUniqueOrThrow: vi.fn().mockResolvedValue(finalRow) },
   };
+  return moneyDb(() => fake);
 }
 
 const REQUEST = {
@@ -206,7 +208,7 @@ describe('requestCampaignTransfer', () => {
     const { tx, rows } = makeTx();
     const before = rows.length;
 
-    const recorded = await requestCampaignTransfer(tx as never, REQUEST);
+    const recorded = await requestCampaignTransfer(moneyTx(tx), REQUEST);
 
     expect(recorded.status).toBe('PENDING');
     expect(tx.campaignTransfer.create).toHaveBeenCalledWith(
@@ -225,7 +227,7 @@ describe('requestCampaignTransfer', () => {
 
   it('refuses a source that is not Suspended', async () => {
     const { tx } = makeTx({ source: { lifecycleStatus: 'ACTIVE' } });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).rejects.toBeInstanceOf(
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).rejects.toBeInstanceOf(
       CampaignTransferSourceNotSuspendedError,
     );
     expect(tx.campaignTransfer.create).not.toHaveBeenCalled();
@@ -233,7 +235,7 @@ describe('requestCampaignTransfer', () => {
 
   it('refuses a Suspended source of Kind Donation: only zakat, wakaf and hibah are transferred', async () => {
     const { tx } = makeTx({ source: { kind: 'DONATION' }, target: { kind: 'DONATION' } });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).rejects.toBeInstanceOf(
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).rejects.toBeInstanceOf(
       CampaignTransferKindNotTransferableError,
     );
     expect(tx.campaignTransfer.create).not.toHaveBeenCalled();
@@ -250,7 +252,7 @@ describe('requestCampaignTransfer', () => {
     ['HIBAH', 'DONATION'],
   ])('refuses %s money going to a %s Campaign outright', async (sourceKind, targetKind) => {
     const { tx } = makeTx({ source: { kind: sourceKind }, target: { kind: targetKind } });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).rejects.toBeInstanceOf(CampaignTransferCrossKindError);
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).rejects.toBeInstanceOf(CampaignTransferCrossKindError);
     expect(tx.campaignTransfer.create).not.toHaveBeenCalled();
   });
 
@@ -259,7 +261,7 @@ describe('requestCampaignTransfer', () => {
       source: { kind: 'WAKAF', category: 'Wakaf Pendidikan' },
       target: { kind: 'WAKAF', category: 'Wakaf Kesehatan' },
     });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).rejects.toBeInstanceOf(
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).rejects.toBeInstanceOf(
       CampaignTransferCategoryMismatchError,
     );
   });
@@ -269,7 +271,7 @@ describe('requestCampaignTransfer', () => {
       source: { kind: 'WAKAF', category: 'Wakaf Pendidikan' },
       target: { kind: 'WAKAF', category: 'Wakaf Pendidikan' },
     });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).resolves.toMatchObject({ status: 'PENDING' });
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).resolves.toMatchObject({ status: 'PENDING' });
   });
 
   // Regression named in csr-and-hibah spec: a suspended hibah Campaign's
@@ -279,7 +281,7 @@ describe('requestCampaignTransfer', () => {
       source: { kind: 'HIBAH', category: 'Pendidikan' },
       target: { kind: 'HIBAH', category: 'Kesehatan' },
     });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).resolves.toMatchObject({
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).resolves.toMatchObject({
       status: 'PENDING',
       amount: 400_000,
     });
@@ -287,21 +289,21 @@ describe('requestCampaignTransfer', () => {
 
   it('does not require a category match for zakat', async () => {
     const { tx } = makeTx({ source: { category: 'A' }, target: { category: 'B' } });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).resolves.toMatchObject({ status: 'PENDING' });
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).resolves.toMatchObject({ status: 'PENDING' });
   });
 
   it('refuses the source itself, a Demo target and a target that is not Active', async () => {
     const same = makeTx();
     await expect(
-      requestCampaignTransfer(same.tx as never, { ...REQUEST, targetId: SOURCE }),
+      requestCampaignTransfer(moneyTx(same.tx), { ...REQUEST, targetId: SOURCE }),
     ).rejects.toMatchObject({ reason: 'same_campaign' });
 
     const demo = makeTx({ target: { isDemo: true } });
-    await expect(requestCampaignTransfer(demo.tx as never, REQUEST)).rejects.toMatchObject({ reason: 'demo' });
+    await expect(requestCampaignTransfer(moneyTx(demo.tx), REQUEST)).rejects.toMatchObject({ reason: 'demo' });
 
     for (const lifecycleStatus of ['SUSPENDED', 'CANCELLED', 'EXPIRED', 'COMPLETED', 'DRAFT']) {
       const t = makeTx({ target: { lifecycleStatus } });
-      await expect(requestCampaignTransfer(t.tx as never, REQUEST)).rejects.toBeInstanceOf(
+      await expect(requestCampaignTransfer(moneyTx(t.tx), REQUEST)).rejects.toBeInstanceOf(
         CampaignTransferTargetNotEligibleError,
       );
     }
@@ -309,7 +311,7 @@ describe('requestCampaignTransfer', () => {
 
   it('refuses a Demo source', async () => {
     const { tx } = makeTx({ source: { isDemo: true } });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).rejects.toBeInstanceOf(DemoCampaignError);
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).rejects.toBeInstanceOf(DemoCampaignError);
   });
 
   it('takes the whole withdrawable balance as the amount, ignoring any amount smuggled into the params', async () => {
@@ -320,13 +322,13 @@ describe('requestCampaignTransfer', () => {
         { account: 'FROZEN_BALANCE', direction: 'CREDIT', amount: 120_000 },
       ],
     });
-    const recorded = await requestCampaignTransfer(tx as never, { ...REQUEST, amount: 1 } as never);
+    const recorded = await requestCampaignTransfer(moneyTx(tx), { ...REQUEST, amount: 1 } as never);
     expect(recorded.amount).toBe(750_000);
   });
 
   it('refuses a source with no withdrawable balance, and a missing reason', async () => {
     const empty = makeTx({ sourceBalance: 0, extraRows: [{ account: 'ESCROW_HOLD', direction: 'CREDIT', amount: 500_000 }] });
-    await expect(requestCampaignTransfer(empty.tx as never, REQUEST)).rejects.toBeInstanceOf(InsufficientBalanceError);
+    await expect(requestCampaignTransfer(moneyTx(empty.tx), REQUEST)).rejects.toBeInstanceOf(InsufficientBalanceError);
     expect(empty.tx.campaignTransfer.create).not.toHaveBeenCalled();
 
     await expect(
@@ -337,7 +339,7 @@ describe('requestCampaignTransfer', () => {
   it('allows a follow-up request after an APPROVED transfer from the same source', async () => {
     // Escrow Hold that matured since moves by a new transfer under the same rules.
     const { tx } = makeTx({ sourceBalance: 90_000 });
-    await expect(requestCampaignTransfer(tx as never, REQUEST)).resolves.toMatchObject({
+    await expect(requestCampaignTransfer(moneyTx(tx), REQUEST)).resolves.toMatchObject({
       status: 'PENDING',
       amount: 90_000,
     });
@@ -348,17 +350,17 @@ describe('requestCampaignTransfer', () => {
   it('refuses an Admin who is the Fundraiser of either Campaign', async () => {
     const onSource = makeTx();
     await expect(
-      requestCampaignTransfer(onSource.tx as never, { ...REQUEST, requestedById: 'fundraiser-x' }),
+      requestCampaignTransfer(moneyTx(onSource.tx), { ...REQUEST, requestedById: 'fundraiser-x' }),
     ).rejects.toBeInstanceOf(OwnSubjectConflictError);
     const onTarget = makeTx();
     await expect(
-      requestCampaignTransfer(onTarget.tx as never, { ...REQUEST, requestedById: 'fundraiser-y' }),
+      requestCampaignTransfer(moneyTx(onTarget.tx), { ...REQUEST, requestedById: 'fundraiser-y' }),
     ).rejects.toBeInstanceOf(OwnSubjectConflictError);
   });
 
   it('locks both Campaigns in id order whichever is the source', async () => {
     const { tx, lockOrder } = makeTx();
-    await requestCampaignTransfer(tx as never, REQUEST);
+    await requestCampaignTransfer(moneyTx(tx), REQUEST);
     expect(lockOrder).toEqual([TARGET, SOURCE]);
   });
 });
@@ -370,8 +372,8 @@ describe('approveCampaignTransfer', () => {
       target: { kind: 'HIBAH', title: 'Hibah Tujuan', slug: 'hibah-tujuan' },
       donors: [{ donorId: 'donor-1' }],
     });
-    const prisma = makePrisma(tx);
-    await approveCampaignTransfer(prisma as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    const db = makeDb(tx);
+    await approveCampaignTransfer(db as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
 
     const posted = rows.filter((r) => r.transactionId === 'campaign-transfer-ct-1');
     expect(posted).toHaveLength(2);
@@ -384,12 +386,12 @@ describe('approveCampaignTransfer', () => {
   it('refuses a hibah approval by the requester, and when the balance changed since the request', async () => {
     const self = makeTx({ source: { kind: 'HIBAH' }, target: { kind: 'HIBAH' } });
     await expect(
-      approveCampaignTransfer(makePrisma(self.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-1' }),
+      approveCampaignTransfer(makeDb(self.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-1' }),
     ).rejects.toBeInstanceOf(SelfApprovalError);
 
     const changed = makeTx({ source: { kind: 'HIBAH' }, target: { kind: 'HIBAH' }, sourceBalance: 350_000 });
     await expect(
-      approveCampaignTransfer(makePrisma(changed.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(changed.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferBalanceChangedError);
     expect(changed.rows.filter((r) => r.transactionId.startsWith('campaign-transfer-'))).toHaveLength(0);
   });
@@ -397,7 +399,7 @@ describe('approveCampaignTransfer', () => {
   it('re-judges the Kind at approval: a hibah request whose target became zakat moves nothing', async () => {
     const { tx, rows } = makeTx({ source: { kind: 'HIBAH' }, target: { kind: 'ZAKAT' } });
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferCrossKindError);
     expect(rows.filter((r) => r.transactionId.startsWith('campaign-transfer-'))).toHaveLength(0);
   });
@@ -406,7 +408,7 @@ describe('approveCampaignTransfer', () => {
     const { tx, rows } = makeTx();
     const before = rows.length;
 
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
 
     const posted = rows.slice(before);
     expect(posted).toHaveLength(2);
@@ -422,7 +424,7 @@ describe('approveCampaignTransfer', () => {
 
   it('records the approver and never touches a stored balance column', async () => {
     const { tx, state } = makeTx();
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
     expect(state).toMatchObject({ status: 'APPROVED', decidedById: 'admin-2' });
     expect((tx.campaign as Record<string, unknown>).update).toBeUndefined();
   });
@@ -431,7 +433,7 @@ describe('approveCampaignTransfer', () => {
     const { tx, rows, state } = makeTx();
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-1' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-1' }),
     ).rejects.toBeInstanceOf(SelfApprovalError);
     expect(rows.length).toBe(before);
     expect(state?.status).toBe('PENDING');
@@ -439,7 +441,7 @@ describe('approveCampaignTransfer', () => {
 
   it('locks both Campaigns in id order, before it reads the balance or writes anything', async () => {
     const { tx, lockOrder, events } = makeTx();
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
     expect(lockOrder).toEqual([TARGET, SOURCE]);
     expect(events.indexOf(`lock:${SOURCE}`)).toBeLessThan(events.indexOf('post'));
   });
@@ -448,7 +450,7 @@ describe('approveCampaignTransfer', () => {
     const { tx, rows } = makeTx({ source: { lifecycleStatus: 'ACTIVE' } });
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferSourceNotSuspendedError);
     expect(rows.length).toBe(before);
   });
@@ -458,7 +460,7 @@ describe('approveCampaignTransfer', () => {
       const { tx, rows, state } = makeTx({ sourceBalance });
       const before = rows.length;
       await expect(
-        approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+        approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
       ).rejects.toBeInstanceOf(CampaignTransferBalanceChangedError);
       expect(rows.length).toBe(before);
       expect(state?.status).toBe('PENDING');
@@ -469,7 +471,7 @@ describe('approveCampaignTransfer', () => {
     const { tx, rows } = makeTx({ sourceBalance: 0 });
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferBalanceChangedError);
     expect(rows.length).toBe(before);
   });
@@ -485,7 +487,7 @@ describe('approveCampaignTransfer', () => {
       ],
     });
     const before = rows.length;
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-2', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-2', decidedById: 'admin-2' });
     const posted = rows.slice(before);
     expect(posted.reduce((n, r) => n + (r.direction === 'DEBIT' ? r.amount : 0), 0)).toBe(80_000);
   });
@@ -494,7 +496,7 @@ describe('approveCampaignTransfer', () => {
     const { tx, rows } = makeTx({ target: { kind: 'WAKAF' } });
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferCrossKindError);
     expect(rows.length).toBe(before);
   });
@@ -513,7 +515,7 @@ describe('approveCampaignTransfer', () => {
         .filter((r) => r.account === account && r.campaignId === campaignId)
         .reduce((n, r) => n + (r.direction === 'CREDIT' ? r.amount : -r.amount), 0);
 
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
 
     expect(net('CAMPAIGN_BALANCE', SOURCE)).toBe(0);
     expect(net('CAMPAIGN_BALANCE', TARGET)).toBe(1_000_000);
@@ -535,7 +537,7 @@ describe('approveCampaignTransfer', () => {
       extraRows: [{ account: 'ESCROW_HOLD', direction: 'CREDIT', amount: 900_000 }],
     });
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferBalanceChangedError);
   });
 
@@ -549,7 +551,7 @@ describe('approveCampaignTransfer', () => {
     campaigns[TARGET].kind = 'WAKAF';
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferCrossKindError);
     expect(rows.length).toBe(before);
   });
@@ -562,7 +564,7 @@ describe('approveCampaignTransfer', () => {
     campaigns[TARGET].category = 'Wakaf Kesehatan';
     const before = rows.length;
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferCategoryMismatchError);
     expect(rows.length).toBe(before);
   });
@@ -570,37 +572,37 @@ describe('approveCampaignTransfer', () => {
   it('refuses an Admin who is the Fundraiser of either Campaign', async () => {
     const { tx } = makeTx();
     await expect(
-      approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'fundraiser-y' }),
+      approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'fundraiser-y' }),
     ).rejects.toBeInstanceOf(OwnSubjectConflictError);
   });
 
   it('refuses a missing transfer and one that is no longer PENDING', async () => {
     const missing = makeTx({ row: null });
     await expect(
-      approveCampaignTransfer(makePrisma(missing.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(missing.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferNotFoundError);
 
     const decided = makeTx({ row: transfer({ status: 'APPROVED', decidedById: 'admin-9' }) });
     await expect(
-      approveCampaignTransfer(makePrisma(decided.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
+      approveCampaignTransfer(makeDb(decided.tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' }),
     ).rejects.toBeInstanceOf(CampaignTransferNotPendingError);
     expect(decided.rows.filter((r) => r.campaignTransferId)).toEqual([]);
   });
 
   it('is claimed once: a second approval posts nothing', async () => {
     const { tx, rows } = makeTx();
-    const prisma = makePrisma(tx);
-    await approveCampaignTransfer(prisma as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    const db = makeDb(tx);
+    await approveCampaignTransfer(db as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
     const after = rows.length;
     await expect(
-      approveCampaignTransfer(prisma as never, { campaignTransferId: 'ct-1', decidedById: 'admin-3' }),
+      approveCampaignTransfer(db as never, { campaignTransferId: 'ct-1', decidedById: 'admin-3' }),
     ).rejects.toBeInstanceOf(CampaignTransferNotPendingError);
     expect(rows.length).toBe(after);
   });
 
   it('tells every registered Donor of the source where the money went, and both Fundraisers, in the same transaction', async () => {
     const { tx, events } = makeTx({ donors: [{ donorId: 'donor-1' }, { donorId: 'donor-2' }] });
-    await approveCampaignTransfer(makePrisma(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
+    await approveCampaignTransfer(makeDb(tx) as never, { campaignTransferId: 'ct-1', decidedById: 'admin-2' });
 
     expect(tx.notification.createMany).toHaveBeenCalledTimes(1);
     const { data } = tx.notification.createMany.mock.calls[0][0] as {
@@ -624,7 +626,7 @@ describe('approveCampaignTransfer', () => {
     });
     const send = vi.fn().mockResolvedValue(undefined);
     await approveCampaignTransfer(
-      makePrisma(tx) as never,
+      makeDb(tx) as never,
       { campaignTransferId: 'ct-1', decidedById: 'admin-2' },
       { mailer: { name: 'test', send }, readGuestEmail: (row) => (row.guestEmailCiphertext ? 'tamu@example.com' : null) },
     );
@@ -639,7 +641,7 @@ describe('approveCampaignTransfer', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await expect(
       approveCampaignTransfer(
-        makePrisma(tx) as never,
+        makeDb(tx) as never,
         { campaignTransferId: 'ct-1', decidedById: 'admin-2' },
         { mailer: { name: 'test', send }, readGuestEmail: () => 'tamu@example.com' },
       ),
@@ -654,7 +656,7 @@ describe('approveCampaignTransfer', () => {
     const send = vi.fn().mockRejectedValue(new Error('smtp down'));
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await approveCampaignTransfer(
-      makePrisma(tx) as never,
+      makeDb(tx) as never,
       { campaignTransferId: 'ct-1', decidedById: 'admin-2' },
       { mailer: { name: 'test', send }, readGuestEmail: () => 'tamu@example.com' },
     );
@@ -671,7 +673,7 @@ describe('rejectCampaignTransfer', () => {
   it('declines with a reason and posts nothing', async () => {
     const { tx, rows, state } = makeTx();
     const before = rows.length;
-    await rejectCampaignTransfer(makePrisma(tx) as never, {
+    await rejectCampaignTransfer(makeDb(tx) as never, {
       campaignTransferId: 'ct-1',
       decidedById: 'admin-2',
       reason: 'Campaign tujuan belum diverifikasi',
@@ -683,7 +685,7 @@ describe('rejectCampaignTransfer', () => {
   it('applies the same two-person rule and requires a reason', async () => {
     const own = makeTx();
     await expect(
-      rejectCampaignTransfer(makePrisma(own.tx) as never, {
+      rejectCampaignTransfer(makeDb(own.tx) as never, {
         campaignTransferId: 'ct-1',
         decidedById: 'admin-1',
         reason: 'x',
@@ -692,7 +694,7 @@ describe('rejectCampaignTransfer', () => {
 
     const blank = makeTx();
     await expect(
-      rejectCampaignTransfer(makePrisma(blank.tx) as never, {
+      rejectCampaignTransfer(makeDb(blank.tx) as never, {
         campaignTransferId: 'ct-1',
         decidedById: 'admin-2',
         reason: ' ',

@@ -193,7 +193,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     expect(swept.releasedCount).toBe(2);
 
     const recorder = await makeUser();
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { campaignId },
         amount: MANUAL,
@@ -201,7 +201,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
         recordedById: recorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: await makeUser() });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: await makeUser() });
 
     for (const amount of [REFUND_APPROVED, REFUND_PENDING]) {
       const requestedById = await makeUser();
@@ -229,10 +229,10 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
         verifiedAt: new Date(),
       },
     });
-    const draft = await prisma.$transaction((tx) =>
+    const draft = await reads.db.transaction((tx) =>
       payouts.requestPayout(tx, { subject, requestedById: ownerId, bankAccountId: bankAccount.id, amount: PAYOUT, description: 'uji' }),
     );
-    await payouts.approvePayout(prisma, {
+    await payouts.approvePayout(reads.db, {
       payoutId: draft.id,
       approvedById: await makeUser(),
       provider: 'sumopod',
@@ -338,12 +338,12 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
       },
     });
     const programRecorder = await makeUser();
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await reads.db.transaction((tx) =>
       manual.recordManualContribution(tx, {
         target: { programId: program.id }, amount: 70_000, proofReference: `MCP-${program.id}`, recordedById: programRecorder,
       }),
     );
-    await manual.approveManualContribution(prisma, { manualContributionId: contribution.id, decidedById: await makeUser() });
+    await manual.approveManualContribution(reads.db, { manualContributionId: contribution.id, decidedById: await makeUser() });
     await moveCampaignEntriesTo(a.campaignId, new Date('2027-01-15T05:00:00Z'));
     await prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('ALTER TABLE "LedgerEntry" DISABLE TRIGGER "LedgerEntry_append_only"');

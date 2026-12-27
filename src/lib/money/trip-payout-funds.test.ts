@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Prisma } from '@/generated/prisma/client';
+import type { DrizzleTransaction } from '@/db/reader';
 import { tripHeldBalance } from './trip-payout-funds';
 
-/** A transaction client whose raw query answers `held` with whatever the test hands it. */
-function txReturning(held: unknown): Prisma.TransactionClient {
-  const client = { $queryRaw: async () => [{ held }] };
-  return client as unknown as Prisma.TransactionClient;
+/** A transaction whose raw query answers `held` with whatever the test hands it. */
+function txReturning(held: unknown): DrizzleTransaction {
+  const client = { execute: async () => ({ rows: [{ held }] }) };
+  return client as unknown as DrizzleTransaction;
 }
 
 describe('tripHeldBalance (ticket 49)', () => {

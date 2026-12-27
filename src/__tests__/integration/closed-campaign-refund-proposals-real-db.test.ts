@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Refund proposals for a closed Campaign, against a REAL Postgres
@@ -35,6 +37,8 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
 
   const databaseName = `closed_refunds_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the escrow sweep runs on, over the same database. */
+  let drizzle: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let escrow: typeof import('@/lib/money/escrow');
   let proposals: typeof import('@/lib/money/campaign-refund-proposals');
@@ -62,6 +66,8 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    drizzle = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: drizzle.db }));
     ledger = await import('@/lib/money/ledger');
     escrow = await import('@/lib/money/escrow');
     proposals = await import('@/lib/money/campaign-refund-proposals');
@@ -70,6 +76,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(drizzle?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

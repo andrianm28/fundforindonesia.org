@@ -1,4 +1,8 @@
-import type { Payout, Prisma, PrismaClient, UsageReport } from '@/generated/prisma/client';
+import { and, asc, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleTransaction } from '@/db/reader';
+import { payout as payoutTable, usageReport as usageReportTable } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { lockAndLoad, requireNotOwnerAsAdmin } from '@/lib/subject-guard';
 import { PayoutNotFoundError } from '@/lib/money/errors';
 import type { LedgerSubject } from '@/lib/money/ledger';
@@ -24,6 +28,11 @@ import {
  * of a Trip subject, and `requestPayout` (@/lib/money/payouts.ts) only calls
  * it for `subject.type === 'campaign'`.
  */
+
+type UsageReport = typeof usageReportTable.$inferSelect;
+
+/** Prisma's defaults for an interactive transaction. */
+const TRANSACTION_LIMITS = { maxWaitMs: 2_000, timeoutMs: 5_000 };
 
 export interface UsageReportLineItem {
   label: string;
@@ -80,16 +89,14 @@ export interface SubmitUsageReportParams {
  * this function owns is the Payout's own status, the one-report-per-Payout
  * rule, and the shape and arithmetic of the report.
  *
- * `prisma.$transaction` wraps the whole read-then-write so a second
- * submission racing in cannot both pass the `usageReport` check: the schema's
- * own `UsageReport.payoutId @unique` is the backstop if it ever did, and
- * would surface as a Prisma unique-constraint error rather than this typed
- * one -- acceptable because that only happens if two requests interleave
- * inside the same transaction's read/write gap, which Postgres's default
- * isolation does not allow for a row this function itself just read.
+ * The read and the write share one transaction, but that does not serialise two
+ * submissions: under Postgres's default READ COMMITTED both can read no report
+ * and both go on to insert. The unique index on `UsageReport.payoutId` is what
+ * keeps it to one; the second gets that unique violation, not the typed
+ * UsageReportAlreadyExistsError.
  */
 export async function submitUsageReport(
-  prisma: PrismaClient,
+  db: Database,
   params: SubmitUsageReportParams,
 ): Promise<UsageReport> {
   const { payoutId, submittedById, narrative, lineItems, beneficiaryCount, photos } = params;
@@ -116,8 +123,17 @@ export async function submitUsageReport(
     throw new UsageReportInvalidError('Jumlah penerima manfaat harus bilangan bulat minimal 1.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({ where: { id: payoutId }, include: { usageReport: true } });
+  return transactionWithin(db, TRANSACTION_LIMITS, async (tx) => {
+    const [payout] = await tx
+      .select({
+        status: payoutTable.status,
+        amount: payoutTable.amount,
+        sandbox: payoutTable.sandbox,
+        usageReport: { id: usageReportTable.id },
+      })
+      .from(payoutTable)
+      .leftJoin(usageReportTable, eq(usageReportTable.payoutId, payoutTable.id))
+      .where(eq(payoutTable.id, payoutId));
     if (!payout) {
       throw new PayoutNotFoundError(payoutId);
     }
@@ -136,8 +152,9 @@ export async function submitUsageReport(
 
     validateLineItems(lineItems, payout.amount);
 
-    return tx.usageReport.create({
-      data: {
+    const [report] = await tx
+      .insert(usageReportTable)
+      .values({
         payoutId,
         narrative: narrative.trim(),
         lineItems: lineItems.map((item) => ({ label: item.label.trim(), amount: item.amount })),
@@ -147,8 +164,10 @@ export async function submitUsageReport(
         // The Payout's own mode (ticket 94): a Usage Report on test money is a
         // test report, labelled UJI wherever it shows and left out of Impact.
         sandbox: sandboxModeOf(payout),
-      },
-    });
+        createdAt: new Date(),
+      })
+      .returning();
+    return report!;
   });
 }
 
@@ -173,7 +192,7 @@ export interface DisputeUsageReportParams {
  * locked, current owner, not a stale one.
  */
 export async function disputeUsageReport(
-  prisma: PrismaClient,
+  db: Database,
   params: DisputeUsageReportParams,
 ): Promise<UsageReport> {
   const { usageReportId, disputedById, reason } = params;
@@ -182,11 +201,15 @@ export async function disputeUsageReport(
     throw new UsageReportInvalidError('Alasan dipertanyakan harus diisi.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const report = await tx.usageReport.findUnique({
-      where: { id: usageReportId },
-      include: { payout: { select: { campaignId: true, volunteerTripId: true } } },
-    });
+  return transactionWithin(db, TRANSACTION_LIMITS, async (tx) => {
+    const [report] = await tx
+      .select({
+        disputedAt: usageReportTable.disputedAt,
+        payout: { campaignId: payoutTable.campaignId, volunteerTripId: payoutTable.volunteerTripId },
+      })
+      .from(usageReportTable)
+      .innerJoin(payoutTable, eq(payoutTable.id, usageReportTable.payoutId))
+      .where(eq(usageReportTable.id, usageReportId));
     if (!report) {
       throw new UsageReportNotFoundError();
     }
@@ -200,14 +223,16 @@ export async function disputeUsageReport(
     const state = await lockAndLoad(tx, subject, new Date());
     if (state) requireNotOwnerAsAdmin(state, disputedById);
 
-    return tx.usageReport.update({
-      where: { id: usageReportId },
-      data: {
+    const [disputed] = await tx
+      .update(usageReportTable)
+      .set({
         disputedAt: new Date(),
         disputedReason: reason.trim(),
         disputedById,
-      },
-    });
+      })
+      .where(eq(usageReportTable.id, usageReportId))
+      .returning();
+    return disputed!;
   });
 }
 
@@ -224,19 +249,25 @@ export async function disputeUsageReport(
  * only as current as the lock protecting it.
  */
 export async function campaignBlockingUsageReport(
-  tx: Prisma.TransactionClient,
+  tx: DrizzleTransaction,
   campaignId: string,
   sandbox = false,
-): Promise<Payout | null> {
+): Promise<{ id: string } | null> {
   // Only Payouts of the same mode block: a simulated Payout's missing report
   // must not stop a real one, and a real one's must not stop a simulation.
-  return tx.payout.findFirst({
-    where: {
-      campaignId,
-      sandbox,
-      status: 'COMPLETED',
-      OR: [{ usageReport: null }, { usageReport: { disputedAt: { not: null } } }],
-    },
-    orderBy: { completedAt: 'asc' },
-  });
+  const [blocking] = await tx
+    .select({ id: payoutTable.id })
+    .from(payoutTable)
+    .leftJoin(usageReportTable, eq(usageReportTable.payoutId, payoutTable.id))
+    .where(
+      and(
+        eq(payoutTable.campaignId, campaignId),
+        eq(payoutTable.sandbox, sandbox),
+        eq(payoutTable.status, 'COMPLETED'),
+        or(isNull(usageReportTable.id), isNotNull(usageReportTable.disputedAt)),
+      ),
+    )
+    .orderBy(asc(payoutTable.completedAt))
+    .limit(1);
+  return blocking ?? null;
 }

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable, payout as payoutTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -36,15 +38,15 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
   const session = await getServerSession();
   const approvedById = session!.user!.id as string;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) {
     return NextResponse.json({ error: 'Campaign tidak ditemukan' }, { status: 404 });
   }
 
-  const payout = await prisma.payout.findUnique({ where: { id }, select: { campaignId: true } });
+  const [payout] = await db.select({ campaignId: payoutTable.campaignId }).from(payoutTable).where(eq(payoutTable.id, id));
   if (!payout || payout.campaignId !== campaign.id) {
     return NextResponse.json({ error: 'Payout tidak ditemukan' }, { status: 404 });
   }
@@ -59,7 +61,7 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
     // instructs a provider -- a second admin performs the withdrawal by hand
     // and marks the payout completed with proof. See ADR 0006 and the doc
     // comment on approvePayout.
-    const updated = await approvePayout(prisma, {
+    const updated = await approvePayout(db, {
       payoutId: id,
       approvedById,
       provider: typeof body?.provider === 'string' ? body.provider : '',

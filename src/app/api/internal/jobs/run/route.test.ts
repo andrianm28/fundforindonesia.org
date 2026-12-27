@@ -14,14 +14,23 @@ import { NextRequest } from 'next/server';
 // "releases nothing on a second call" and "sends one reminder, not two" are
 // then assertions about state that actually moved, not about which functions
 // happened to be called.
-// The reminder sweeps read and claim through Drizzle (drizzle-migration 04);
-// everything else behind `db` stays the build-time stand-in, which finds nothing.
+// The reminder sweeps read and claim through Drizzle (drizzle-migration 04),
+// and the escrow sweep reads Payment through it (07), handed to the prisma-shaped
+// mocks below; everything else behind `db` stays the build-time stand-in, which
+// finds nothing.
 vi.mock('@/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/db')>();
+  const { prisma } = await import('@/lib/prisma');
+  const { escrowDb } = await import('../../../../../../tests/support/escrow-db');
+  const { payment } = await import('@/db/schema');
+  const sweep = escrowDb(prisma) as { select: () => { from: (table: unknown) => unknown } };
+  const standIn = actual.db.select as (...a: unknown[]) => { from: (table: unknown) => unknown };
   return {
     ...actual,
     db: {
-      select: (...args: unknown[]) => (actual.db.select as (...a: unknown[]) => unknown)(...args),
+      select: (...args: unknown[]) => ({
+        from: (table: unknown) => (table === payment ? sweep.select().from(table) : standIn(...args).from(table)),
+      }),
       query: { campaign: { findMany: vi.fn() }, kindAuthorisation: { findMany: vi.fn() } },
       transaction: vi.fn(),
     },
@@ -67,6 +76,7 @@ import { prisma } from '@/lib/prisma';
 import { sendReportingFailure } from '@/lib/mail';
 import { recordJobsRun } from '@/lib/jobs-heartbeat';
 import { POST } from './route';
+import { escrowDb } from '../../../../../../tests/support/escrow-db';
 
 const mockPaymentFindMany = prisma.payment.findMany as unknown as Mock;
 const mockCampaignFindMany = drizzleDb.query.campaign.findMany as unknown as Mock;
@@ -212,7 +222,19 @@ function makeDb() {
       },
     }),
   };
-  mockDrizzleTransaction.mockImplementation(async (cb: (client: unknown) => unknown) => cb(drizzleTx));
+  // One transaction for both: the escrow sweep's statements go to `tx` above,
+  // the reminders' claims and Notifications to `drizzleTx`.
+  type Writes = { update: (table: unknown) => unknown; insert: (table: unknown) => unknown };
+  const sweepDb = escrowDb(prisma) as { transaction: (run: (client: Writes) => unknown) => Promise<unknown> };
+  mockDrizzleTransaction.mockImplementation(async (cb: (client: unknown) => unknown) =>
+    sweepDb.transaction((sweepTx) =>
+      cb({
+        ...sweepTx,
+        update: (table: unknown) => (table === schema.payment ? sweepTx.update(table) : drizzleTx.update(table)),
+        insert: (table: unknown) => (table === schema.ledgerEntry ? sweepTx.insert(table) : drizzleTx.insert()),
+      }),
+    ),
+  );
 
   mockTransaction.mockImplementation(async (cb: (client: unknown) => unknown) => cb(tx));
 

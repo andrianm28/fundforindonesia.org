@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { payout as payoutTable, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -43,21 +45,21 @@ export const POST = withAssignmentCheck(Assignment.ADMIN, async (request: NextRe
     return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
   }
 
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { slug },
-    select: { id: true },
-  });
+  const [trip] = await db
+    .select({ id: volunteerTrip.id })
+    .from(volunteerTrip)
+    .where(eq(volunteerTrip.slug, slug));
   if (!trip) {
     return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
   }
 
-  const payout = await prisma.payout.findUnique({ where: { id }, select: { volunteerTripId: true } });
+  const [payout] = await db.select({ volunteerTripId: payoutTable.volunteerTripId }).from(payoutTable).where(eq(payoutTable.id, id));
   if (!payout || payout.volunteerTripId !== trip.id) {
     return NextResponse.json({ error: 'Payout tidak ditemukan' }, { status: 404 });
   }
 
   try {
-    const updated = await completePayout(prisma, {
+    const updated = await completePayout(db, {
       payoutId: id,
       completedById,
       proofReference: parsed.data.proofReference,

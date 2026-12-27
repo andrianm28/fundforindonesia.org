@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { transactionWithin } from '@/db/transaction-limits';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { recordManualContribution } from '@/lib/money/manual-contributions';
 
@@ -40,7 +41,7 @@ export const POST = withHiddenAssignmentCheck(Assignment.ADMIN, async (req: Next
   // naming both, or neither, is a value the service layer can refuse by name
   // rather than something this route quietly resolves.
   try {
-    const contribution = await prisma.$transaction((tx) =>
+    const contribution = await transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, (tx) =>
       recordManualContribution(tx, {
         target: { campaignId: body.campaignId as string | undefined, programId: body.programId as string | undefined },
         amount: body.amount as number,

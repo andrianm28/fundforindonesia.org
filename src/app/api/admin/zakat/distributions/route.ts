@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { resolveOperations } from '@/lib/operations';
 import { zakatAdminRoute } from '@/lib/zakat-route';
@@ -42,7 +41,7 @@ export const POST = zakatAdminRoute(async (req: NextRequest) => {
     return NextResponse.json({ error: 'Body permintaan harus berupa objek JSON.' }, { status: 400 });
   }
   try {
-    const created = await recordZakatDistribution(prisma, { actorId: session!.user.id as string, input });
+    const created = await recordZakatDistribution(db, { actorId: session!.user.id as string, input });
     return NextResponse.json({ distribution: created }, { status: 201 });
   } catch (error) {
     const refusal = zakatDistributionErrorToHttp(error);

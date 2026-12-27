@@ -11,7 +11,8 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => {
+vi.mock('@/db', async () => {
+  const { moneyDb } = await import('../../../../../tests/support/money-db-mock');
   const tx = {
     manualContribution: { create: vi.fn() },
     campaign: { findUnique: vi.fn() },
@@ -19,17 +20,19 @@ vi.mock('@/lib/prisma', () => {
     // The subject guard takes the Campaign row lock before reading it.
     $queryRaw: vi.fn().mockResolvedValue([{ id: 'campaign-1' }]),
   };
-  return { prisma: { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) } };
+  const fake = { ...tx, $transaction: (fn: (client: unknown) => unknown) => fn(tx) };
+  return { db: moneyDb(() => fake), fake };
 });
 
 import { POST } from './route';
-import { prisma } from '@/lib/prisma';
+// @ts-expect-error the mock's own handle on its fakes
+import { fake } from '@/db';
 import { getServerSession } from '@/lib/auth';
 
 const mockSession = getServerSession as unknown as Mock;
-const mockCreate = prisma.manualContribution.create as unknown as Mock;
-const mockCampaignFind = prisma.campaign.findUnique as unknown as Mock;
-const mockProgramFind = prisma.program.findUnique as unknown as Mock;
+const mockCreate = fake.manualContribution.create as unknown as Mock;
+const mockCampaignFind = fake.campaign.findUnique as unknown as Mock;
+const mockProgramFind = fake.program.findUnique as unknown as Mock;
 const URL = 'http://localhost:3000/api/admin/manual-contributions';
 
 function post(body: unknown): Promise<Response> {

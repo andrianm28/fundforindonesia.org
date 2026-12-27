@@ -16,6 +16,13 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
+// The escrow sweep the route runs first reaches the same mocks as the request.
+vi.mock('@/db', async () => {
+  const { payoutRouteDb } = await import('../../../../../../tests/support/escrow-db');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: payoutRouteDb(prisma) };
+});
+
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { ledgerGroupBy } from '../../../../../../tests/support/ledger-group-by';

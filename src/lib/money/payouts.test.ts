@@ -34,6 +34,7 @@ import {
   MAX_PROOF_REFERENCE_LENGTH,
   MAX_PROOF_NOTE_LENGTH,
 } from '@/lib/payout-proof';
+import { payoutDb, payoutTx } from '../../../tests/support/payout-db-mock';
 import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer, type Mailer } from '@/lib/mail';
@@ -199,7 +200,7 @@ describe('requestPayout: organisation team members (ticket E4)', () => {
     { transactionId: 't1', direction: 'CREDIT', amount: 500_000, account: 'CAMPAIGN_BALANCE', campaignId: 'campaign-1', volunteerTripId: null },
   ];
   const request = (tx: unknown, requestedById = 'requester-1') =>
-    requestPayout(tx as never, {
+    requestPayout(payoutTx(tx as object), {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       requestedById,
       bankAccountId: 'bank-1',
@@ -235,7 +236,7 @@ describe('requestPayout: organisation team members (ticket E4)', () => {
       teamMember: { id: 'm1', userId: 'member-1' },
     });
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'trip', tripId: 'trip-1' },
         requestedById: 'member-1',
         bankAccountId: 'bank-1',
@@ -260,7 +261,7 @@ describe('requestPayout', () => {
     ];
     const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
 
-    const payout = await requestPayout(tx as never, {
+    const payout = await requestPayout(payoutTx(tx as object), {
       subject: { type: 'trip', tripId: 'trip-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -282,7 +283,7 @@ describe('requestPayout', () => {
     ];
     const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
 
-    const payout = await requestPayout(tx as never, {
+    const payout = await requestPayout(payoutTx(tx), {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -304,7 +305,7 @@ describe('requestPayout', () => {
       ];
       const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows, lifecycleStatus, deadline });
 
-      const request = requestPayout(tx as never, {
+      const request = requestPayout(payoutTx(tx), {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -326,7 +327,7 @@ describe('requestPayout', () => {
     const { tx, bankAccountFindUnique } = makeTx({ bankAccount: verifiedBankAccount(), isDemo: true });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -340,7 +341,7 @@ describe('requestPayout', () => {
   it('never runs the isDemo check for a trip subject -- VolunteerTrip has no isDemo field', async () => {
     const { tx } = makeTx({ bankAccount: verifiedBankAccount() });
 
-    await requestPayout(tx as never, {
+    await requestPayout(payoutTx(tx as object), {
       subject: { type: 'trip', tripId: 'trip-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -355,7 +356,7 @@ describe('requestPayout', () => {
     const { tx } = makeTx({ bankAccount: verifiedBankAccount({ verifiedAt: null }) });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'trip', tripId: 'trip-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -372,7 +373,7 @@ describe('requestPayout', () => {
     const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'trip', tripId: 'trip-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -390,7 +391,7 @@ describe('requestPayout', () => {
     const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -411,7 +412,7 @@ describe('requestPayout', () => {
       blockingPayout: { id: 'payout-old', campaignId: 'campaign-1', status: 'COMPLETED' },
     });
 
-    const request = requestPayout(tx as never, {
+    const request = requestPayout(payoutTx(tx), {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -434,7 +435,7 @@ describe('requestPayout', () => {
     const { tx } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows, blockingPayout: null });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: { type: 'campaign', campaignId: 'campaign-1' },
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -447,7 +448,7 @@ describe('requestPayout', () => {
   it('never runs the Usage Report gate for a Trip subject -- the requirement is Campaign-only (CONTEXT.md, Usage Report)', async () => {
     const { tx, payoutFindFirst } = makeTx({ bankAccount: verifiedBankAccount() });
 
-    await requestPayout(tx as never, {
+    await requestPayout(payoutTx(tx as object), {
       subject: { type: 'trip', tripId: 'trip-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -479,7 +480,7 @@ describe('requestPayout against a Program', () => {
     const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows: programMoney });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: programSubject,
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -494,7 +495,7 @@ describe('requestPayout against a Program', () => {
     const { tx, queryRawCalls } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows: programMoney });
 
     await expect(
-      requestPayout(tx as never, {
+      requestPayout(payoutTx(tx), {
         subject: programSubject,
         requestedById: 'requester-1',
         bankAccountId: 'bank-1',
@@ -543,7 +544,7 @@ describe('completePayout', () => {
     const { tx, rows, payoutState } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow() });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED', completedById: 'admin-2' });
 
-    const result = await completePayout(prisma as never, {
+    const result = await completePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       completedById: 'admin-2',
       proofReference: 'TRX-admin-2',
@@ -572,7 +573,7 @@ describe('completePayout', () => {
     const { tx, rows } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow() });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-    await completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
+    await completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
 
     const clearing = rows
       .filter((r) => r.account === 'PAYOUT_CLEARING')
@@ -592,7 +593,7 @@ describe('completePayout', () => {
     });
     const prisma = makePrisma(tx, {});
 
-    const refusal = await completePayout(prisma as never, {
+    const refusal = await completePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       completedById: 'admin-2',
       proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA',
@@ -624,7 +625,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toThrow(BankAccountNotEligibleError);
     expect(payoutState).toMatchObject({ status: 'APPROVED', completedById: null });
     expect(rows.filter((r) => r.transactionId === 'payout-completed-payout-1')).toEqual([]);
@@ -637,7 +638,7 @@ describe('completePayout', () => {
     const { tx, rows, payoutState } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow() });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-    const result = await completePayout(prisma as never, {
+    const result = await completePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       completedById: 'admin-2',
       proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA',
@@ -659,7 +660,7 @@ describe('completePayout', () => {
 
     for (const proofReference of ['', '   ']) {
       await expect(
-        completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference, proofNote: 'Ditransfer via BCA' }),
+        completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference, proofNote: 'Ditransfer via BCA' }),
       ).rejects.toMatchObject({ code: 'PAYOUT_PROOF_INVALID', message: validateProofReference(proofReference)! });
     }
     expect(payoutState).toMatchObject({ status: 'APPROVED', completedById: null, proofImage: null });
@@ -675,7 +676,7 @@ describe('completePayout', () => {
 
     for (const proofNote of ['', '   ']) {
       await expect(
-        completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote }),
+        completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote }),
       ).rejects.toMatchObject({ code: 'PAYOUT_PROOF_INVALID', message: validateProofNote(proofNote)! });
     }
     expect(payoutState).toMatchObject({ status: 'APPROVED', completedById: null, proofImage: null });
@@ -689,7 +690,7 @@ describe('completePayout', () => {
 
     const tooLongReference = 'a'.repeat(MAX_PROOF_REFERENCE_LENGTH + 1);
     await expect(
-      completePayout(prisma as never, {
+      completePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         completedById: 'admin-2',
         proofReference: tooLongReference,
@@ -699,7 +700,7 @@ describe('completePayout', () => {
 
     const tooLongNote = 'a'.repeat(MAX_PROOF_NOTE_LENGTH + 1);
     await expect(
-      completePayout(prisma as never, {
+      completePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         completedById: 'admin-2',
         proofReference: 'TRX-1',
@@ -715,7 +716,7 @@ describe('completePayout', () => {
     const { tx, payoutState } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow() });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-    const result = await completePayout(prisma as never, {
+    const result = await completePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       completedById: 'admin-2',
       proofReference: 'TRX-1',
@@ -731,7 +732,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-1', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-1', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toMatchObject({ code: 'TWO_PERSON_RULE' });
     expect(payoutState).toMatchObject({ status: 'APPROVED', proofImage: null });
     expect(rows.filter((r) => r.transactionId === 'payout-completed-payout-1')).toEqual([]);
@@ -742,7 +743,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toMatchObject({ code: 'TWO_PERSON_RULE' });
     expect(payoutState).toMatchObject({ status: 'APPROVED' });
   });
@@ -761,7 +762,7 @@ describe('completePayout', () => {
       const prisma = makePrisma(tx, {});
 
       await expect(
-        completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'requester-1', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+        completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'requester-1', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
       ).rejects.toMatchObject({ code });
       expect(payoutState).toMatchObject({ status: 'APPROVED', proofImage: null });
       expect(rows.filter((r) => r.transactionId === 'payout-completed-payout-1')).toEqual([]);
@@ -778,7 +779,7 @@ describe('completePayout', () => {
       const { tx, rows, payoutState } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow(), lifecycleStatus, deadline });
       const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-      const completion = completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
+      const completion = completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
 
       if (allowed) {
         await expect(completion).resolves.toMatchObject({ status: 'COMPLETED' });
@@ -800,7 +801,7 @@ describe('completePayout', () => {
     const { tx, queryRawCalls } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow() });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-    await completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
+    await completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
 
     const lockIndex = queryRawCalls.findIndex((q) => q.includes('FOR UPDATE'));
     expect(lockIndex).toBeGreaterThanOrEqual(0);
@@ -815,7 +816,7 @@ describe('completePayout', () => {
     const { tx, queryRawCalls } = makeTx({ ledgerRows: INSTRUCTED_ROWS, payoutRow: approvedPayoutRow({ campaignId: null, volunteerTripId: 'trip-1' }) });
     const prisma = makePrisma(tx, { ...approvedPayoutRow(), status: 'COMPLETED' });
 
-    await completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
+    await completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' });
 
     expect(queryRawCalls.some((q) => q.includes('VolunteerTrip'))).toBe(true);
     expect(queryRawCalls.some((q) => q.includes('"Campaign"'))).toBe(false);
@@ -827,7 +828,7 @@ describe('completePayout', () => {
       const prisma = makePrisma(tx, {});
 
       await expect(
-        completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+        completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
       ).rejects.toMatchObject({ code: 'INVALID_PAYOUT_STATUS' });
       // Refused on the Payout's own row, before any lock: there is nothing
       // for the subject's state to decide.
@@ -843,7 +844,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toMatchObject({ code: 'INVALID_PAYOUT_STATUS' });
     expect(rows.filter((r) => r.transactionId === 'payout-completed-payout-1')).toEqual([]);
   });
@@ -853,7 +854,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'missing', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'missing', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toMatchObject({ code: 'PAYOUT_NOT_FOUND' });
   });
 
@@ -865,7 +866,7 @@ describe('completePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
+      completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'Ditransfer via BCA' }),
     ).rejects.toThrow(InvalidPayoutSubjectError);
   });
 });
@@ -917,7 +918,7 @@ describe('approvePayout', () => {
       const { tx, rows, payoutState } = makeTx({ ledgerRows, payoutRow, lifecycleStatus, deadline });
       const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED', approvedById: 'admin-1' });
 
-      const approval = approvePayout(prisma as never, {
+      const approval = approvePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         approvedById: 'admin-1',
         provider: 'sumopod',
@@ -945,7 +946,7 @@ describe('approvePayout', () => {
       const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED', approvedById: 'admin-1' });
 
       await expect(
-        approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+        approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
       ).resolves.toMatchObject({ status: 'APPROVED' });
     });
 
@@ -954,7 +955,7 @@ describe('approvePayout', () => {
       const { tx, rows, payoutState } = makeTx({ ledgerRows: tripLedger, payoutRow, tripStatus: 'SUSPENDED' });
       const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED', approvedById: 'admin-1' });
 
-      const approval = approvePayout(prisma as never, {
+      const approval = approvePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         approvedById: 'admin-1',
         provider: 'sumopod',
@@ -970,7 +971,7 @@ describe('approvePayout', () => {
       const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows: tripLedger, tripStatus: 'SUSPENDED' });
 
       await expect(
-        requestPayout(tx as never, {
+        requestPayout(payoutTx(tx), {
           subject: { type: 'trip', tripId: 'trip-1' },
           requestedById: 'requester-1',
           bankAccountId: 'bank-1',
@@ -997,7 +998,7 @@ describe('approvePayout', () => {
     it('records the reading and which provider it came from, on the same write that approves', async () => {
       const { payoutState, prismaFor } = fundedPayout();
 
-      await approvePayout(prismaFor() as never, {
+      await approvePayout(payoutDb(prismaFor()), {
         payoutId: 'payout-1',
         approvedById: 'admin-1',
         provider: 'sumopod',
@@ -1020,7 +1021,7 @@ describe('approvePayout', () => {
       const { prismaFor } = fundedPayout();
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'sumopod',
@@ -1038,7 +1039,7 @@ describe('approvePayout', () => {
       const { rows, payoutState, prismaFor } = fundedPayout();
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'sumopod',
@@ -1058,7 +1059,7 @@ describe('approvePayout', () => {
       const { rows, payoutState, prismaFor } = fundedPayout();
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: '',
@@ -1083,7 +1084,7 @@ describe('approvePayout', () => {
       for (const providerBalance of [0, -1, 1000.5]) {
         const { payoutState, prismaFor } = fundedPayout();
         await expect(
-          approvePayout(prismaFor() as never, {
+          approvePayout(payoutDb(prismaFor()), {
             payoutId: 'payout-1',
             approvedById: 'admin-1',
             provider: 'sumopod',
@@ -1108,7 +1109,7 @@ describe('approvePayout', () => {
       // kind of message that makes a person distrust the rest of the page.
       for (const providerBalance of [2_147_483_648, 5_000_000_000]) {
         const { payoutState, prismaFor } = fundedPayout();
-        const error = await approvePayout(prismaFor() as never, {
+        const error = await approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'sumopod',
@@ -1138,7 +1139,7 @@ describe('approvePayout', () => {
         const { rows, payoutState, prismaFor } = fundedPayout();
 
         await expect(
-          approvePayout(prismaFor() as never, {
+          approvePayout(payoutDb(prismaFor()), {
             payoutId: 'payout-1',
             approvedById: 'admin-1',
             provider,
@@ -1159,7 +1160,7 @@ describe('approvePayout', () => {
       // reconciliation would read.
       const { prismaFor, payoutState } = fundedPayout();
 
-      await approvePayout(prismaFor() as never, {
+      await approvePayout(payoutDb(prismaFor()), {
         payoutId: 'payout-1',
         approvedById: 'admin-1',
         provider: 'sumopod',
@@ -1180,7 +1181,7 @@ describe('approvePayout', () => {
       const { prismaFor } = fundedPayout({ requestedById: 'admin-1' });
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'sumopod',
@@ -1207,7 +1208,7 @@ describe('approvePayout', () => {
       async (provider) => {
         const { prismaFor, payoutState } = fundedPayout();
 
-        await approvePayout(prismaFor() as never, {
+        await approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider,
@@ -1225,7 +1226,7 @@ describe('approvePayout', () => {
       const { rows, payoutState, prismaFor } = fundedPayout();
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'zendesk',
@@ -1246,7 +1247,7 @@ describe('approvePayout', () => {
       const { prismaFor } = fundedPayout();
 
       await expect(
-        approvePayout(prismaFor() as never, {
+        approvePayout(payoutDb(prismaFor()), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'Sumopod',
@@ -1264,7 +1265,7 @@ describe('approvePayout', () => {
     const { tx, rows, payoutState } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows, payoutRow });
 
     // Requested while the Campaign is Active.
-    await requestPayout(tx as never, {
+    await requestPayout(payoutTx(tx), {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -1282,7 +1283,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, payoutRow);
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toMatchObject({ code: 'PAYOUT_NOT_ALLOWED_FOR_STATUS' });
     expect(payoutState).toMatchObject({ status: 'DRAFT', approvedById: null });
     expect(rows.filter((r) => r.transactionId === 'payout-instructed-payout-1')).toEqual([]);
@@ -1306,7 +1307,7 @@ describe('approvePayout', () => {
       const prisma = makePrisma(tx, payoutRow);
 
       await expect(
-        approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+        approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
       ).rejects.toMatchObject({ code });
       expect(queryRawCalls.some((q) => q.includes('FOR UPDATE'))).toBe(true);
       expect(payoutState).toMatchObject({ status: 'DRAFT', approvedById: null });
@@ -1321,7 +1322,7 @@ describe('approvePayout', () => {
     const { tx, rows, queryRawCalls } = makeTx({ ledgerRows, payoutRow: basePayoutRow() });
     const prisma = makePrisma(tx, { ...basePayoutRow(), status: 'APPROVED', approvedById: 'admin-1' });
 
-    const result = await approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
+    const result = await approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
 
     expect(result.status).toBe('APPROVED');
     expect(queryRawCalls.some((q) => q.includes('VolunteerTrip'))).toBe(true);
@@ -1341,7 +1342,7 @@ describe('approvePayout', () => {
     const { tx, rows, queryRawCalls } = makeTx({ ledgerRows, payoutRow });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED', approvedById: 'admin-1' });
 
-    const result = await approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
+    const result = await approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
 
     expect(result.status).toBe('APPROVED');
     expect(queryRawCalls.some((q) => q.includes('"Campaign"'))).toBe(true);
@@ -1358,7 +1359,7 @@ describe('approvePayout', () => {
     const { tx, rows } = makeTx({ ledgerRows, payoutRow: basePayoutRow({ amount: 500_000 }) });
     const prisma = makePrisma(tx, { ...basePayoutRow({ amount: 500_000 }), status: 'APPROVED' });
 
-    await approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
+    await approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
 
     const posted = rows.filter((r) => r.transactionId === 'payout-instructed-payout-1');
     expect(posted.every((r) => r.account !== 'CAMPAIGN_BALANCE')).toBe(true);
@@ -1374,7 +1375,7 @@ describe('approvePayout', () => {
     const { tx, rows } = makeTx({ ledgerRows, payoutRow });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED' });
 
-    await approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
+    await approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
 
     const posted = rows.filter((r) => r.transactionId === 'payout-instructed-payout-1');
     expect(posted.every((r) => r.account !== 'TRIP_BALANCE')).toBe(true);
@@ -1394,7 +1395,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, payoutRow);
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(InvalidPayoutSubjectError);
 
     expect(tx.ledgerEntry.groupBy).not.toHaveBeenCalled();
@@ -1408,7 +1409,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, basePayoutRow());
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'same-person', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'same-person', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(SelfApprovalError);
   });
 
@@ -1417,7 +1418,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, {});
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'missing', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'missing', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(PayoutNotFoundError);
   });
 
@@ -1426,7 +1427,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, basePayoutRow({ status: 'APPROVED' }));
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(InvalidPayoutStatusError);
   });
 
@@ -1435,7 +1436,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, basePayoutRow());
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(BankAccountNotEligibleError);
   });
 
@@ -1447,7 +1448,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, basePayoutRow({ amount: 500_000 }));
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(InsufficientBalanceError);
   });
 
@@ -1456,7 +1457,7 @@ describe('approvePayout', () => {
     const prisma = makePrisma(tx, basePayoutRow({ campaignId: 'campaign-1', volunteerTripId: 'trip-1' }));
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toThrow(InvalidPayoutSubjectError);
   });
 });
@@ -1490,7 +1491,7 @@ describe('recordPayoutBalanceShort', () => {
     const payoutRow = draftPayoutRow();
     const { tx, payoutBalanceChecks, payoutState } = makeTx({ payoutRow });
 
-    const check = await recordPayoutBalanceShort(prismaFrom(tx) as never, {
+    const check = await recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
       payoutId: 'payout-1',
       checkedById: 'admin-1',
       provider: 'sumopod',
@@ -1509,7 +1510,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx, payoutBalanceChecks } = makeTx({ payoutRow });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'sumopod',
@@ -1524,7 +1525,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx, payoutBalanceChecks } = makeTx({ payoutRow });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'sumopod',
@@ -1538,7 +1539,7 @@ describe('recordPayoutBalanceShort', () => {
     const payoutRow = draftPayoutRow({ requestedById: 'requester-1' });
     const { tx, payoutBalanceChecks } = makeTx({ payoutRow });
 
-    const attempt = recordPayoutBalanceShort(prismaFrom(tx) as never, {
+    const attempt = recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
       payoutId: 'payout-1',
       checkedById: 'requester-1',
       provider: 'sumopod',
@@ -1558,7 +1559,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx, payoutBalanceChecks } = makeTx({ payoutRow });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'requester-1',
         provider: 'sumopod',
@@ -1574,7 +1575,7 @@ describe('recordPayoutBalanceShort', () => {
     const payoutFindUniqueSpy = tx.payout.findUnique;
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'sumopod',
@@ -1589,7 +1590,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx } = makeTx({ payoutRow });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'sumopod',
@@ -1603,7 +1604,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx } = makeTx({ payoutRow });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'not-a-real-provider',
@@ -1616,7 +1617,7 @@ describe('recordPayoutBalanceShort', () => {
     const { tx } = makeTx({ payoutRow: null });
 
     await expect(
-      recordPayoutBalanceShort(prismaFrom(tx) as never, {
+      recordPayoutBalanceShort(payoutDb(prismaFrom(tx)), {
         payoutId: 'payout-1',
         checkedById: 'admin-1',
         provider: 'sumopod',
@@ -1637,7 +1638,7 @@ describe('Trip Fee Payout only from COMPLETED Batches (ticket 49)', () => {
     { transactionId: 't1', direction: 'CREDIT', amount: credit, account: 'TRIP_BALANCE', campaignId: null, volunteerTripId: 'trip-1' },
   ];
   const request = (tx: unknown, amount: number) =>
-    requestPayout(tx as never, {
+    requestPayout(payoutTx(tx as object), {
       subject: { type: 'trip', tripId: 'trip-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -1694,7 +1695,7 @@ describe('Trip Fee Payout only from COMPLETED Batches (ticket 49)', () => {
       { transactionId: 't1', direction: 'CREDIT', amount: 500_000, account: 'CAMPAIGN_BALANCE', campaignId: 'campaign-1', volunteerTripId: null },
     ];
     const { tx, queryRawCalls } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows, held: 500_000 });
-    await requestPayout(tx as never, {
+    await requestPayout(payoutTx(tx), {
       subject: { type: 'campaign', campaignId: 'campaign-1' },
       requestedById: 'requester-1',
       bankAccountId: 'bank-1',
@@ -1715,7 +1716,7 @@ describe('Trip Fee Payout only from COMPLETED Batches (ticket 49)', () => {
     const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED' });
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 }),
     ).rejects.toMatchObject({ code: 'TRIP_PAYOUT_FUNDS_NOT_COMPLETED', withdrawable: 300_000 });
     expect(payoutState).toMatchObject({ status: 'DRAFT', approvedById: null });
     expect(rows.filter((r) => r.transactionId === 'payout-instructed-payout-1')).toEqual([]);
@@ -1726,7 +1727,7 @@ describe('Trip Fee Payout only from COMPLETED Batches (ticket 49)', () => {
     const { tx, payoutState } = makeTx({ ledgerRows: tripRows(800_000), payoutRow, held: 300_000 });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED' });
 
-    await approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
+    await approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 2_000_000 });
     expect(payoutState).toMatchObject({ status: 'APPROVED' });
   });
 
@@ -1738,7 +1739,7 @@ describe('Trip Fee Payout only from COMPLETED Batches (ticket 49)', () => {
       { transactionId: 'payout-instructed-payout-1', direction: 'CREDIT', amount: 500_000, account: 'PAYOUT_CLEARING', campaignId: null, volunteerTripId: null },
     ];
     const complete = (tx: ReturnType<typeof makeTx>['tx']) =>
-      completePayout(makePrisma(tx, { ...approved(), status: 'COMPLETED' }) as never, {
+      completePayout(payoutDb(makePrisma(tx, { ...approved(), status: 'COMPLETED' })), {
         payoutId: 'payout-1',
         completedById: 'admin-2',
         proofReference: 'TRX-1',
@@ -1781,7 +1782,7 @@ describe('a sandbox Payout after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, payoutRow);
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 9_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 9_000_000 }),
     ).rejects.toThrow(SandboxRowInLiveModeError);
 
     expect(payoutState).toMatchObject({ status: 'DRAFT', approvedById: null });
@@ -1795,7 +1796,7 @@ describe('a sandbox Payout after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, payoutRow);
 
     await expect(
-      completePayout(prisma as never, {
+      completePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         completedById: 'admin-2',
         proofReference: 'TRX-admin-2',
@@ -1813,7 +1814,7 @@ describe('a sandbox Payout after go-live (PAY-01)', () => {
     const prisma = makePrisma(tx, { ...payoutRow, status: 'APPROVED', approvedById: 'admin-1' });
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 9_000_000 }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'admin-1', provider: 'sumopod', providerBalance: 9_000_000 }),
     ).resolves.toMatchObject({ status: 'APPROVED' });
   });
 });
@@ -1841,7 +1842,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, rows, payoutState } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'REJECTED' });
 
-    const result = await rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'admin-1', reason: '  Rekening salah  ' });
+    const result = await rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'admin-1', reason: '  Rekening salah  ' });
 
     expect(result.status).toBe('REJECTED');
     expect(payoutState).toMatchObject({ status: 'REJECTED', rejectionReason: 'Rekening salah' });
@@ -1854,7 +1855,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, payoutState } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'REJECTED' });
 
-    await rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'Sisa beta' });
+    await rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'Sisa beta' });
 
     expect(payoutState).toMatchObject({ status: 'REJECTED' });
   });
@@ -1864,7 +1865,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, payoutState } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, payoutRow);
 
-    await expect(rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'admin-1', reason: '   ' })).rejects.toThrow(
+    await expect(rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'admin-1', reason: '   ' })).rejects.toThrow(
       PayoutReasonInvalidError,
     );
     expect(payoutState).toMatchObject({ status: 'DRAFT' });
@@ -1875,7 +1876,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, payoutState, rows } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, payoutRow);
 
-    await expect(rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'x' })).rejects.toThrow(
+    await expect(rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'x' })).rejects.toThrow(
       InvalidPayoutStatusError,
     );
     expect(payoutState).toMatchObject({ status: 'APPROVED' });
@@ -1887,7 +1888,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, payoutState } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, payoutRow);
 
-    await expect(rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'requester-1', reason: 'x' })).rejects.toThrow(
+    await expect(rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'requester-1', reason: 'x' })).rejects.toThrow(
       OwnSubjectConflictError,
     );
     expect(payoutState).toMatchObject({ status: 'DRAFT' });
@@ -1903,7 +1904,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, rows, payoutState } = makeTx({ payoutRow, ledgerRows: INSTRUCTED });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'FAILED' });
 
-    const result = await failPayout(prisma as never, { payoutId: 'payout-1', failedById: 'admin-1', reason: 'Nama rekening tidak cocok' });
+    const result = await failPayout(payoutDb(prisma), { payoutId: 'payout-1', failedById: 'admin-1', reason: 'Nama rekening tidak cocok' });
 
     expect(result.status).toBe('FAILED');
     expect(payoutState).toMatchObject({ status: 'FAILED', rejectionReason: 'Nama rekening tidak cocok' });
@@ -1920,7 +1921,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, rows } = makeTx({ payoutRow, ledgerRows: INSTRUCTED.map((r) => ({ ...r, sandbox: true }) as LedgerRow) });
     const prisma = makePrisma(tx, { ...payoutRow, status: 'FAILED' });
 
-    await failPayout(prisma as never, { payoutId: 'payout-1', failedById: 'admin-1', reason: 'Sisa beta' });
+    await failPayout(payoutDb(prisma), { payoutId: 'payout-1', failedById: 'admin-1', reason: 'Sisa beta' });
 
     const mirror = rows.filter((r) => r.transactionId === 'payout-failed-payout-1');
     expect(mirror).toHaveLength(2);
@@ -1932,7 +1933,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, rows, payoutState } = makeTx({ payoutRow, ledgerRows: INSTRUCTED });
     const prisma = makePrisma(tx, payoutRow);
 
-    await expect(failPayout(prisma as never, { payoutId: 'payout-1', failedById: 'admin-1', reason: 'x' })).rejects.toThrow(
+    await expect(failPayout(payoutDb(prisma), { payoutId: 'payout-1', failedById: 'admin-1', reason: 'x' })).rejects.toThrow(
       InvalidPayoutStatusError,
     );
     expect(payoutState).toMatchObject({ status });
@@ -1944,7 +1945,7 @@ describe('rejectPayout and failPayout (PAY-02)', () => {
     const { tx, payoutState } = makeTx({ payoutRow });
     const prisma = makePrisma(tx, payoutRow);
 
-    await expect(failPayout(prisma as never, { payoutId: 'payout-1', failedById: 'admin-1', reason: 'x' })).rejects.toThrow(
+    await expect(failPayout(payoutDb(prisma), { payoutId: 'payout-1', failedById: 'admin-1', reason: 'x' })).rejects.toThrow(
       InvalidPayoutStatusError,
     );
     expect(payoutState).toMatchObject({ status: 'APPROVED' });
@@ -2017,7 +2018,7 @@ describe('Payout emails to the Fundraiser (ticket rilis-1-benda/68)', () => {
     const { prisma, emailRead } = approvable();
     const mailer = new MockMailer();
 
-    await approvePayout(prisma as never, {
+    await approvePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       approvedById: 'admin-1',
       provider: 'sumopod',
@@ -2036,7 +2037,7 @@ describe('Payout emails to the Fundraiser (ticket rilis-1-benda/68)', () => {
     const mailer = new MockMailer();
 
     await expect(
-      approvePayout(prisma as never, { payoutId: 'payout-1', approvedById: 'requester-1', provider: 'sumopod', providerBalance: 2_000_000, mailer }),
+      approvePayout(payoutDb(prisma), { payoutId: 'payout-1', approvedById: 'requester-1', provider: 'sumopod', providerBalance: 2_000_000, mailer }),
     ).rejects.toBeInstanceOf(SelfApprovalError);
 
     expect(mailer.sent).toEqual([]);
@@ -2046,7 +2047,7 @@ describe('Payout emails to the Fundraiser (ticket rilis-1-benda/68)', () => {
     const { prisma } = completable();
     const mailer = new MockMailer();
 
-    await completePayout(prisma as never, {
+    await completePayout(payoutDb(prisma), {
       payoutId: 'payout-1',
       completedById: 'admin-2',
       proofReference: '  TRX-77  ',
@@ -2063,7 +2064,7 @@ describe('Payout emails to the Fundraiser (ticket rilis-1-benda/68)', () => {
     const { prisma, rows, payoutState } = completable();
 
     await expect(
-      completePayout(prisma as never, {
+      completePayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         completedById: 'admin-2',
         proofReference: 'TRX-77',
@@ -2096,7 +2097,7 @@ describe('Payout two-person rule and segregation of duties are unchanged by orga
   it('the person who requested still cannot approve, whatever team rows exist', async () => {
     const { tx, payoutState } = makeTx({ payoutRow: draft(), teamMember });
     await expect(
-      approvePayout(makePrisma(tx, draft()) as never, {
+      approvePayout(payoutDb(makePrisma(tx, draft())), {
         payoutId: 'payout-1',
         approvedById: 'requester-1',
         provider: 'sumopod',
@@ -2110,7 +2111,7 @@ describe('Payout two-person rule and segregation of duties are unchanged by orga
     const approved = draft({ status: 'APPROVED', approvedById: 'admin-1', approvedAt: new Date('2026-02-01') });
     const { tx, payoutState } = makeTx({ payoutRow: approved, teamMember });
     await expect(
-      completePayout(makePrisma(tx, {}) as never, {
+      completePayout(payoutDb(makePrisma(tx, {})), {
         payoutId: 'payout-1',
         completedById: 'admin-1',
         proofReference: 'TRX-1',
@@ -2124,7 +2125,7 @@ describe('Payout two-person rule and segregation of duties are unchanged by orga
     const row = draft({ requestedById: 'someone-else', bankAccount: verifiedBankAccount({ ownerId: 'someone-else' }) });
     const { tx } = makeTx({ payoutRow: row, ownerId: 'admin-1', teamMember: null });
     await expect(
-      approvePayout(makePrisma(tx, draft()) as never, {
+      approvePayout(payoutDb(makePrisma(tx, draft())), {
         payoutId: 'payout-1',
         approvedById: 'admin-1',
         provider: 'sumopod',
@@ -2177,7 +2178,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('moves a DRAFT Payout to REVISION_REQUESTED with the reason, who and when, and posts nothing to the ledger', async () => {
       const { prisma, payoutState, rows, tx } = setup(row());
 
-      await requestPayoutRevision(prisma as never, {
+      await requestPayoutRevision(payoutDb(prisma), {
         payoutId: 'payout-1',
         requestedById: 'admin-1',
         reason: '  Lampirkan RAB yang terbaru  ',
@@ -2198,7 +2199,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const { prisma, payoutState } = setup(row());
 
       await expect(
-        requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1', reason: 'x', mailer: new MockMailer() }),
+        requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1', reason: 'x', mailer: new MockMailer() }),
       ).rejects.toThrow(OwnSubjectConflictError);
       expect(payoutState).toMatchObject({ status: 'DRAFT' });
     });
@@ -2207,7 +2208,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       for (const reason of ['   ', 'x'.repeat(501)]) {
         const { prisma, payoutState } = setup(row());
         await expect(
-          requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'admin-1', reason, mailer: new MockMailer() }),
+          requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'admin-1', reason, mailer: new MockMailer() }),
         ).rejects.toThrow(PayoutReasonInvalidError);
         expect(payoutState).toMatchObject({ status: 'DRAFT' });
       }
@@ -2219,7 +2220,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
         const { prisma, payoutState, rows, notificationCreate } = setup(row({ status }));
 
         await expect(
-          requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'x', mailer: new MockMailer() }),
+          requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'x', mailer: new MockMailer() }),
         ).rejects.toThrow(InvalidPayoutStatusError);
         expect(payoutState).toMatchObject({ status });
         expect(rows).toEqual([]);
@@ -2231,7 +2232,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const made = makeTx({ payoutRow: null });
       const prisma = { ...makePrisma(made.tx, {}), notification: { create: vi.fn() } };
       await expect(
-        requestPayoutRevision(prisma as never, { payoutId: 'nope', requestedById: 'admin-1', reason: 'x', mailer: new MockMailer() }),
+        requestPayoutRevision(payoutDb(prisma), { payoutId: 'nope', requestedById: 'admin-1', reason: 'x', mailer: new MockMailer() }),
       ).rejects.toThrow(PayoutNotFoundError);
     });
 
@@ -2239,7 +2240,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const { prisma, notificationCreate } = setup(row());
       const mailer = new MockMailer();
 
-      await requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'Lampirkan RAB', mailer });
+      await requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'Lampirkan RAB', mailer });
 
       expect(notificationCreate).toHaveBeenCalledWith({
         data: expect.objectContaining({ type: 'payout_revision', userId: 'requester-1', link: '/akun/kampanye-saya/sumur-desa/pencairan' }),
@@ -2263,7 +2264,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       };
 
       await expect(
-        requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'x', mailer: failing }),
+        requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'x', mailer: failing }),
       ).resolves.toBeDefined();
 
       expect(payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
@@ -2286,7 +2287,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const prisma = makePrisma(made.tx, payoutRow);
 
       await expect(
-        approvePayout(prisma as never, {
+        approvePayout(payoutDb(prisma), {
           payoutId: 'payout-1',
           approvedById: 'admin-1',
           provider: 'sumopod',
@@ -2305,9 +2306,9 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const prisma = makePrisma(made.tx, payoutRow);
 
       await expect(
-        completePayout(prisma as never, { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'ok', mailer: new MockMailer() }),
+        completePayout(payoutDb(prisma), { payoutId: 'payout-1', completedById: 'admin-2', proofReference: 'TRX-1', proofNote: 'ok', mailer: new MockMailer() }),
       ).rejects.toBeInstanceOf(InvalidPayoutStatusError);
-      await expect(failPayout(prisma as never, { payoutId: 'payout-1', failedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(
+      await expect(failPayout(payoutDb(prisma), { payoutId: 'payout-1', failedById: 'admin-2', reason: 'x' })).rejects.toBeInstanceOf(
         InvalidPayoutStatusError,
       );
       expect(made.rows).toEqual([]);
@@ -2318,7 +2319,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const { tx, payoutState, rows } = makeTx({ payoutRow });
       const prisma = makePrisma(tx, { ...payoutRow, status: 'REJECTED' });
 
-      await rejectPayout(prisma as never, { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'Tidak dilengkapi' });
+      await rejectPayout(payoutDb(prisma), { payoutId: 'payout-1', rejectedById: 'admin-1', reason: 'Tidak dilengkapi' });
 
       expect(payoutState).toMatchObject({ status: 'REJECTED', rejectionReason: 'Tidak dilengkapi' });
       expect(rows).toEqual([]);
@@ -2329,7 +2330,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('puts a REVISION_REQUESTED Payout back to DRAFT for the Admin queue, with the new note and description, posting nothing', async () => {
       const { prisma, payoutState, rows } = setup(row({ status: 'REVISION_REQUESTED', revisionReason: 'Lampirkan RAB' }));
 
-      await resubmitPayout(prisma as never, {
+      await resubmitPayout(payoutDb(prisma), {
         payoutId: 'payout-1',
         requestedById: 'requester-1',
         note: '  RAB terbaru terlampir  ',
@@ -2348,7 +2349,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('leaves note and description alone when none is given', async () => {
       const { prisma, payoutState } = setup(row({ status: 'REVISION_REQUESTED', supportingNote: 'lama' }));
 
-      await resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1' });
+      await resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1' });
 
       expect(payoutState).toMatchObject({ status: 'DRAFT', supportingNote: 'lama', description: 'Tahap 1' });
     });
@@ -2356,7 +2357,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('answers anyone but the Fundraiser of the subject as a missing Payout, changing nothing', async () => {
       const { prisma, payoutState } = setup(row({ status: 'REVISION_REQUESTED' }));
 
-      await expect(resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'someone-else' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'someone-else' })).rejects.toThrow(
         PayoutNotFoundError,
       );
       expect(payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
@@ -2365,7 +2366,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it.each(['DRAFT', 'APPROVED', 'REJECTED'])('refuses a Payout that is %s', async (status) => {
       const { prisma, payoutState } = setup(row({ status }));
 
-      await expect(resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
         InvalidPayoutStatusError,
       );
       expect(payoutState).toMatchObject({ status });
@@ -2374,7 +2375,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('refuses once the Campaign is Suspended: the same gate a new request meets', async () => {
       const { prisma, payoutState } = setup(row({ status: 'REVISION_REQUESTED' }), { lifecycleStatus: 'SUSPENDED' });
 
-      await expect(resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
         PayoutNotAllowedForStatusError,
       );
       expect(payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
@@ -2384,7 +2385,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
       const { prisma, payoutState } = setup(row({ status: 'REVISION_REQUESTED' }));
 
       await expect(
-        resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1', note: 'x'.repeat(1001) }),
+        resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1', note: 'x'.repeat(1001) }),
       ).rejects.toThrow(PayoutReasonInvalidError);
       expect(payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
     });
@@ -2414,12 +2415,12 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('requestPayoutRevision locks the Trip row, refuses the Trip Fundraiser acting as Admin, and links the notice to the Trip page', async () => {
       const own = setupTrip(tripRow());
       await expect(
-        requestPayoutRevision(own.prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1', reason: 'x', mailer: new MockMailer() }),
+        requestPayoutRevision(payoutDb(own.prisma), { payoutId: 'payout-1', requestedById: 'requester-1', reason: 'x', mailer: new MockMailer() }),
       ).rejects.toThrow(OwnSubjectConflictError);
       expect(own.payoutState).toMatchObject({ status: 'DRAFT' });
 
       const { prisma, payoutState, rows, tx, queryRawCalls, notificationCreate } = setupTrip(tripRow());
-      await requestPayoutRevision(prisma as never, { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'Lampirkan RAB', mailer: new MockMailer() });
+      await requestPayoutRevision(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'admin-1', reason: 'Lampirkan RAB', mailer: new MockMailer() });
 
       expect(tx.volunteerTrip.findUnique).toHaveBeenCalled();
       expect(tx.campaign.findUnique).not.toHaveBeenCalled();
@@ -2434,7 +2435,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('resubmitPayout locks the Trip row and puts the Payout back to DRAFT for its own Trip Fundraiser, posting nothing', async () => {
       const { prisma, payoutState, rows, tx, queryRawCalls } = setupTrip(tripRow({ status: 'REVISION_REQUESTED' }));
 
-      await resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1', note: 'RAB terbaru' });
+      await resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1', note: 'RAB terbaru' });
 
       expect(tx.volunteerTrip.findUnique).toHaveBeenCalled();
       expect(queryRawCalls.some((q) => q.includes('VolunteerTrip') && q.includes('FOR UPDATE'))).toBe(true);
@@ -2444,14 +2445,14 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
 
     it('resubmitPayout answers a user who is not the Trip Fundraiser as a missing Payout, whether they requested the row or not', async () => {
       const stranger = setupTrip(tripRow({ status: 'REVISION_REQUESTED' }));
-      await expect(resubmitPayout(stranger.prisma as never, { payoutId: 'payout-1', requestedById: 'someone-else' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(stranger.prisma), { payoutId: 'payout-1', requestedById: 'someone-else' })).rejects.toThrow(
         PayoutNotFoundError,
       );
       expect(stranger.payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
 
       // The row says requester-1 but the Trip's Fundraiser is someone else now.
       const moved = setupTrip(tripRow({ status: 'REVISION_REQUESTED' }), { ownerId: 'new-owner' });
-      await expect(resubmitPayout(moved.prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(moved.prisma), { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
         PayoutNotFoundError,
       );
       expect(moved.payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
@@ -2460,7 +2461,7 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
     it('resubmitPayout is refused while the Trip is Suspended', async () => {
       const { prisma, payoutState } = setupTrip(tripRow({ status: 'REVISION_REQUESTED' }), { tripStatus: 'SUSPENDED' });
 
-      await expect(resubmitPayout(prisma as never, { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
+      await expect(resubmitPayout(payoutDb(prisma), { payoutId: 'payout-1', requestedById: 'requester-1' })).rejects.toThrow(
         PayoutNotAllowedForStatusError,
       );
       expect(payoutState).toMatchObject({ status: 'REVISION_REQUESTED' });
@@ -2481,17 +2482,17 @@ describe('Payout revision (PKS Pasal 4.5, pks-pemenuhan/12)', () => {
 
     it('stores the trimmed note on the DRAFT, and null when none is given', async () => {
       const withNote = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
-      await requestPayout(withNote.tx as never, { ...base, note: '  Terlampir RAB  ' });
+      await requestPayout(payoutTx(withNote.tx), { ...base, note: '  Terlampir RAB  ' });
       expect(withNote.payoutCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ supportingNote: 'Terlampir RAB', status: 'DRAFT' }) });
 
       const without = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
-      await requestPayout(without.tx as never, base);
+      await requestPayout(payoutTx(without.tx), base);
       expect(without.payoutCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ supportingNote: null }) });
     });
 
     it('refuses a note over 1000 characters before creating anything', async () => {
       const { tx, payoutCreate } = makeTx({ bankAccount: verifiedBankAccount(), ledgerRows });
-      await expect(requestPayout(tx as never, { ...base, note: 'x'.repeat(1001) })).rejects.toThrow(PayoutReasonInvalidError);
+      await expect(requestPayout(payoutTx(tx), { ...base, note: 'x'.repeat(1001) })).rejects.toThrow(PayoutReasonInvalidError);
       expect(payoutCreate).not.toHaveBeenCalled();
     });
   });

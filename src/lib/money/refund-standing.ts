@@ -1,5 +1,6 @@
-import { notInArray } from 'drizzle-orm';
-import { refund as refundTable } from '@/db/schema';
+import { inArray, notInArray } from 'drizzle-orm';
+import { isDrizzle, type DrizzleReader } from '@/db/reader';
+import { ledgerEntry, refund as refundTable } from '@/db/schema';
 import type { LedgerAccount, LedgerDirection, Prisma, RefundStatus } from '@/generated/prisma/client';
 import { refundFreezeTransactionId } from './ledger';
 import { RefundFreezeJournalMissingError } from './errors';
@@ -46,15 +47,26 @@ export type RefundFreezeEntry = {
  * would release or charge the wrong share. With no ids nothing is read.
  */
 export async function readRefundFreezeEntries(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | DrizzleReader,
   refundIds: string[],
 ): Promise<RefundFreezeEntry[]> {
   if (refundIds.length === 0) return [];
 
-  const entries = await tx.ledgerEntry.findMany({
-    where: { transactionId: { in: refundIds.map((id) => refundFreezeTransactionId(id)) } },
-    select: { transactionId: true, account: true, direction: true, amount: true },
-  });
+  const transactionIds = refundIds.map((id) => refundFreezeTransactionId(id));
+  const entries: RefundFreezeEntry[] = isDrizzle(tx)
+    ? await tx
+        .select({
+          transactionId: ledgerEntry.transactionId,
+          account: ledgerEntry.account,
+          direction: ledgerEntry.direction,
+          amount: ledgerEntry.amount,
+        })
+        .from(ledgerEntry)
+        .where(inArray(ledgerEntry.transactionId, transactionIds))
+    : await tx.ledgerEntry.findMany({
+        where: { transactionId: { in: transactionIds } },
+        select: { transactionId: true, account: true, direction: true, amount: true },
+      });
 
   const posted = new Set(entries.map((e) => e.transactionId));
   const missing = refundIds.filter((id) => !posted.has(refundFreezeTransactionId(id)));

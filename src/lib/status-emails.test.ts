@@ -9,6 +9,7 @@ import {
 import { sealDonationGuestEmail, sealUserEmail } from './contact-fields';
 import { MockMailer, type Mailer } from './mail';
 import { dbDouble, rendered, statements } from '../../tests/support/db-double';
+import { payoutDb } from '../../tests/support/payout-db-mock';
 
 /**
  * Who each ticket-68 email reaches, read after the change has committed, and
@@ -71,7 +72,7 @@ function logged(spy: ReturnType<typeof vi.spyOn>): Array<Record<string, unknown>
 describe('emailPayoutStatus', () => {
   it('emails the Fundraiser who requested the Payout, linking their Campaign payout screen', async () => {
     const mailer = new MockMailer();
-    await emailPayoutStatus(prismaWith({ payout: payoutRow() }) as never, { payoutId: 'p-1', event: 'approved' }, mailer);
+    await emailPayoutStatus(payoutDb(prismaWith({ payout: payoutRow() })), { payoutId: 'p-1', event: 'approved' }, mailer);
 
     expect(mailer.sent).toHaveLength(1);
     expect(mailer.sent[0].to).toBe('siti@example.test');
@@ -86,7 +87,7 @@ describe('emailPayoutStatus', () => {
       payout: payoutRow({ campaign: null, volunteerTripId: 'trip-1' }),
       trip: { title: 'Trip Lombok', slug: 'trip-lombok' },
     });
-    await emailPayoutStatus(prisma as never, { payoutId: 'p-1', event: 'completed', proofReference: 'TRX-9' }, mailer);
+    await emailPayoutStatus(payoutDb(prisma), { payoutId: 'p-1', event: 'completed', proofReference: 'TRX-9' }, mailer);
 
     expect(mailer.sent[0].text).toContain('Volunteer Trip "Trip Lombok"');
     expect(mailer.sent[0].text).toContain('TRX-9');
@@ -99,7 +100,7 @@ describe('emailPayoutStatus', () => {
     const prisma = prismaWith({
       payout: payoutRow({ requestedBy: { name: 'Siti', emailCiphertext: null, emailKeyId: null } }),
     });
-    await emailPayoutStatus(prisma as never, { payoutId: 'p-1', event: 'approved' }, mailer);
+    await emailPayoutStatus(payoutDb(prisma), { payoutId: 'p-1', event: 'approved' }, mailer);
 
     expect(mailer.sent).toEqual([]);
     expect(logged(errors)).toEqual([expect.objectContaining({ event: 'mail_skipped', mail: 'payout_approved', payoutId: 'p-1' })]);
@@ -109,10 +110,10 @@ describe('emailPayoutStatus', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const broken = { payout: { findUnique: vi.fn().mockRejectedValue(new Error('db gone')) } };
     await expect(
-      emailPayoutStatus(broken as never, { payoutId: 'p-1', event: 'approved' }, new MockMailer()),
+      emailPayoutStatus(payoutDb(broken), { payoutId: 'p-1', event: 'approved' }, new MockMailer()),
     ).resolves.toBeUndefined();
     await expect(
-      emailPayoutStatus(prismaWith({ payout: payoutRow() }) as never, { payoutId: 'p-2', event: 'approved' }, failing),
+      emailPayoutStatus(payoutDb(prismaWith({ payout: payoutRow() })), { payoutId: 'p-2', event: 'approved' }, failing),
     ).resolves.toBeUndefined();
 
     const lines = logged(errors);

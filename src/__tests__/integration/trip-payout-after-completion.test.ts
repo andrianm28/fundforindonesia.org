@@ -186,7 +186,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   }
 
   const request = (t: { tripId: string; fundraiserId: string; bankAccountId: string }, amount: number) =>
-    prisma.$transaction((tx) =>
+    db.transaction((tx) =>
       requestPayout(tx, {
         subject: { type: 'trip', tripId: t.tripId },
         requestedById: t.fundraiserId,
@@ -200,10 +200,10 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     completeBatch(db, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] }, attendedRegistrationIds: [] });
 
   const approve = async (payoutId: string) =>
-    approvePayout(prisma, { payoutId, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 5_000_000 });
+    approvePayout(db, { payoutId, approvedById: await makeUser(), provider: 'sumopod', providerBalance: 5_000_000 });
 
   const complete = async (payoutId: string) =>
-    completePayout(prisma, {
+    completePayout(db, {
       payoutId,
       completedById: await makeUser(),
       proofReference: 'TRX-49',
@@ -227,7 +227,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     cancelBatch(prisma, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] } });
 
   const balanceOf = (tripId: string) => prisma.$transaction((tx) => tripBalance(tx, tripId));
-  const withdrawableOf = (tripId: string) => prisma.$transaction((tx) => tripWithdrawableBalance(tx, tripId));
+  const withdrawableOf = (tripId: string) => db.transaction((tx) => tripWithdrawableBalance(tx, tripId));
 
   it('refuses a Payout before the Batch is COMPLETED and allows it after, for the same amount', async () => {
     const t = await makeTrip();
@@ -247,7 +247,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     await makeBatchWithMoney(t.tripId, { ended: false, fee: 300_000 });
     await finish(t, done.batchId);
 
-    expect(await prisma.$transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(400_000);
+    expect(await db.transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(400_000);
     await expect(request(t, 400_001)).rejects.toMatchObject({ code: 'TRIP_PAYOUT_FUNDS_NOT_COMPLETED', withdrawable: 400_000 });
     await expect(request(t, 400_000)).resolves.toMatchObject({ amount: 400_000 });
   });
@@ -266,7 +266,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     });
 
     // Balance is 250k, and all of it belongs to a Batch that has not completed.
-    expect(await prisma.$transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(0);
+    expect(await db.transaction((tx) => tripWithdrawableBalance(tx, t.tripId))).toBe(0);
     await expect(request(t, 1)).rejects.toBeInstanceOf(TripPayoutFundsNotCompletedError);
   });
 
@@ -428,7 +428,7 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
     const admin = await makeUser();
 
     const results = await Promise.allSettled(
-      [a, b].map((p) => approvePayout(prisma, { payoutId: p.id, approvedById: admin, provider: 'sumopod', providerBalance: 5_000_000 })),
+      [a, b].map((p) => approvePayout(db, { payoutId: p.id, approvedById: admin, provider: 'sumopod', providerBalance: 5_000_000 })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);

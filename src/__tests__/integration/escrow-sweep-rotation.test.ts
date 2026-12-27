@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Ticket 15, round 3: proves the `escrowSweepDeferredAt` rotation against a
@@ -82,6 +84,8 @@ describe.skipIf(!DATABASE_URL)('releaseMaturedEscrow -- rotation against real Po
 
   const databaseName = `escrow_sweep_rotation_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the escrow sweep runs on, over the same database. */
+  let drizzle: ReturnType<typeof appDrizzleOver>;
   let releaseMaturedEscrow: typeof import('@/lib/money/escrow').releaseMaturedEscrow;
 
   beforeAll(async () => {
@@ -112,12 +116,15 @@ describe.skipIf(!DATABASE_URL)('releaseMaturedEscrow -- rotation against real Po
     // never imports '@/lib/money/escrow' or '@/lib/prisma' statically, for
     // exactly this reason.
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    drizzle = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: drizzle.db }));
     ({ releaseMaturedEscrow } = await import('@/lib/money/escrow'));
   }, 120_000);
 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(drizzle?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     // WITH (FORCE) closes any session this test left behind, which a plain
