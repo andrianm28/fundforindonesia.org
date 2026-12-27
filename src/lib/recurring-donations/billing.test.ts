@@ -5,7 +5,10 @@ const db = vi.hoisted(() => ({
   recurringDonationCycle: { create: vi.fn(), update: vi.fn() },
   notification: { create: vi.fn() },
 }));
-vi.mock('@/lib/prisma', () => ({ prisma: db }));
+vi.mock('@/db', async () => {
+  const { checkoutDbOver } = await import('../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => db as never) };
+});
 vi.mock('@/lib/donations', () => ({ donationsEnabled: () => true, sandboxInProductionReason: () => null }));
 vi.mock('@/lib/operations', () => ({ donationsSwitchedOff: vi.fn().mockResolvedValue(false) }));
 vi.mock('@/lib/donation-retry', () => ({ RETRY_CAMPAIGN_SELECT: {}, campaignRetryRefusal: vi.fn().mockReturnValue(null) }));
@@ -17,7 +20,7 @@ vi.mock('@/lib/payments/active-provider', () => ({
 vi.mock('@/lib/money/create-charged-donation', () => ({ createChargedDonation: vi.fn() }));
 vi.mock('@/lib/mail', () => ({ sendReportingFailure: vi.fn().mockResolvedValue(true) }));
 vi.mock('@/lib/mail/recurring-donation', () => ({ recurringDonationBillEmail: vi.fn().mockReturnValue({}) }));
-vi.mock('@/lib/contact-fields', () => ({ readUserEmail: () => 'donor@example.test', SELECT_USER_EMAIL: {} }));
+vi.mock('@/lib/contact-fields', () => ({ readUserEmail: () => 'donor@example.test' }));
 vi.mock('./stop-token', () => ({
   recurringStopPath: (t: string) => `/donasi-rutin/berhenti/${t}`,
   signRecurringStopToken: () => 'tok',

@@ -7,7 +7,6 @@ import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import type { Database } from '@/db';
 import { endPool } from '../../../tests/support/end-pool';
-import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
@@ -48,7 +47,8 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
 
   const databaseName = `donasi_rutin_${process.pid}`;
   let prisma: PrismaClient;
-  let appPool: import('pg').Pool | undefined;
+  let pool: Pool;
+  let db: Database;
   let billing: typeof import('@/lib/recurring-donations/billing');
   let service: typeof import('@/lib/recurring-donations/service');
   let stopToken: typeof import('@/lib/recurring-donations/stop-token');
@@ -122,9 +122,9 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
     prisma = new RealPrismaClient({ adapter });
 
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
-    const drizzled = appDrizzleOver(url);
-    appPool = drizzled.pool;
-    vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
+    pool = new Pool({ connectionString: url });
+    db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
+    vi.doMock('@/db', () => ({ db, schema }));
     // The active provider is a link provider (the mock adapter only does VAs);
     // everything else in the module is the real one.
     vi.doMock('@/lib/payments/active-provider', async () => {
@@ -164,7 +164,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
-    await endPool(appPool);
+    if (pool) await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -414,13 +414,13 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
       await billing.runRecurringDonationBilling(NOW, mailer);
       const [cycle] = await cyclesOf(rec.id);
 
-      let [view] = await service.listRecurringDonations(prisma, rec.donorId, NOW);
+      let [view] = await service.listRecurringDonations(db, rec.donorId, NOW);
       expect(view.cycles[0]).toMatchObject({ cycleIndex: 0, status: 'PENDING' });
       expect(view.cycles[0].payUrl).toMatch(/^https:\/\/pay\.example\.test\//);
 
       expect((await pay(cycle.donationId!)).status).toBe(200);
 
-      [view] = await service.listRecurringDonations(prisma, rec.donorId, NOW);
+      [view] = await service.listRecurringDonations(db, rec.donorId, NOW);
       expect(view.cycles[0]).toMatchObject({ status: 'PAID', payUrl: null });
     });
 
@@ -431,7 +431,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
 
       expect((await pay(cycle.donationId!, 'expire')).status).toBe(200);
 
-      const [view] = await service.listRecurringDonations(prisma, rec.donorId, NOW);
+      const [view] = await service.listRecurringDonations(db, rec.donorId, NOW);
       expect(view.cycles[0]).toMatchObject({ status: 'OVERDUE', payUrl: null });
     });
   });
@@ -480,10 +480,10 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
       const rec = await makeRecurring();
       const stranger = await makeUser();
 
-      expect(await service.stopRecurringDonation(prisma, { id: rec.id, donorId: stranger })).toEqual({ ok: false, error: 'not_found' });
+      expect(await service.stopRecurringDonation(db, { id: rec.id, donorId: stranger })).toEqual({ ok: false, error: 'not_found' });
       expect((await prisma.recurringDonation.findUniqueOrThrow({ where: { id: rec.id } })).status).toBe('ACTIVE');
 
-      expect(await service.stopRecurringDonation(prisma, { id: rec.id, donorId: rec.donorId })).toEqual({ ok: true });
+      expect(await service.stopRecurringDonation(db, { id: rec.id, donorId: rec.donorId })).toEqual({ ok: true });
       expect((await prisma.recurringDonation.findUniqueOrThrow({ where: { id: rec.id } })).status).toBe('STOPPED');
     });
   });
@@ -494,7 +494,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
     it('creates an active recurring donation for a Campaign that accepts donations', async () => {
       const donorId = await makeUser();
       const campaignId = await makeCampaign();
-      const result = await service.createRecurringDonation(prisma, { ...base(), donorId, campaignId });
+      const result = await service.createRecurringDonation(db, { ...base(), donorId, campaignId });
       expect(result.ok).toBe(true);
       const row = await prisma.recurringDonation.findFirstOrThrow({ where: { donorId } });
       expect(row).toMatchObject({ status: 'ACTIVE', amount: 50_000, period: 'MONTHLY', campaignId });
@@ -508,7 +508,7 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
     ])('refuses %s', async (_name, patch, error) => {
       const donorId = await makeUser();
       const campaignId = await makeCampaign();
-      const result = await service.createRecurringDonation(prisma, { ...base(), ...patch, donorId, campaignId });
+      const result = await service.createRecurringDonation(db, { ...base(), ...patch, donorId, campaignId });
       expect(result).toEqual({ ok: false, error });
       expect(await prisma.recurringDonation.count({ where: { donorId } })).toBe(0);
     });
@@ -517,9 +517,9 @@ describe.skipIf(!DATABASE_URL)('recurring donation (PKS 4.7) -- against real Pos
       const donorId = await makeUser();
       const closed = await makeCampaign({ lifecycleStatus: 'COMPLETED' });
       const wakaf = await makeCampaign({ kind: 'WAKAF' });
-      expect(await service.createRecurringDonation(prisma, { ...base(), donorId, campaignId: closed })).toEqual({ ok: false, error: 'campaign_unavailable' });
-      expect(await service.createRecurringDonation(prisma, { ...base(), donorId, campaignId: 'nope' })).toEqual({ ok: false, error: 'campaign_unavailable' });
-      expect(await service.createRecurringDonation(prisma, { ...base(), donorId, campaignId: wakaf })).toEqual({ ok: false, error: 'campaign_unavailable' });
+      expect(await service.createRecurringDonation(db, { ...base(), donorId, campaignId: closed })).toEqual({ ok: false, error: 'campaign_unavailable' });
+      expect(await service.createRecurringDonation(db, { ...base(), donorId, campaignId: 'nope' })).toEqual({ ok: false, error: 'campaign_unavailable' });
+      expect(await service.createRecurringDonation(db, { ...base(), donorId, campaignId: wakaf })).toEqual({ ok: false, error: 'campaign_unavailable' });
     });
   });
 });

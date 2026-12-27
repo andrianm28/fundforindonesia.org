@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { createRecurringDonation, findRegistrableCampaign, listRecurringDonations, type CreateRecurringError } from '@/lib/recurring-donations/service';
 import { MAX_DONATION_AMOUNT, MIN_DONATION_AMOUNT } from '@/lib/donations';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -39,12 +39,12 @@ export async function GET(request: NextRequest) {
   const session = await getServerSession();
   const donorId = session?.user?.id;
   if (!donorId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const recurringDonations = await listRecurringDonations(prisma, donorId);
+  const recurringDonations = await listRecurringDonations(db, donorId);
   // ?campaign=<id> (the link on the Campaign page): the page shows the title
   // of the Campaign it is about to register for instead of asking for an id.
   const campaignId = request.nextUrl.searchParams.get('campaign');
   if (!campaignId) return NextResponse.json({ recurringDonations });
-  const campaign = await findRegistrableCampaign(prisma, campaignId, new Date());
+  const campaign = await findRegistrableCampaign(db, campaignId, new Date());
   return NextResponse.json({ recurringDonations, campaign });
 }
 
@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Validasi gagal', fieldErrors: { startDate: ['Tanggal mulai tidak valid'] } }, { status: 400 });
   }
 
-  const created = await createRecurringDonation(prisma, { donorId, campaignId, amount, period, startDate: start, now: new Date() });
+  const created = await createRecurringDonation(db, { donorId, campaignId, amount, period, startDate: start, now: new Date() });
   if (!created.ok) {
     const { status, error } = ERROR_COPY[created.error];
     return NextResponse.json({ error }, { status });

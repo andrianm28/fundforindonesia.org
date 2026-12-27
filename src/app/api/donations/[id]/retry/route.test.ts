@@ -29,6 +29,12 @@ vi.mock('@/lib/prisma', () => {
   return { prisma };
 });
 
+vi.mock('@/db', async () => {
+  const { prisma } = await import('@/lib/prisma');
+  const { checkoutDbOver } = await import('../../../../../../tests/support/checkout-db-mock');
+  return { db: checkoutDbOver(() => prisma as never) };
+});
+
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }));
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));

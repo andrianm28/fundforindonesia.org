@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import type { DrizzleWriter } from "@/db/reader";
+import type { DrizzleTransaction } from "@/db/reader";
 import { campaignAuditMarker, donation as donationTable, donationReviewMarker } from "@/db/schema";
 import type { CampaignAuditMarker, DonationReviewMarker } from "@/generated/prisma/client";
 import { resolveAbuseThresholdsDrizzle } from "./abuse-thresholds";
@@ -39,7 +39,7 @@ import { raiseAmountReviewVerificationRequest, type VerificationRequestState } f
  * is not judged here yet.
  */
 
-export type ScrutinyDb = DrizzleWriter;
+export type ScrutinyDb = DrizzleTransaction;
 
 /**
  * What the evaluation reads and writes, and nothing more: a transaction it is

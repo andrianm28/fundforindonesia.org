@@ -1,3 +1,6 @@
+import { and, desc, eq } from 'drizzle-orm';
+import { isDrizzle, type DrizzleReader } from '@/db/reader';
+import { platformFeeRule, platformFeeThreshold } from '@/db/schema';
 import type { Kind, PlatformFeeScope, PrismaClient } from '@/generated/prisma/client';
 import { BPS_DENOMINATOR, type PercentBps } from './platform-fee';
 
@@ -33,6 +36,25 @@ export interface PlatformFeeBasis {
   thresholdAmount: number;
 }
 
+/** The latest rule of one scope for the one key that scope is set for. */
+function latestRule(
+  db: ReadDb | DrizzleReader,
+  scope: PlatformFeeScope,
+  key: { campaignId: string } | { category: string } | { kind: Kind },
+) {
+  if (!isDrizzle(db)) return db.platformFeeRule.findFirst({ where: { scope, ...key }, orderBy: { setAt: 'desc' } });
+  const sameKey =
+    'campaignId' in key
+      ? eq(platformFeeRule.campaignId, key.campaignId)
+      : 'category' in key
+        ? eq(platformFeeRule.category, key.category)
+        : eq(platformFeeRule.kind, key.kind);
+  return db.query.platformFeeRule.findFirst({
+    where: and(eq(platformFeeRule.scope, scope), sameKey),
+    orderBy: desc(platformFeeRule.setAt),
+  });
+}
+
 /**
  * The rate and waiver threshold in force for one Campaign right now:
  * Campaign override, then Category override, then Kind default -- first
@@ -43,23 +65,16 @@ export interface PlatformFeeBasis {
  * append-only (setPlatformFeeRule below) -- that is always the current one.
  */
 export async function resolvePlatformFeeBasis(
-  db: ReadDb,
+  db: ReadDb | DrizzleReader,
   params: { kind: Kind; category: string; campaignId: string },
 ): Promise<PlatformFeeBasis> {
   const [campaignRule, categoryRule, kindRule, threshold] = await Promise.all([
-    db.platformFeeRule.findFirst({
-      where: { scope: 'CAMPAIGN', campaignId: params.campaignId },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeRule.findFirst({
-      where: { scope: 'CATEGORY', category: params.category },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeRule.findFirst({
-      where: { scope: 'KIND', kind: params.kind },
-      orderBy: { setAt: 'desc' },
-    }),
-    db.platformFeeThreshold.findFirst({ orderBy: { setAt: 'desc' } }),
+    latestRule(db, 'CAMPAIGN', { campaignId: params.campaignId }),
+    latestRule(db, 'CATEGORY', { category: params.category }),
+    latestRule(db, 'KIND', { kind: params.kind }),
+    isDrizzle(db)
+      ? db.query.platformFeeThreshold.findFirst({ orderBy: desc(platformFeeThreshold.setAt) })
+      : db.platformFeeThreshold.findFirst({ orderBy: { setAt: 'desc' } }),
   ]);
 
   const percentBps = campaignRule?.percentBps ?? categoryRule?.percentBps ?? kindRule?.percentBps ?? 0;
@@ -75,7 +90,7 @@ export async function resolvePlatformFeeBasis(
  * copied at every call site.
  */
 export function resolvePlatformFeeBasisForCampaign(
-  db: ReadDb,
+  db: ReadDb | DrizzleReader,
   campaign: { id: string; kind: Kind; category: string },
 ): Promise<PlatformFeeBasis> {
   return resolvePlatformFeeBasis(db, { kind: campaign.kind, category: campaign.category, campaignId: campaign.id });

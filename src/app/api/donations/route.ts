@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { sealDonationGuestEmail, sealDonationGuestPhone } from '@/lib/contact-fields';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
+import { checkoutCampaign } from '@/db/checkout-campaign';
+import { prayer } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { clientAddress } from '@/lib/client-ip';
 import { guardRoute } from '@/lib/rate-limit-guard';
@@ -20,7 +20,6 @@ import { donationsSwitchedOff } from '@/lib/operations';
 import { zakatCheckoutRefusal } from '@/lib/zakat';
 import { formatRupiah } from '@/lib/utils/currency';
 import { campaignAcceptsDonations, donationBlock, expireIfPastDeadline } from "@/lib/campaign-lifecycle";
-import { COLLECTING_ENTITY_SELECT } from '@/lib/collecting-entity';
 import { donationRefusalCopy } from '@/lib/campaign-page-status';
 import { createChargedDonation } from '@/lib/money/create-charged-donation';
 import { VALID_PAYMENT_METHODS, PROVIDER_METHOD_FOR, paymentInstructionsFor } from '@/lib/money/payment-method-map';
@@ -84,7 +83,7 @@ export async function POST(request: NextRequest) {
 
   // The second lock: an Admin can close the gate from the panel without a
   // rebuild (src/lib/operations.ts). It only ever adds a refusal.
-  if (await donationsSwitchedOff(prisma)) {
+  if (await donationsSwitchedOff(db)) {
     return NextResponse.json({ error: DONATIONS_DISABLED_MESSAGE }, { status: 503 });
   }
 
@@ -106,19 +105,7 @@ export async function POST(request: NextRequest) {
     const sanitizedTrafficSource = sanitizeTrafficSource(trafficSource);
 
     // 2. Verify campaign exists and is active
-    const campaign = await prisma.campaign.findUnique({
-      where: { id: campaignId },
-      select: {
-        id: true,
-        lifecycleStatus: true,
-        deadline: true,
-        title: true,
-        isDemo: true,
-        kind: true,
-        category: true,
-        ...COLLECTING_ENTITY_SELECT,
-      },
-    });
+    const campaign = await checkoutCampaign(db, campaignId);
 
     if (!campaign) {
       return NextResponse.json(
@@ -141,7 +128,7 @@ export async function POST(request: NextRequest) {
     // Zakat adds no money path: it is this route, for a Campaign of Kind
     // ZAKAT, behind the module's switch and its configured recipient (ADR
     // 0028). Judged before anything else about the Campaign is revealed.
-    const zakatRefusal = await zakatCheckoutRefusal(prisma, campaign);
+    const zakatRefusal = await zakatCheckoutRefusal(db, campaign);
     if (zakatRefusal) {
       return NextResponse.json({ error: zakatRefusal.error }, { status: zakatRefusal.status });
     }
@@ -224,7 +211,7 @@ export async function POST(request: NextRequest) {
     let provider;
     let enabledMethods;
     try {
-      ({ provider, enabledMethods } = await resolveActivePaymentProvider(prisma));
+      ({ provider, enabledMethods } = await resolveActivePaymentProvider(db));
     } catch (err) {
       if (err instanceof PaymentProviderNotConfiguredError) {
         return NextResponse.json(
@@ -269,16 +256,17 @@ export async function POST(request: NextRequest) {
         trafficSource: sanitizedTrafficSource,
         ikrarConfirmed,
         // A signed-in Donor's contact details live on their User row; a Guest
-        // Donor's live here instead, sealed the same way (ADR 0012). The guest
-        // name stays plaintext by decision, like User.name.
+        // Donor's live here instead, sealed the same way (ADR 0012) by the
+        // Donation writer. The guest name stays plaintext by decision, like
+        // User.name.
         ...(donorId
           ? {}
           : {
               guestName: guestName || null,
               // Checked non-null above: a Guest Donor with no email was
               // refused before anything was written.
-              ...sealDonationGuestEmail(guestEmail as string),
-              ...sealDonationGuestPhone(guestPhone || null),
+              guestEmail: guestEmail as string,
+              guestPhone: guestPhone || null,
             }),
       },
     });
@@ -298,13 +286,12 @@ export async function POST(request: NextRequest) {
 
     // 7. If message is provided, create a Prayer record linked to the donation
     if (message) {
-      await prisma.prayer.create({
-        data: {
-          text: message,
-          donationId: donation.id,
-          campaignId,
-          userId: donorId,
-        },
+      await db.insert(prayer).values({
+        text: message,
+        donationId: donation.id,
+        campaignId,
+        userId: donorId,
+        createdAt: new Date(),
       });
     }
 

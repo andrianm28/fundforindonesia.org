@@ -1,6 +1,8 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { and, count, desc, eq } from 'drizzle-orm';
+import type { DrizzleReader, DrizzleWriter } from '@/db/reader';
+import { checkoutCampaign } from '@/db/checkout-campaign';
+import { payment, recurringDonation, recurringDonationCycle } from '@/db/schema';
 import { campaignAcceptsDonations, donationBlock } from '@/lib/campaign-lifecycle';
-import { RETRY_CAMPAIGN_SELECT } from '@/lib/donation-retry';
 import { zakatCheckoutRefusal } from '@/lib/zakat';
 import { MAX_DONATION_AMOUNT, MIN_DONATION_AMOUNT } from '@/lib/donations';
 import { verifyRecurringStopToken } from './stop-token';
@@ -14,8 +16,6 @@ import type { RecurringPeriod } from './schedule';
  * donation switch: a Donor may register or stop while donations are off; the
  * job simply issues no bill until they are back on.
  */
-
-type ServiceDb = Pick<PrismaClient, 'recurringDonation' | 'campaign' | 'siteSetting'>;
 
 /** Active recurring donations one Donor may hold, so one account cannot queue unbounded bills. */
 export const MAX_ACTIVE_RECURRING_PER_DONOR = 20;
@@ -78,11 +78,11 @@ function wibDate(now: Date): string {
  * money. Used to register and to name the Campaign on the registration page.
  */
 export async function findRegistrableCampaign(
-  db: ServiceDb,
+  db: DrizzleReader,
   campaignId: string,
   now: Date,
 ): Promise<{ id: string; title: string } | null> {
-  const campaign = await db.campaign.findUnique({ where: { id: campaignId }, select: RETRY_CAMPAIGN_SELECT });
+  const campaign = await checkoutCampaign(db, campaignId);
   if (
     !campaign ||
     campaign.isDemo ||
@@ -101,7 +101,7 @@ export async function findRegistrableCampaign(
 export type CreateRecurringError = 'amount_out_of_range' | 'start_in_past' | 'campaign_unavailable' | 'too_many';
 
 export async function createRecurringDonation(
-  db: ServiceDb,
+  db: DrizzleWriter,
   params: { donorId: string; campaignId: string; amount: number; period: RecurringPeriod; startDate: Date; now: Date },
 ): Promise<{ ok: true; id: string } | { ok: false; error: CreateRecurringError }> {
   const { donorId, campaignId, amount, period, startDate, now } = params;
@@ -121,14 +121,17 @@ export async function createRecurringDonation(
     return { ok: false, error: 'campaign_unavailable' };
   }
 
-  const active = await db.recurringDonation.count({ where: { donorId, status: 'ACTIVE' } });
+  const [{ active }] = await db
+    .select({ active: count() })
+    .from(recurringDonation)
+    .where(and(eq(recurringDonation.donorId, donorId), eq(recurringDonation.status, 'ACTIVE')));
   if (active >= MAX_ACTIVE_RECURRING_PER_DONOR) return { ok: false, error: 'too_many' };
 
-  const row = await db.recurringDonation.create({
-    data: { donorId, campaignId, amount, period, startDate },
-    select: { id: true },
-  });
-  return { ok: true, id: row.id };
+  const [row] = await db
+    .insert(recurringDonation)
+    .values({ donorId, campaignId, amount, period, startDate, createdAt: new Date() })
+    .returning({ id: recurringDonation.id });
+  return { ok: true, id: row!.id };
 }
 
 /**
@@ -138,23 +141,27 @@ export async function createRecurringDonation(
  * already stopped one succeeds and changes nothing.
  */
 export async function stopRecurringDonation(
-  db: ServiceDb,
+  db: DrizzleWriter,
   params: { id: string; donorId?: string },
   now: Date = new Date(),
 ): Promise<{ ok: true } | { ok: false; error: 'not_found' }> {
-  const where = { id: params.id, ...(params.donorId ? { donorId: params.donorId } : {}) };
-  const stopped = await db.recurringDonation.updateMany({
-    where: { ...where, status: 'ACTIVE' },
-    data: { status: 'STOPPED', stoppedAt: now },
-  });
-  if (stopped.count > 0) return { ok: true };
-  const existing = await db.recurringDonation.findFirst({ where, select: { id: true } });
+  const own = and(
+    eq(recurringDonation.id, params.id),
+    params.donorId ? eq(recurringDonation.donorId, params.donorId) : undefined,
+  );
+  const stopped = await db
+    .update(recurringDonation)
+    .set({ status: 'STOPPED', stoppedAt: now })
+    .where(and(own, eq(recurringDonation.status, 'ACTIVE')))
+    .returning({ id: recurringDonation.id });
+  if (stopped.length > 0) return { ok: true };
+  const existing = await db.query.recurringDonation.findFirst({ where: own, columns: { id: true } });
   return existing ? { ok: true } : { ok: false, error: 'not_found' };
 }
 
 /** Stops through the signed link in a bill email: no session, the token bound to the id is the credential. */
 export async function stopRecurringDonationByToken(
-  db: ServiceDb,
+  db: DrizzleWriter,
   token: unknown,
   now: Date = new Date(),
 ): Promise<{ ok: true } | { ok: false; error: 'not_found' }> {
@@ -178,36 +185,29 @@ export interface RecurringDonationView {
 
 /** A Donor's recurring donations with their most recent cycles, newest first. */
 export async function listRecurringDonations(
-  db: ServiceDb,
+  db: DrizzleReader,
   donorId: string,
   now: Date = new Date(),
 ): Promise<RecurringDonationView[]> {
-  const rows = await db.recurringDonation.findMany({
-    where: { donorId },
-    orderBy: { createdAt: 'desc' },
-    select: {
-      id: true,
-      amount: true,
-      period: true,
-      startDate: true,
-      status: true,
-      stoppedAt: true,
-      campaign: { select: { id: true, slug: true, title: true } },
-      cycles: {
-        orderBy: { cycleIndex: 'desc' },
-        take: CYCLES_SHOWN,
-        select: {
-          cycleIndex: true,
-          dueDate: true,
-          createdAt: true,
+  const rows = await db.query.recurringDonation.findMany({
+    where: eq(recurringDonation.donorId, donorId),
+    orderBy: desc(recurringDonation.createdAt),
+    columns: { id: true, amount: true, period: true, startDate: true, status: true, stoppedAt: true },
+    with: {
+      campaign: { columns: { id: true, slug: true, title: true } },
+      recurringDonationCycles: {
+        orderBy: desc(recurringDonationCycle.cycleIndex),
+        limit: CYCLES_SHOWN,
+        columns: { cycleIndex: true, dueDate: true, createdAt: true },
+        with: {
           donation: {
-            select: {
-              paymentStatus: true,
+            columns: { paymentStatus: true },
+            with: {
               payments: {
-                where: { status: 'PENDING' },
-                orderBy: { createdAt: 'desc' },
-                take: 1,
-                select: { redirectUrl: true, expiresAt: true },
+                where: eq(payment.status, 'PENDING'),
+                orderBy: desc(payment.createdAt),
+                limit: 1,
+                columns: { redirectUrl: true, expiresAt: true },
               },
             },
           },
@@ -224,7 +224,7 @@ export async function listRecurringDonations(
     startDate: row.startDate,
     status: row.status,
     stoppedAt: row.stoppedAt,
-    cycles: row.cycles.map((cycle) => {
+    cycles: row.recurringDonationCycles.map((cycle) => {
       const status = cycleStatus(cycle, now);
       return {
         cycleIndex: cycle.cycleIndex,
