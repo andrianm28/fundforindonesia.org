@@ -138,6 +138,9 @@ const CATALOGUE_DECISION_READERS = [
   // The public organisation profile (/lembaga/[id], PKS 12(5)) lists the
   // organisation's Campaigns exactly as the public catalogue does.
   'src/lib/organisation-profile.ts',
+  // The Stories page needs the public feed's status and zakat rule. It always
+  // passes `includeDemo: false`, so the switch cannot change what it lists.
+  'src/lib/stories.ts',
   'src/lib/subject-guard.ts',
 ];
 const ASKS_THE_DECISION = /\b(showDemoCampaigns|catalogueDemoWhere|feedCampaignWhere|listableCampaignWhere|SHOW_DEMO_CAMPAIGNS)\b/;
