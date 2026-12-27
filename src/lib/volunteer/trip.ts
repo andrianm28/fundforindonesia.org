@@ -17,10 +17,8 @@ import {
   VolunteerTripStatus,
   VolunteerTripStatusChangeAction,
   type Assignment,
-  type Registration,
-  type VolunteerBatch,
-  type VolunteerTrip,
-} from '@/generated/prisma/client';
+} from '@/db/enums';
+import type { Registration, VolunteerBatch, VolunteerTrip } from '@/db/rows';
 import { LifecycleValidationError, SameAdminLiftError } from '@/lib/campaign-lifecycle-errors';
 import { fundraiserOnlyRefusal, judgeCapacity, requireAssignmentFor } from '@/lib/capacity';
 import { recordIdentityVerificationDrizzle } from '@/lib/identity-verification';

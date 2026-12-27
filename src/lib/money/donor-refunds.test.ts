@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getTableName, type SQL, type Table } from 'drizzle-orm';
-import { Kind } from '@/generated/prisma/client';
+import { Kind } from '@/db/enums';
 import { whereOf } from '../../../tests/support/refund-db-mock';
 import { readDonorRefundConfig } from './donor-refund-config';
 

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { and, asc, eq, exists, isNull } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign, campaignFlag, cancellationRequest } from '@/db/schema';
-import { Assignment, CampaignStatus, CancellationRequestStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatus, CancellationRequestStatus } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: Flags, Suspensions and Cancellation requests change.

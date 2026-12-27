@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getTableName, type SQL, type Table } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { CampaignStatus, StatusChangeCapacity, VolunteerTripStatus, type Kind } from '@/generated/prisma/client';
+import { CampaignStatus, StatusChangeCapacity, VolunteerTripStatus, type Kind } from '@/db/enums';
 import {
   lockAndLoad,
   requireActiveContentFieldsEditable,

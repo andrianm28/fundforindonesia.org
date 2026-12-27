@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { transactionWithin } from '@/db/transaction-limits';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { buildReconciliationReport } from '@/lib/money/reconciliation-report';
 
 /**

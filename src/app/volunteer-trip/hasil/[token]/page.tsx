@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import type { PaymentStatus } from '@/generated/prisma/client';
+import type { PaymentStatus } from '@/db/enums';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { registration as registrationTable } from '@/db/schema';

@@ -2,7 +2,7 @@ import { asc, count } from 'drizzle-orm';
 import { db } from '@/db';
 import { campaign, category } from '@/db/schema';
 import { AdminCategoryManager } from '@/components/admin/AdminCategoryManager';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

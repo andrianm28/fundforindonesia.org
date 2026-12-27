@@ -37,7 +37,6 @@ const refusing = vi.hoisted(
       },
     ),
 );
-vi.mock('@/lib/prisma', () => ({ prisma: refusing('prisma') }));
 vi.mock('@/db', async (original) => ({ ...(await original<typeof import('@/db')>()), db: refusing('db') }));
 
 import { getServerSession } from '@/lib/auth';

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { hasAssignment } from "@/lib/assignment";
 
 // Re-exported so existing imports keep working.

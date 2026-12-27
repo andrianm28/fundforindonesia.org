@@ -4,7 +4,7 @@ import { campaign, category, prayer } from '@/db/schema';
 import { AdminHomeCuration, type CurationItem } from '@/components/admin/AdminHomeCuration';
 import { listCuration, type CuratedCampaign } from '@/lib/home-curation';
 import { publicPrayerCondition } from '@/lib/prayer-moderation';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

@@ -14,7 +14,7 @@ import { blockedStatements } from '../../../../../../tests/support/lock-wait';
  * its $queryRaw refuses the void the advisory lock returns.
  */
 const { holder, delegate } = vi.hoisted(() => ({
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
@@ -22,7 +22,6 @@ const { holder, delegate } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(async () => ({ user: { id: 'a1', assignments: ['ADMIN'] } })),
 }));
@@ -65,7 +64,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Zakat distribution recording -- against rea
     if (!TEST_DATABASE_URL) return;
     world = await createMoneyWorld('zakat_distribution');
     holder.db = world.db;
-    holder.prisma = world.prisma;
     await world.users('a1', 'fundraiser', 'fundraiser2');
     await world.db.insert(partnerOrganisation).values(
       [['org', 'fundraiser'], ['lain', 'fundraiser2']].map(([id, fundraiserId]) => ({

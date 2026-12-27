@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse } from '@/lib/refusal-response';
 import { failPayout } from '@/lib/money/payouts';
 

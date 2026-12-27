@@ -2,7 +2,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { Database } from '@/db';
 import type { DrizzleReader } from '@/db/reader';
 import { escrowHoldSetting } from '@/db/schema';
-import type { EscrowHoldScope } from '@/generated/prisma/client';
+import type { EscrowHoldScope } from '@/db/enums';
 import { ESCROW_HOLD_DAYS } from './escrow';
 
 /**

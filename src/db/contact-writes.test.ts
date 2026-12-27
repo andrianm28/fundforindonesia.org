@@ -12,14 +12,15 @@ import {
   readInquiryContactPhone,
   readUserEmail,
   readUserPhone,
+  sealUserEmail,
 } from '@/lib/contact-fields';
+import { loadKeys, protectContactWrite, type ContactModel } from '@/lib/contact-write-seal';
 import type { Database } from './index';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
 
 /**
  * The Drizzle repository for contact details (ADR 0012, drizzle-migration 02).
- * Prisma sealed in a client hook; Drizzle has none, so the repository is the
- * boundary, and the last block here keeps every Drizzle write to the four
+ * Drizzle has no client hook, so the repository is the boundary, and the last block here keeps every Drizzle write to the four
  * tables going through it.
  */
 
@@ -173,6 +174,36 @@ describe.skipIf(!TEST_DATABASE_URL)('the repository -- against real Postgres', (
     });
     expect(stored.accountNumberCiphertext).not.toContain('1234567890');
     expect(readBankAccountNumber(stored)).toBe('1234567890');
+  });
+});
+
+describe('what the seal does with a row', () => {
+  const seal = (model: ContactModel, data: Record<string, unknown>) => protectContactWrite(loadKeys(), model, data);
+
+  it('drops a Donor account email and phone, and writes what the call-site seal writes', () => {
+    const data = seal('user', { name: 'Andi', email: 'Andi@Email.com', phone: '0812' });
+    const sealed = sealUserEmail('Andi@Email.com');
+
+    expect(Object.keys(data).sort()).toEqual(
+      ['emailCiphertext', 'emailHmac', 'emailHmacKeyId', 'emailKeyId', 'name', 'phoneCiphertext', 'phoneKeyId'],
+    );
+    expect([data.emailHmac, data.emailHmacKeyId, data.emailKeyId]).toEqual([sealed.emailHmac, sealed.emailHmacKeyId, sealed.emailKeyId]);
+    expect(readUserEmail(data as { emailCiphertext: string; emailKeyId: string })).toBe('Andi@Email.com');
+  });
+
+  it('seals a Bank Account number and leaves the holder name readable', () => {
+    const data = seal('bankAccount', { accountNumber: '1234567890', accountName: 'Andi' });
+
+    expect(Object.keys(data).filter((name) => name.startsWith('account')).sort()).toEqual(
+      ['accountName', 'accountNumberCiphertext', 'accountNumberKeyId'],
+    );
+    expect(data.accountName).toBe('Andi');
+    expect(readBankAccountNumber(data as { accountNumberCiphertext: string; accountNumberKeyId: string })).toBe('1234567890');
+  });
+
+  it('clears the sealed columns when the detail is cleared, and leaves other writes alone', () => {
+    expect(seal('user', { phone: null })).toEqual({ phoneCiphertext: null, phoneKeyId: null });
+    expect(seal('user', { name: 'Andi' })).toEqual({ name: 'Andi' });
   });
 });
 

@@ -25,9 +25,9 @@ function deriveKey(domain: string, secret?: string): Buffer {
  * holds anything derived from the hash that could be tested offline without
  * the server's secret; `null` (a Google account) has its own value.
  */
-export function sessionPasswordClaim(password: string | null, secret?: string): string {
+export function sessionPasswordClaim(passwordHash: string | null, secret?: string): string {
   return createHmac('sha256', deriveKey(SESSION_DOMAIN, secret))
-    .update(JSON.stringify([password ?? null]))
+    .update(JSON.stringify([passwordHash ?? null]))
     .digest('hex')
     .slice(0, 16);
 }

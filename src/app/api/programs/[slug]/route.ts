@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { withAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { db } from "@/db";
 import { updateProgramBySlug } from "@/lib/program-admin";

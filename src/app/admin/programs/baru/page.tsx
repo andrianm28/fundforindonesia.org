@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { AdminProgramForm } from '@/components/admin/AdminProgramForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 /** Program baru: the create form (ticket 78). */

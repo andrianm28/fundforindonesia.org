@@ -25,7 +25,6 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/lib/rate-limit', () => ({ consumeRateLimit: vi.fn(async () => state.limiter) }));
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => state.session }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/db', () => ({ db: new Proxy({}, { get: (_t, key) => Reflect.get(state.db, key) }) }));
 
 import { POST } from './route';

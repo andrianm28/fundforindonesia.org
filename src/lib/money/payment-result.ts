@@ -1,4 +1,4 @@
-import type { PaymentStatus } from '@/generated/prisma/client';
+import type { PaymentStatus } from '@/db/enums';
 
 /**
  * What a Donation's payment result page (ticket 98) tells the Donor, read from

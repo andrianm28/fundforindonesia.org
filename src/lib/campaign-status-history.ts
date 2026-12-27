@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm';
 import type { Database } from '@/db';
 import { campaignStatusChange, user } from '@/db/schema';
-import type { CampaignStatusChangeAction, StatusChangeCapacity } from '@/generated/prisma/client';
+import type { CampaignStatusChangeAction, StatusChangeCapacity } from '@/db/enums';
 
 /**
  * The Campaign's status history as the moderation and admin screens show it

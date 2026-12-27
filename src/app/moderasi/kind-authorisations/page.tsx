@@ -1,4 +1,4 @@
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { db } from "@/db";
 import { kindAuthorisationsNeedingRenewal } from "@/lib/kind-authorisation-renewal";
 import { KIND_LABEL } from "@/lib/campaign-kind";

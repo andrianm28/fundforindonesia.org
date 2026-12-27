@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
+import { getTableColumns } from 'drizzle-orm';
 import { describe, it, expect } from 'vitest';
-import { findPrismaFieldReferences } from '../../tests/support/prisma-field-references';
+import { bankAccount, donation, partnershipInquiry, user } from '@/db/schema';
 
 /**
  * The contract step of ADR 0012 (prd-compliance 16): the plaintext columns for
@@ -112,38 +113,28 @@ describe('application code', () => {
   const source = (file: string) => readFileSync(file, 'utf8');
 
   it('reaches a contact detail only through the one module that seals it', () => {
-    // A text scan cannot tell `email:` in a Prisma `data` from `email:` in a
+    // A text scan cannot tell `email:` in a written row from `email:` in a
     // form body or a mail template, so it is not used to decide this. What is
     // checked here is the shape of the two modules the contract depends on, and
     // the type-checker guard below is what actually proves no reader names a
     // dropped column.
     expect(source('src/lib/contact-fields.ts')).toMatch(/export function sealUserEmail/);
-    // The seal both write boundaries share: the Prisma hook and the Drizzle
-    // repository (drizzle-migration 02).
+    // The seal, and the repository every write goes through (contact-writes.test.ts).
     expect(source('src/lib/contact-write-seal.ts')).toMatch(/sealUserEmail/);
-    expect(source('src/lib/field-protection.ts')).toMatch(/protectContactWrite/);
     expect(source('src/db/contact-writes.ts')).toMatch(/protectContactWrite/);
   });
 
-  // The real guard, and the one that starts biting the moment a column comes
-  // back: the type checker resolves each name against Prisma's generated types,
-  // so this is a statement about the database surface rather than about text.
-  // It passes vacuously while the columns are gone -- which is the point, and is
-  // why the schema assertions above carry the same contract.
-  it('names none of the dropped columns in any application file or the seed', () => {
-    const references = [
-      { model: 'User', fields: ['email', 'phone'] },
-      { model: 'BankAccount', fields: ['accountNumber'] },
-      { model: 'Donation', fields: ['guestEmail', 'guestPhone'] },
-      { model: 'PartnershipInquiry', fields: ['contactEmail', 'contactPhone'] },
-    ].flatMap(({ model: modelName, fields }) =>
-      findPrismaFieldReferences({
-        model: modelName,
-        fields,
-        alsoScan: ['prisma/seed.ts', 'prisma/backfill-contact-fields.ts'],
-      }),
-    );
-
-    expect(references).toEqual([]);
-  }, 240_000);
+  // The real guard: src/db/schema.ts is what application code can name (and
+  // schema-parity.test.ts holds it to the migrated database), so a column that
+  // is not in it cannot be read or written without the type check failing.
+  it('has none of the dropped columns on any table the application can name', () => {
+    for (const [table, fields] of [
+      [user, ['email', 'phone']],
+      [bankAccount, ['accountNumber']],
+      [donation, ['guestEmail', 'guestPhone']],
+      [partnershipInquiry, ['contactEmail', 'contactPhone']],
+    ] as const) {
+      for (const field of fields) expect(Object.keys(getTableColumns(table))).not.toContain(field);
+    }
+  });
 });

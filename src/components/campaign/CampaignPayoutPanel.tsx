@@ -14,7 +14,7 @@ import { exceedsPayoutBalance } from '@/lib/payout-balance-rule';
 import { PAYOUT_REQUESTABLE_STATUSES } from '@/lib/payout-requestable-statuses';
 import { PAYOUT_STATUS_LABEL } from '@/lib/payout-status-label';
 import type { CampaignLifecycleStatus } from '@/types/campaign';
-import type { PayoutStatus } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
 import { PayoutSupportingPapers, type PayoutPaper } from './PayoutSupportingPapers';
 
 /**

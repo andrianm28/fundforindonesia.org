@@ -1,5 +1,5 @@
 import { AssignCollectingEntityScreen } from "@/components/collecting-entity/AssignCollectingEntityScreen";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Rendered per request: the list changes as Collecting Entities are assigned.

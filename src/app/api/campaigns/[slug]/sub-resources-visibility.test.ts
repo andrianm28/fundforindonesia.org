@@ -9,7 +9,7 @@ import { GET as getDisbursements } from './disbursements/route';
 // answer exactly as GET /api/campaigns/[slug] does: to anyone else it does
 // not exist.
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     campaignUpdate: { findMany: vi.fn(), count: vi.fn() },
@@ -20,7 +20,7 @@ vi.mock('@/lib/prisma', () => ({
 
 vi.mock('@/db', async () => {
   const { drizzleOverPrismaMocks } = await import('../../../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 
@@ -28,7 +28,7 @@ vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFind = vi.mocked(prisma.campaign.findUnique);

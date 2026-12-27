@@ -23,12 +23,6 @@ vi.mock('@/db', () => ({
     { get: (_target, key) => (state.db.db as unknown as Record<string | symbol, unknown>)[key] },
   ),
 }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy(
-    {},
-    { get: (_target, key) => (state.db.prisma as Record<string | symbol, unknown>)[key] },
-  ),
-}));
 
 import { POST } from './route';
 import { getServerSession } from '@/lib/auth';

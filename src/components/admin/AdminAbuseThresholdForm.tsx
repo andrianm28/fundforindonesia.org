@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import type { AbuseThresholdKind } from '@/generated/prisma/client';
+import type { AbuseThresholdKind } from '@/db/enums';
 
 /**
  * One of the four limits an Admin sets (ticket 27; src/lib/abuse-thresholds.ts,

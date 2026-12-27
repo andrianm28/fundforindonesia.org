@@ -4,11 +4,6 @@ vi.mock("@/lib/auth", () => ({
   getServerSession: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    donation: { count: vi.fn().mockResolvedValue(1) },
-  },
-}));
 vi.mock("@/db", async () => ({ db: (await import("../../../tests/support/db-double")).dbDouble }));
 
 vi.mock("next/navigation", () => ({

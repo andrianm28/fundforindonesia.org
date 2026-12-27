@@ -1,4 +1,4 @@
-import type { PartnershipBudgetRange, PartnershipInquiryStatus, Sector } from '@/generated/prisma/client';
+import type { PartnershipBudgetRange, PartnershipInquiryStatus, Sector } from '@/db/enums';
 import {
   sealInquiryCompanyAddress,
   sealInquiryCompanyNpwp,

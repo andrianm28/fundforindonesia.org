@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { DrizzleWriter } from '@/db/reader';
 import { campaign as campaignTable, payment } from '@/db/schema';
-import type { Kind } from '@/generated/prisma/client';
+import type { Kind } from '@/db/enums';
 import type { ChargeResult, PaymentMethod, PaymentProvider } from '@/lib/payments';
 import { canonicalPaymentProviderName } from '@/lib/payments/provider-names';
 import { merchantEntityForPurpose, type MerchantEntity } from '@/lib/payments/merchant';

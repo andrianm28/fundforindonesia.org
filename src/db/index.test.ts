@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Without a real DATABASE_URL (`next build` uses a dummy one; unit tests have
- * none) `db` is the build-time stand-in, the twin of src/lib/prisma.ts's mock:
+ * none) `db` is the build-time stand-in, where
  * queries resolve to no rows and nothing tries to connect.
  */
 describe('db without a database', () => {

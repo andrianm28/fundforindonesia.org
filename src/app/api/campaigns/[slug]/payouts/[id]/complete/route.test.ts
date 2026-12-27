@@ -7,7 +7,7 @@ import { POST } from './route';
 // and its balance guard are exercised for real: assertions below check the
 // rows actually handed to ledgerEntry.createMany, not merely that some
 // function was called.
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     payout: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn() },
@@ -29,11 +29,11 @@ vi.mock('@/lib/payments', async () => {
 
 vi.mock('@/db', async () => {
   const { payoutDb } = await import('../../../../../../../../tests/support/payout-db-mock');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../../../tests/support/model-mocks');
   return { db: payoutDb(prisma) };
 });
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 import { getPaymentProvider, PaymentProviderNotConfiguredError } from '@/lib/payments';
 

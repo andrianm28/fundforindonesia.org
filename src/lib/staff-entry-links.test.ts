@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { staffEntryLinks } from './staff-entry-links';
 
 describe('staffEntryLinks (ticket 86)', () => {

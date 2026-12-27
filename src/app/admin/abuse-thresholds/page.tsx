@@ -3,8 +3,8 @@ import { db } from '@/db';
 import { abuseThreshold, user } from '@/db/schema';
 import { resolveAbuseThresholdsDrizzle } from '@/lib/abuse-thresholds';
 import { AdminAbuseThresholdForm } from '@/components/admin/AdminAbuseThresholdForm';
-import type { AbuseThresholdKind } from '@/generated/prisma/client';
-import { Assignment } from '@/generated/prisma/client';
+import type { AbuseThresholdKind } from '@/db/enums';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

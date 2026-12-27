@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { vi } from 'vitest';
-import { CampaignStatus } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/db/enums';
 import type { SQL } from 'drizzle-orm';
 import type { Database } from '@/db';
 import { campaign as campaignTable } from '@/db/schema';

@@ -6,7 +6,7 @@ import { withCountedCollectedAmount } from "@/lib/money/counted-payment";
 import Link from "next/link";
 import { effectiveStatus } from "@/lib/campaign-lifecycle";
 import { CampaignStatusBadge } from "@/components/campaign/CampaignStatusBadge";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 export default async function AdminCampaignsPage() {

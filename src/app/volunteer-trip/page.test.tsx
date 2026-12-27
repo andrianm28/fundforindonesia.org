@@ -7,7 +7,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
  * date -- each linking to its detail page. Nothing here starts a Registration.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 const catalog = vi.hoisted(() => ({ listCatalogTrips: vi.fn() }));
 vi.mock('@/lib/volunteer/catalog', () => catalog);
 

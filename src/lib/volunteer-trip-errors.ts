@@ -1,4 +1,4 @@
-import type { RegistrationStatus, VolunteerBatchStatus, VolunteerTripStatus } from '@/generated/prisma/client';
+import type { RegistrationStatus, VolunteerBatchStatus, VolunteerTripStatus } from '@/db/enums';
 import { DomainError, type TripErrorCode } from '@/lib/domain-errors';
 
 /**

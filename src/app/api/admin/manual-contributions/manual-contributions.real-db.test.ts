@@ -14,7 +14,7 @@ import { blockedStatements } from '../../../../../tests/support/lock-wait';
 const { actor, holder, delegate } = await vi.hoisted(async () => ({
   /** Who is signed in, per request: two requests at once keep their own Admin. */
   actor: new (await import('node:async_hooks')).AsyncLocalStorage<string>(),
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
@@ -22,7 +22,6 @@ const { actor, holder, delegate } = await vi.hoisted(async () => ({
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(async () => ({ user: { id: actor.getStore(), assignments: ['ADMIN'] } })),
 }));
@@ -58,7 +57,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Manual Contribution commands -- against rea
     if (!TEST_DATABASE_URL) return;
     world = await createMoneyWorld('manual_contribution');
     holder.db = world.db;
-    holder.prisma = world.prisma;
     await world.users('owner', 'a1', 'a2', 'a3', 'a4');
     const row = (id: string, over: Record<string, unknown> = {}) => ({
       id, slug: id, title: `Judul ${id}`, description: 'd', story: 's', coverImage: '/uploads/a.jpg',

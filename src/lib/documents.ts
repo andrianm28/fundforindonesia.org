@@ -13,7 +13,7 @@ import {
   verificationChecklistItem,
   verificationRequest,
 } from "@/db/schema";
-import { Assignment, type Kind } from "@/generated/prisma/client";
+import { Assignment, type Kind } from "@/db/enums";
 import { hasAssignment } from "./assignment";
 import { sniffImageType } from "./uploads";
 import { DOCUMENT_UPLOADABLE_STATUSES } from "./document-uploadable-statuses";

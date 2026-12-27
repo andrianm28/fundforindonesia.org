@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { endPool } from '../../../tests/support/end-pool';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Campaign Transfer (prd-compliance 33) against a REAL Postgres.
@@ -36,7 +35,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
   }
 
   const databaseName = `campaign_transfer_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let transfers: typeof import('@/lib/money/campaign-transfers');
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
@@ -62,10 +61,7 @@ describe.skipIf(!DATABASE_URL)('Campaign Transfer -- against real Postgres (prd-
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     reads = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: reads.db }));
     transfers = await import('@/lib/money/campaign-transfers');

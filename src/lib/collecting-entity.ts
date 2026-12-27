@@ -1,4 +1,4 @@
-import type { Kind } from "@/generated/prisma/client";
+import type { Kind } from "@/db/enums";
 
 /**
  * The Collecting Entity of a Campaign, its Fundraising Permit, and its Kind

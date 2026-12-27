@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { getServerSession } from "@/lib/auth";
 import { hasAssignment } from "@/lib/withAssignmentCheck";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
 import { db } from "@/db";
 import { resolveOperationsOrDefaults } from "@/lib/operations";

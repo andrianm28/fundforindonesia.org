@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs';
+import { getTableColumns } from 'drizzle-orm';
 import { describe, it, expect } from 'vitest';
-import { Prisma } from '@/generated/prisma/client';
+import { campaign } from '@/db/schema';
 
 /**
  * The legacy Campaign `status` string is gone (legacy-status-contract 03):
@@ -10,7 +11,7 @@ import { Prisma } from '@/generated/prisma/client';
  */
 describe('the dropped legacy Campaign status column', () => {
   it('is no longer a Campaign field', () => {
-    const fields = Object.keys(Prisma.CampaignScalarFieldEnum);
+    const fields = Object.keys(getTableColumns(campaign));
     expect(fields).not.toContain('status');
     expect(fields).toContain('lifecycleStatus');
   });

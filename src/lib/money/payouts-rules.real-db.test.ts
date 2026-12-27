@@ -1,8 +1,6 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   bankAccount,
   campaign,
@@ -22,6 +20,7 @@ import { MockMailer } from '@/lib/mail';
 import { campaignBalance, tripBalance } from './ledger';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 import { blockedStatements } from '../../../tests/support/lock-wait';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * The Payout rules on a real Postgres: what two operators at once can and
@@ -36,7 +35,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let payouts: typeof import('./payouts');
   let refunds: typeof import('./refunds');
   let reports: typeof import('@/lib/usage-reports');
@@ -46,9 +45,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('payout_rules');
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(world.pool.options.connectionString!);
     vi.doMock('@/db', () => ({ db: world.db }));
     payouts = await import('./payouts');
     refunds = await import('./refunds');

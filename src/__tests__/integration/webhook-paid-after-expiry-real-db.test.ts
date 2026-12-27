@@ -3,12 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 52: a `paid` event for a Payment already EXPIRED or FAILED must not be
@@ -53,7 +52,7 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
   }
 
   const databaseName = `webhook_late_paid_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let appPool: import('pg').Pool | undefined;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
@@ -85,12 +84,9 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
 
-    // After the database exists, before anything resolving '@/lib/prisma' loads.
-    vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    // After the database exists, before anything resolving '@/db' loads.
     const drizzled = appDrizzleOver(url);
     appPool = drizzled.pool;
     vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));

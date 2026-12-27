@@ -5,11 +5,11 @@ import { db } from '@/db';
 import { refund as refundTable } from '@/db/schema';
 import { formatRupiah } from '@/lib/utils/currency';
 import { loadRefundSubjects, refundSubjectKey, type RefundSubjectInfo } from '@/lib/refund-subject-lookup';
-import type { Refund } from '@/generated/prisma/client';
+import type { Refund } from '@/db/rows';
 import { lateSettlementWorklistPage } from '@/lib/money/campaign-refund-proposals';
 import { isDonorInitiatedRefund } from '@/lib/money/donor-refunds';
 import { AdminLateSettlementRefundButton } from '@/components/admin/AdminLateSettlementRefundButton';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

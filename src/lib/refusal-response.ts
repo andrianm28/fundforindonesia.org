@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import type { Assignment, StatusChangeCapacity } from '@/generated/prisma/client';
+import type { Assignment, StatusChangeCapacity } from '@/db/enums';
 import { domainErrorToHttp } from '@/lib/domain-errors';
 import { fundraiserOnlyRefusal, judgeCapacity, type CapacitySubject, type RequestedCapacity } from '@/lib/capacity';
 import { BatchFieldsInvalidError } from '@/lib/volunteer-trip-errors';

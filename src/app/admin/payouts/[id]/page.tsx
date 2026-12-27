@@ -8,7 +8,7 @@ import { PAYOUT_STATUS_LABEL } from '@/lib/payout-status-label';
 import { loadPayoutSubject } from '@/lib/payout-subject-lookup';
 import { AdminPayoutActionForm } from '@/components/admin/AdminPayoutActionForm';
 import { AdminUsageReportPanel } from '@/components/admin/AdminUsageReportPanel';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 type RouteContext = { params: Promise<{ id: string }> };

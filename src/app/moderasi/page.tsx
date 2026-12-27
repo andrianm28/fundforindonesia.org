@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Assignment, VerificationOutcome } from "@/generated/prisma/client";
+import { Assignment, VerificationOutcome } from "@/db/enums";
 import { count, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { bankAccountVerificationRequest, verificationRequest } from "@/db/schema";

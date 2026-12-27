@@ -19,49 +19,53 @@
 // src/db/schema-parity.test.ts proves this file matches the migrated database.
 import { pgTable, varchar, timestamp, text, integer, index, foreignKey, boolean, uniqueIndex, jsonb, check, doublePrecision, primaryKey, pgEnum } from "drizzle-orm/pg-core"
 import { sql } from "drizzle-orm"
+import * as enums from "./enums"
 import { createId } from "./id"
 
-export const abuseThresholdKind = pgEnum("AbuseThresholdKind", ['CAMPAIGN_REVIEW_GROSS', 'CAMPAIGN_AUDIT_GROSS', 'DONATION_REVIEW_AMOUNT', 'ACTIVE_CAMPAIGNS_PER_FUNDRAISER'])
-export const assignment = pgEnum("Assignment", ['VERIFIER', 'ADMIN'])
-export const assignmentAuditAction = pgEnum("AssignmentAuditAction", ['GRANTED', 'REVOKED', 'PROPOSED'])
-export const bankAccountRevocationAction = pgEnum("BankAccountRevocationAction", ['REVOKED', 'REINSTATED'])
-export const campaignFeatureKind = pgEnum("CampaignFeatureKind", ['PILIHAN', 'UNGGULAN_KATEGORI'])
-export const campaignStatus = pgEnum("CampaignStatus", ['DRAFT', 'SUBMITTED', 'REJECTED', 'ACTIVE', 'SUSPENDED', 'CANCELLED', 'COMPLETED', 'EXPIRED'])
-export const campaignStatusChangeAction = pgEnum("CampaignStatusChangeAction", ['SUBMISSION_APPROVED', 'SUBMISSION_REJECTED', 'COMPLETED', 'SUSPENDED', 'SUSPENSION_LIFTED', 'CANCELLED', 'EXPIRED', 'URGENT_SET', 'URGENT_CLEARED', 'SUBMITTED', 'SUBMISSION_WITHDRAWN', 'COLLECTING_ENTITY_ASSIGNED'])
-export const campaignTransferStatus = pgEnum("CampaignTransferStatus", ['PENDING', 'APPROVED', 'REJECTED'])
-export const cancellationRequestStatus = pgEnum("CancellationRequestStatus", ['PENDING', 'APPROVED', 'REJECTED', 'SUPERSEDED'])
-export const checklistApplicant = pgEnum("ChecklistApplicant", ['INDIVIDUAL', 'ORGANISATION'])
-export const consentDocument = pgEnum("ConsentDocument", ['TERMS', 'PRIVACY'])
-export const escrowHoldScope = pgEnum("EscrowHoldScope", ['DEFAULT', 'CATEGORY'])
-export const failedNotificationStatus = pgEnum("FailedNotificationStatus", ['PENDING', 'SENT', 'DEAD'])
-export const flagResolution = pgEnum("FlagResolution", ['SUSPENDED', 'DISMISSED'])
-export const grantRequestOutcome = pgEnum("GrantRequestOutcome", ['PENDING', 'CONFIRMED', 'WITHDRAWN'])
-export const kind = pgEnum("Kind", ['DONATION', 'ZAKAT', 'WAKAF', 'HIBAH'])
-export const ledgerAccount = pgEnum("LedgerAccount", ['ESCROW_HOLD', 'CAMPAIGN_BALANCE', 'PLATFORM_FEE', 'PROVIDER_FEE', 'GATEWAY_CLEARING', 'PAYOUT_CLEARING', 'REFUND_CLEARING', 'TRIP_BALANCE', 'FROZEN_BALANCE', 'REFUND_COST', 'PROGRAM_BALANCE', 'MANUAL_INTAKE_CLEARING', 'COLLECTION_ACCOUNT'])
-export const ledgerDirection = pgEnum("LedgerDirection", ['DEBIT', 'CREDIT'])
-export const manualContributionStatus = pgEnum("ManualContributionStatus", ['PENDING', 'APPROVED', 'REJECTED', 'REVERSED'])
-export const merchantEntity = pgEnum("MerchantEntity", ['YAYASAN', 'BADAN_USAHA'])
-export const organisationMemberRole = pgEnum("OrganisationMemberRole", ['VIEWER'])
-export const partnerOrganisationAuditAction = pgEnum("PartnerOrganisationAuditAction", ['REGISTERED', 'UPDATED', 'PERMIT_RECORDED', 'PERMIT_UPDATED', 'KIND_AUTHORISATION_GRANTED', 'KIND_AUTHORISATION_UPDATED'])
-export const partnershipBudgetRange = pgEnum("PartnershipBudgetRange", ['UNDER_50M', 'FROM_50M_TO_250M', 'FROM_250M_TO_1B', 'OVER_1B'])
-export const partnershipInquiryStatus = pgEnum("PartnershipInquiryStatus", ['NEW', 'CONTACTED', 'PROPOSAL', 'NEGOTIATION', 'APPROVED', 'ONGOING', 'DONE', 'DROPPED'])
-export const paymentStatus = pgEnum("PaymentStatus", ['PENDING', 'PAID', 'EXPIRED', 'FAILED', 'REFUNDED'])
-export const payoutStatus = pgEnum("PayoutStatus", ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'PROCESSING', 'COMPLETED', 'FAILED', 'REVISION_REQUESTED'])
-export const platformFeeScope = pgEnum("PlatformFeeScope", ['KIND', 'CATEGORY', 'CAMPAIGN'])
-export const profileType = pgEnum("ProfileType", ['INDIVIDUAL', 'ORGANISATION'])
-export const recurringDonationPeriod = pgEnum("RecurringDonationPeriod", ['MONTHLY', 'QUARTERLY', 'SEMIANNUAL', 'YEARLY'])
-export const recurringDonationStatus = pgEnum("RecurringDonationStatus", ['ACTIVE', 'STOPPED'])
-export const refundStatus = pgEnum("RefundStatus", ['REQUESTED', 'PROCESSING', 'COMPLETED', 'REJECTED', 'AWAITING_DONOR_DETAILS', 'APPROVED', 'FAILED'])
-export const registrationStatus = pgEnum("RegistrationStatus", ['HOLD', 'CONFIRMED', 'EXPIRED', 'CANCELLED'])
-export const sector = pgEnum("Sector", ['HEALTH', 'EDUCATION', 'ENVIRONMENT', 'DISABILITY_INCLUSION'])
-export const statusChangeCapacity = pgEnum("StatusChangeCapacity", ['FUNDRAISER', 'VERIFIER', 'ADMIN', 'SYSTEM'])
-export const verificationChecklistAuditAction = pgEnum("VerificationChecklistAuditAction", ['CREATED', 'UPDATED'])
-export const verificationOutcome = pgEnum("VerificationOutcome", ['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN'])
-export const verificationRequestKind = pgEnum("VerificationRequestKind", ['SUBMISSION', 'CHANGE', 'AMOUNT_REVIEW'])
-export const volunteerBatchStatus = pgEnum("VolunteerBatchStatus", ['OPEN', 'CLOSED', 'CANCELLED', 'COMPLETED'])
-export const volunteerTripStatus = pgEnum("VolunteerTripStatus", ['DRAFT', 'SUBMITTED', 'REJECTED', 'ACTIVE', 'SUSPENDED', 'CANCELLED', 'COMPLETED'])
-export const volunteerTripStatusChangeAction = pgEnum("VolunteerTripStatusChangeAction", ['SUBMITTED', 'SUBMISSION_APPROVED', 'SUBMISSION_REJECTED', 'SUSPENDED', 'SUSPENSION_LIFTED'])
-export const zakatAsnaf = pgEnum("ZakatAsnaf", ['FAKIR', 'MISKIN', 'AMIL', 'MUALAF', 'RIQAB', 'GHARIM', 'FISABILILLAH', 'IBNU_SABIL'])
+/** The values of one of ./enums, as the tuple pgEnum takes. */
+const values = <T extends string>(of: Record<string, T>) => Object.values(of) as [T, ...T[]]
+
+export const abuseThresholdKind = pgEnum("AbuseThresholdKind", values(enums.AbuseThresholdKind))
+export const assignment = pgEnum("Assignment", values(enums.Assignment))
+export const assignmentAuditAction = pgEnum("AssignmentAuditAction", values(enums.AssignmentAuditAction))
+export const bankAccountRevocationAction = pgEnum("BankAccountRevocationAction", values(enums.BankAccountRevocationAction))
+export const campaignFeatureKind = pgEnum("CampaignFeatureKind", values(enums.CampaignFeatureKind))
+export const campaignStatus = pgEnum("CampaignStatus", values(enums.CampaignStatus))
+export const campaignStatusChangeAction = pgEnum("CampaignStatusChangeAction", values(enums.CampaignStatusChangeAction))
+export const campaignTransferStatus = pgEnum("CampaignTransferStatus", values(enums.CampaignTransferStatus))
+export const cancellationRequestStatus = pgEnum("CancellationRequestStatus", values(enums.CancellationRequestStatus))
+export const checklistApplicant = pgEnum("ChecklistApplicant", values(enums.ChecklistApplicant))
+export const consentDocument = pgEnum("ConsentDocument", values(enums.ConsentDocument))
+export const escrowHoldScope = pgEnum("EscrowHoldScope", values(enums.EscrowHoldScope))
+export const failedNotificationStatus = pgEnum("FailedNotificationStatus", values(enums.FailedNotificationStatus))
+export const flagResolution = pgEnum("FlagResolution", values(enums.FlagResolution))
+export const grantRequestOutcome = pgEnum("GrantRequestOutcome", values(enums.GrantRequestOutcome))
+export const kind = pgEnum("Kind", values(enums.Kind))
+export const ledgerAccount = pgEnum("LedgerAccount", values(enums.LedgerAccount))
+export const ledgerDirection = pgEnum("LedgerDirection", values(enums.LedgerDirection))
+export const manualContributionStatus = pgEnum("ManualContributionStatus", values(enums.ManualContributionStatus))
+export const merchantEntity = pgEnum("MerchantEntity", values(enums.MerchantEntity))
+export const organisationMemberRole = pgEnum("OrganisationMemberRole", values(enums.OrganisationMemberRole))
+export const partnerOrganisationAuditAction = pgEnum("PartnerOrganisationAuditAction", values(enums.PartnerOrganisationAuditAction))
+export const partnershipBudgetRange = pgEnum("PartnershipBudgetRange", values(enums.PartnershipBudgetRange))
+export const partnershipInquiryStatus = pgEnum("PartnershipInquiryStatus", values(enums.PartnershipInquiryStatus))
+export const paymentStatus = pgEnum("PaymentStatus", values(enums.PaymentStatus))
+export const payoutStatus = pgEnum("PayoutStatus", values(enums.PayoutStatus))
+export const platformFeeScope = pgEnum("PlatformFeeScope", values(enums.PlatformFeeScope))
+export const profileType = pgEnum("ProfileType", values(enums.ProfileType))
+export const recurringDonationPeriod = pgEnum("RecurringDonationPeriod", values(enums.RecurringDonationPeriod))
+export const recurringDonationStatus = pgEnum("RecurringDonationStatus", values(enums.RecurringDonationStatus))
+export const refundStatus = pgEnum("RefundStatus", values(enums.RefundStatus))
+export const registrationStatus = pgEnum("RegistrationStatus", values(enums.RegistrationStatus))
+export const sector = pgEnum("Sector", values(enums.Sector))
+export const statusChangeCapacity = pgEnum("StatusChangeCapacity", values(enums.StatusChangeCapacity))
+export const verificationChecklistAuditAction = pgEnum("VerificationChecklistAuditAction", values(enums.VerificationChecklistAuditAction))
+export const verificationOutcome = pgEnum("VerificationOutcome", values(enums.VerificationOutcome))
+export const verificationRequestKind = pgEnum("VerificationRequestKind", values(enums.VerificationRequestKind))
+export const volunteerBatchStatus = pgEnum("VolunteerBatchStatus", values(enums.VolunteerBatchStatus))
+export const volunteerTripStatus = pgEnum("VolunteerTripStatus", values(enums.VolunteerTripStatus))
+export const volunteerTripStatusChangeAction = pgEnum("VolunteerTripStatusChangeAction", values(enums.VolunteerTripStatusChangeAction))
+export const zakatAsnaf = pgEnum("ZakatAsnaf", values(enums.ZakatAsnaf))
 
 
 export const donation = pgTable("Donation", {
@@ -746,7 +750,8 @@ export const fundraisingPermit = pgTable("FundraisingPermit", {
 export const user = pgTable("User", {
 	id: text().primaryKey().notNull().$defaultFn(createId),
 	name: text().notNull(),
-	password: text(),
+	// Always a hash, never the password itself; null when the account has none.
+	passwordHash: text("password"),
 	avatar: text(),
 	donationBalance: integer().default(0).notNull(),
 	createdAt: timestamp({ precision: 3, mode: 'date' }).default(sql`CURRENT_TIMESTAMP`).notNull(),

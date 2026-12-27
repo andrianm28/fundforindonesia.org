@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
-import { Kind } from '@/generated/prisma/client';
+import { Kind } from '@/db/enums';
 import { POST } from './route';
 
 const prisma = vi.hoisted(() => ({

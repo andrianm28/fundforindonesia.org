@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { count, desc, ilike, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { whereLookup } from "@/db/contact-writes";

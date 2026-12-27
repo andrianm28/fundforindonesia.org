@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '@/db';
 import { volunteerTrip, volunteerTripStatusChange } from '@/db/schema';
-import { Assignment, VolunteerTripStatus, VolunteerTripStatusChangeAction } from '@/generated/prisma/client';
+import { Assignment, VolunteerTripStatus, VolunteerTripStatusChangeAction } from '@/db/enums';
 import { AdminTripSuspensionAction } from '@/components/admin/AdminTripSuspensionAction';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 

@@ -1,8 +1,6 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { asc } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import {
   bankAccount,
   campaign,
@@ -18,6 +16,7 @@ import {
 import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer } from '@/lib/mail';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Every row the Payout lifecycle leaves behind, on a real Postgres, as
@@ -29,7 +28,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout lifecycle rows -- against real Postg
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let payouts: typeof import('./payouts');
   let reports: typeof import('@/lib/usage-reports');
   const mailer = new MockMailer();
@@ -39,9 +38,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout lifecycle rows -- against real Postg
     useFieldKeys();
     vi.stubEnv('BETA_SANDBOX', '');
     world = await createRealDrizzleDb('payout_rows');
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(world.pool.options.connectionString!);
     vi.doMock('@/db', () => ({ db: world.db }));
     payouts = await import('./payouts');
     reports = await import('@/lib/usage-reports');

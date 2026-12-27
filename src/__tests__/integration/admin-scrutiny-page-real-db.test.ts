@@ -4,12 +4,11 @@ import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Client, Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * /admin/scrutiny (ticket rilis-1-benda/67) against a REAL Postgres.
@@ -45,7 +44,7 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
   }
 
   const databaseName = `admin_scrutiny_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The pool behind the page's `db`; the rows are seeded through `prisma`. */
   let pool: Pool;
   let page: string;
@@ -144,9 +143,7 @@ describe.skipIf(!DATABASE_URL)('/admin/scrutiny -- against real Postgres (ticket
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
     vi.doMock('@/db', () => ({ db }));

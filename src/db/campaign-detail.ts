@@ -7,8 +7,8 @@ type Kind = (typeof kind.enumValues)[number];
 
 /**
  * What a reader takes of a Campaign's Collecting Entity for the permit and
- * Kind Authorisation rules (src/lib/collecting-entity.ts): the Drizzle form of
- * that module's `COLLECTING_ENTITY_SELECT`, which Prisma callers still use.
+ * Kind Authorisation rules (src/lib/collecting-entity.ts): the relational
+ * form of that module's `COLLECTING_ENTITY_SELECT`.
  */
 export const COLLECTING_ENTITY_WITH = {
   partnerOrganisation: {

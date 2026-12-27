@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 43: the sweep for Trip Fee Refunds stuck after a late settlement,
@@ -14,7 +13,7 @@ import { endPool } from '../../../tests/support/end-pool';
  * (Trip -> Registration -> Payment) plus createRefund's remaining-amount
  * check, so a JS mock would only prove the mock. Same setup as
  * escrow-sweep-rotation.test.ts: a throwaway database migrated by replaying
- * every migration, `@/lib/prisma` mocked to a real client, and a visible skip
+ * every migration, `@/db` mocked to a real client, and a visible skip
  * (not a green pass) when TEST_DATABASE_URL is unset.
  */
 
@@ -37,7 +36,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
   }
 
   const databaseName = `stuck_refund_sweep_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let reads: ReturnType<typeof appDrizzleOver>;
   let sweep: typeof import('@/lib/volunteer/refund-sweep').sweepStuckLateSettlementRefunds;
   let postTransaction: typeof import('@/lib/money/ledger').postTransaction;
@@ -62,10 +61,7 @@ describe.skipIf(!DATABASE_URL)('sweepStuckLateSettlementRefunds -- against real 
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     reads = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: reads.db }));
     ({ sweepStuckLateSettlementRefunds: sweep } = await import('@/lib/volunteer/refund-sweep'));

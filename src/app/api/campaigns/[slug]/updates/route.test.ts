@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST } from './route';
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     campaignUpdate: { create: vi.fn() },
@@ -11,7 +11,7 @@ vi.mock('@/lib/prisma', () => ({
 
 vi.mock('@/db', async () => {
   const { drizzleOverPrismaMocks } = await import('../../../../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 
@@ -25,7 +25,7 @@ vi.mock('@/lib/campaign-update-notify', () => ({
 
 import { notifyDonorsOfCampaignUpdate } from '@/lib/campaign-update-notify';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFind = vi.mocked(prisma.campaign.findUnique);

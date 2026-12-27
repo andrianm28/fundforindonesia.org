@@ -4,16 +4,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Client, Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Database } from '@/db';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * pks-pemenuhan/17 against real Postgres: the CSR pipeline as the routes run it.
@@ -44,7 +43,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
   }
 
   const databaseName = `csr_pipeline_real_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   // The document store reads through Drizzle, over the same database.
   let pool: Pool;
   let db: Database;
@@ -78,12 +77,9 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {
@@ -118,7 +114,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
         name,
         ...sealUserEmail(email),
         emailVerifiedAt: new Date('2026-10-01T00:00:00Z'),
-        ...(isAdmin ? { assignments: { create: { assignment: 'ADMIN' } } } : {}),
+        ...(isAdmin ? { userAssignments: { create: { assignment: 'ADMIN' } } } : {}),
       },
     });
     return id;

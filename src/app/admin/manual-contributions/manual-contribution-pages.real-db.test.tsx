@@ -7,7 +7,7 @@ import { TEST_DATABASE_URL } from '../../../../tests/support/real-drizzle-db';
 
 /** The three Admin screens of a Manual Contribution, on a real Postgres. */
 const { holder, delegate, session } = vi.hoisted(() => ({
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
@@ -16,7 +16,6 @@ const { holder, delegate, session } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => session) }));
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -45,7 +44,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Manual Contribution screens -- against real
     if (!TEST_DATABASE_URL) return;
     world = await createMoneyWorld('manual_contribution_pages');
     holder.db = world.db;
-    holder.prisma = world.prisma;
     await world.users('owner', 'a1', 'a2', 'a3');
     await world.db.insert(campaign).values(
       ['wakaf-sumur', 'kembar'].map((id) => ({

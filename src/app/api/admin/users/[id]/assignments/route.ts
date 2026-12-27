@@ -1,7 +1,7 @@
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { db } from "@/db";
 import { NextRequest, NextResponse } from "next/server";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { getServerSession } from "@/lib/auth";
 import { assignmentAuditTrail, grantVerifierAssignment, proposeAdminGrant, revokeAssignment } from "@/lib/assignments";
 import { domainErrorToHttp } from "@/lib/domain-errors";

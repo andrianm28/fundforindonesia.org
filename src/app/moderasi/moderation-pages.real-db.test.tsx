@@ -38,7 +38,6 @@ const { holder, view } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/db', () => ({ db: new Proxy({}, { get: (_t, key) => Reflect.get(holder.db, key) }) }));
-vi.mock('@/lib/prisma', () => ({ prisma: { donation: { count: async () => 0 } } }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: async () => ({ user: { id: 'op', assignments: ['ADMIN', 'VERIFIER'] } }),
 }));

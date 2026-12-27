@@ -1,4 +1,4 @@
-import type { Kind } from "@/generated/prisma/client";
+import type { Kind } from "@/db/enums";
 
 /**
  * A Campaign's Kind and the rules it drives (CONTEXT.md, Kind; ADR 0002,

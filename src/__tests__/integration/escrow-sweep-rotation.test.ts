@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 15, round 3: proves the `escrowSweepDeferredAt` rotation against a
@@ -35,7 +34,7 @@ import { endPool } from '../../../tests/support/end-pool';
  * than a visible skip.
  *
  * Deliberately NOT `src/__tests__/integration/donation-flow.test.ts`'s own
- * pattern -- that file mocks `@/lib/prisma` wholesale and never opens a real
+ * pattern -- that file mocks the database wholesale and never opens a real
  * connection at all, so despite living in the same directory it is not an
  * example of "how to get a DB and skip when none is available". The two
  * files this one's setup actually follows are named above.
@@ -44,12 +43,12 @@ import { endPool } from '../../../tests/support/end-pool';
  * migrated by replaying EVERY file under prisma/migrations in order via a
  * raw `pg` client -- the full schema, not a hand-picked subset, because the
  * sweep's query joins Payment through Donation/Campaign and Registration/
- * Batch/VolunteerTrip and this test needs all of it. `@/lib/prisma` is then
+ * Batch/VolunteerTrip and this test needs all of it. `@/db` is then
  * mocked, via `vi.doMock` + a dynamic `import()` (both AFTER the database
- * exists and is migrated), to hand back a real PrismaClient pointed at that
+ * exists and is migrated), to hand back a real client pointed at that
  * database -- so `releaseMaturedEscrow` runs entirely unmodified, issuing
  * real SQL against real Postgres, and the only thing this file fakes is
- * which connection string `@/lib/prisma` resolves to.
+ * which connection string `@/db` resolves to.
  */
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
@@ -83,7 +82,7 @@ describe.skipIf(!DATABASE_URL)('releaseMaturedEscrow -- rotation against real Po
   }
 
   const databaseName = `escrow_sweep_rotation_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the escrow sweep runs on, over the same database. */
   let drizzle: ReturnType<typeof appDrizzleOver>;
   let releaseMaturedEscrow: typeof import('@/lib/money/escrow').releaseMaturedEscrow;
@@ -107,15 +106,12 @@ describe.skipIf(!DATABASE_URL)('releaseMaturedEscrow -- rotation against real Po
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
 
     // AFTER the database exists and is migrated, and before the first
-    // (dynamic) import of anything that resolves '@/lib/prisma' -- this file
-    // never imports '@/lib/money/escrow' or '@/lib/prisma' statically, for
+    // (dynamic) import of anything that resolves '@/db' -- this file
+    // never imports '@/lib/money/escrow' or '@/db' statically, for
     // exactly this reason.
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     drizzle = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: drizzle.db }));
     ({ releaseMaturedEscrow } = await import('@/lib/money/escrow'));

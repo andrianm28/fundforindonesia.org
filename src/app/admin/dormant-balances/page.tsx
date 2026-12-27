@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { db } from '@/db';
 import { formatRupiah } from '@/lib/utils/currency';
 import { dormantBalanceReport, type DormantBalanceRow } from '@/lib/money/dormant-balances';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 // Rendered per request: it reads the ledger, which changes with every Payout.

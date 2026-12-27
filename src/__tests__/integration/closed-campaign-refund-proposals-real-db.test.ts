@@ -2,11 +2,10 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Refund proposals for a closed Campaign, against a REAL Postgres
@@ -36,7 +35,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
   }
 
   const databaseName = `closed_refunds_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   /** The Drizzle client the escrow sweep runs on, over the same database. */
   let drizzle: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
@@ -62,10 +61,7 @@ describe.skipIf(!DATABASE_URL)('Closed-Campaign Refund proposals -- against real
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     drizzle = appDrizzleOver(url);
     vi.doMock('@/db', () => ({ db: drizzle.db }));
     ledger = await import('@/lib/money/ledger');

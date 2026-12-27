@@ -24,7 +24,7 @@ import {
   resolveDuplicateSimilarityThreshold,
   type DuplicateHintReason,
 } from "@/lib/duplicate-hints";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { requireAssignmentPage } from "@/lib/require-assignment-page";
 
 // Rendered per request: the open Verification Request and the Campaign's

@@ -220,7 +220,7 @@ export async function verifyLoginCode(
         tx,
         'user',
         and(eq(userTable.id, account.id), eq(userTable.emailHmac, row.emailHmac), isNull(userTable.emailVerifiedAt)),
-        { emailVerifiedAt: now, password: null },
+        { emailVerifiedAt: now, passwordHash: null },
         { id: userTable.id },
       );
     });

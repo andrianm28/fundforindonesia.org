@@ -107,7 +107,7 @@ describe("authOptions.callbacks.jwt", () => {
     expect(mockFindUnique).toHaveBeenCalledOnce();
     const [table, config] = mockFindUnique.mock.calls[0]!;
     expect(table).toBe("user");
-    expect(config.columns).toEqual({ password: true });
+    expect(config.columns).toEqual({ passwordHash: true });
     expect(config.with).toEqual({ userAssignments: { columns: { assignment: true } } });
     expect(rendered(config.where, userTable)).toEqual({ sql: '"User"."id" = $1', params: ["user-3"] });
     // `pwf` is the password claim (rilis-1 93), tested below; it is the only
@@ -140,7 +140,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("puts the claim for the stored password on the token at sign-in", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
+    mockFindUnique.mockResolvedValue({ passwordHash: HASH, userAssignments: [] });
 
     const token = await callJwt({}, { id: "user-1", email: "a@example.test" });
 
@@ -149,7 +149,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("keeps a session whose claim still matches the stored password", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [{ assignment: "ADMIN" }] });
+    mockFindUnique.mockResolvedValue({ passwordHash: HASH, userAssignments: [{ assignment: "ADMIN" }] });
 
     const token = await callJwt({ id: "user-1", pwf: sessionPasswordClaim(HASH), amr: "email-otp" });
 
@@ -158,7 +158,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("ends a session issued under a password that has since changed: no id, no authority", async () => {
-    mockFindUnique.mockResolvedValue({ password: NEW_HASH, userAssignments: [{ assignment: "ADMIN" }] });
+    mockFindUnique.mockResolvedValue({ passwordHash: NEW_HASH, userAssignments: [{ assignment: "ADMIN" }] });
 
     const token = await callJwt({ id: "user-1", pwf: sessionPasswordClaim(HASH), userAssignments: ["ADMIN"] });
 
@@ -174,7 +174,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("UPGRADES a token issued before the claim existed, so the deploy signs nobody out", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
+    mockFindUnique.mockResolvedValue({ passwordHash: HASH, userAssignments: [] });
 
     const token = await callJwt({ id: "user-1" });
 
@@ -183,7 +183,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("keeps a Google account (no password) signed in, before and after the claim", async () => {
-    mockFindUnique.mockResolvedValue({ password: null, userAssignments: [] });
+    mockFindUnique.mockResolvedValue({ passwordHash: null, userAssignments: [] });
 
     const signedIn = await callJwt({}, { id: "g-1" });
     expect(signedIn.pwf).toBe(sessionPasswordClaim(null));
@@ -195,7 +195,7 @@ describe("authOptions.callbacks.jwt: password claim", () => {
   });
 
   it("puts nothing about the password on the token but the short claim", async () => {
-    mockFindUnique.mockResolvedValue({ password: HASH, userAssignments: [] });
+    mockFindUnique.mockResolvedValue({ passwordHash: HASH, userAssignments: [] });
 
     const token = await callJwt({}, { id: "user-1" });
 

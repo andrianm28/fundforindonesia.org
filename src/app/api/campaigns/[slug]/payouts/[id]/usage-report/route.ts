@@ -5,7 +5,7 @@ import { db } from '@/db';
 import { campaign as campaignTable, payout as payoutTable, usageReport } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { refusalResponse, refuseUnlessFundraiser } from '@/lib/refusal-response';
 import { submitUsageReport, disputeUsageReport } from '@/lib/usage-reports';
 

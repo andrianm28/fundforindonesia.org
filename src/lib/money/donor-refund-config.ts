@@ -1,4 +1,4 @@
-import { Kind } from '@/generated/prisma/client';
+import { Kind } from '@/db/enums';
 
 /**
  * The anti-abuse limits on a Donor's own Refund request (CONTEXT.md, Refund;

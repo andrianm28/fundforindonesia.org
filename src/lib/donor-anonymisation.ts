@@ -4,7 +4,7 @@ import type { Database } from '@/db';
 import { updateWithContactReturning } from '@/db/contact-writes';
 import { donation as donationTable, payment, prayer, receipt as receiptTable, refund } from '@/db/schema';
 import { transactionWithin } from '@/db/transaction-limits';
-import type { RefundStatus } from '@/generated/prisma/client';
+import type { RefundStatus } from '@/db/enums';
 import { CLEAR_DONATION_GUEST_CONTACT, lookupDonationGuestEmail } from '@/lib/contact-fields';
 import { AnonymisationBlockedByOpenRefundError } from '@/lib/money/errors';
 

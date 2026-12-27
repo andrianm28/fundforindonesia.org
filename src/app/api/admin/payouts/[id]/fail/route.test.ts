@@ -9,7 +9,6 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/money/payouts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/payouts')>();
   return { ...actual, failPayout: vi.fn() };

@@ -3,7 +3,6 @@ import { NextRequest } from 'next/server';
 
 /** GET /api/admin/zakat/transaksi: the zakat transactions CSV, Admin-only, 404 while the module is OFF (ADR 0028). */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 const switchedOn = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/operations', async (orig) => ({

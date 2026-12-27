@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/db';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { financeRecap, InvalidRecapPeriodError, wibMonthOf } from '@/lib/money/finance-recap';
 import { financeRecapCsv } from '@/lib/money/finance-recap-csv';
 

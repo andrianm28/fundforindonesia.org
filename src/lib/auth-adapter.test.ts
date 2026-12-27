@@ -88,7 +88,7 @@ async function signInWithGoogle(db: Database) {
 
 /** A Donor account as the backfill leaves it: sealed, with its HMAC filled. */
 function sealedUser(id: string, email: string, avatar: string | null = null) {
-  return { id, name: 'Andi Wijaya', password: 'hash', donationBalance: 0, avatar, ...sealUserEmail(email) };
+  return { id, name: 'Andi Wijaya', passwordHash: 'hash', donationBalance: 0, avatar, ...sealUserEmail(email) };
 }
 
 describe.skipIf(!TEST_DATABASE_URL)('the Auth.js adapter -- against real Postgres', () => {

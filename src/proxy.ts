@@ -3,9 +3,7 @@ import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server
 import type { NextRequestWithAuth } from "next-auth/middleware";
 import { getToken } from "next-auth/jwt";
 import { MAINTENANCE_DEFAULT_MESSAGE, resolveOperations, zakatSwitchedOn } from "@/lib/operations";
-
-// Local type to avoid importing from @prisma/client (keeps the proxy lightweight)
-type Assignment = "ADMIN" | "VERIFIER";
+import type { Assignment } from "@/db/enums";
 
 // Routes gated by an assignment (ADR 0005): Admin and Verifier power come
 // only from the ADMIN and VERIFIER assignments, never from the Role. The

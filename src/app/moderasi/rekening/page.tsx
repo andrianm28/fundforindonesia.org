@@ -1,4 +1,4 @@
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { db } from "@/db";
 import { readBankAccountNumber } from "@/lib/contact-fields";
 import { maskBankAccountNumber } from "@/lib/bank-account-mask";

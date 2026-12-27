@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -15,10 +14,10 @@ import {
   user,
   volunteerTrip,
 } from '@/db/schema';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { sealBankAccountNumber, sealUserEmail } from '@/lib/contact-fields';
 import { MockMailer } from '@/lib/mail';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../../../tests/support/rows';
 
 /**
  * The Payout routes on a real Postgres: a Fundraiser sees and changes only
@@ -36,7 +35,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   const logged: unknown[] = [];
   const answers: string[] = [];
 
@@ -48,10 +47,8 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout routes -- against real Postgres', ()
       vi.spyOn(console, method).mockImplementation((...args) => void logged.push(args));
     }
     world = await createRealDrizzleDb('payout_routes');
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
     vi.doMock('@/db', () => ({ db: world.db }));
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     const { db } = world;
 
     await db.insert(user).values(

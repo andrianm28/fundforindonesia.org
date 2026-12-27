@@ -9,13 +9,10 @@ import { loadKeys, protectContactWrite, type ContactModel } from "@/lib/contact-
  * (ADR 0012, drizzle-migration 02): User, BankAccount, Donation and
  * PartnershipInquiry.
  *
- * Prisma had a client hook (src/lib/field-protection.ts) that sealed whatever
- * plaintext a write carried. Drizzle has no such hook, so this module is the
- * boundary instead: a caller hands it the plaintext (`email`, `phone`,
- * `accountNumber`, `guestEmail`, `guestPhone`, `contactEmail`,
- * `contactPhone`) and it writes only the sealed columns, through the same
- * seal the Prisma hook uses (src/lib/contact-write-seal.ts). The sealed
- * columns themselves cannot be passed in: the input types leave them out, so
+ * Drizzle has no client hook, so this module is the boundary: a caller hands
+ * it the plaintext (`email`, `phone`, `accountNumber`, `guestEmail`,
+ * `guestPhone`, `contactEmail`, `contactPhone`) and it writes only the sealed
+ * columns (src/lib/contact-write-seal.ts). The sealed columns themselves cannot be passed in: the input types leave them out, so
  * a caller cannot hand-roll a ciphertext under the wrong AAD either.
  *
  * Writes that go around this module are refused by
@@ -23,7 +20,7 @@ import { loadKeys, protectContactWrite, type ContactModel } from "@/lib/contact-
  * anywhere else in src/.
  *
  * `exec` is the database or a transaction, so a write can join the caller's
- * transaction exactly as a Prisma `tx.user.create` did.
+ * transaction.
  */
 
 const TABLES = { user, bankAccount, donation, partnershipInquiry } as const;

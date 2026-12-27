@@ -20,7 +20,7 @@ import { NextRequest } from 'next/server';
 // finds nothing.
 vi.mock('@/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/db')>();
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../tests/support/model-mocks');
   const { escrowDb } = await import('../../../../../../tests/support/escrow-db');
   const { payment } = await import('@/db/schema');
   const sweep = escrowDb(prisma) as { select: () => { from: (table: unknown) => unknown } };
@@ -39,7 +39,7 @@ vi.mock('@/db', async (importOriginal) => {
   };
 });
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     payment: { findMany: vi.fn() },
     company: { findMany: vi.fn().mockResolvedValue([]) },
@@ -74,7 +74,7 @@ import type { SQL } from 'drizzle-orm';
 import { db as drizzleDb } from '@/db';
 import * as schema from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../tests/support/model-mocks';
 import { sendReportingFailure } from '@/lib/mail';
 import { recordJobsRun } from '@/lib/jobs-heartbeat';
 import { POST } from './route';

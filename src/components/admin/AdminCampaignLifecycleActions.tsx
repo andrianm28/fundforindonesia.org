@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import type { CampaignStatus } from '@/generated/prisma/client';
+import type { CampaignStatus } from '@/db/enums';
 
 /**
  * The Admin screen for Suspension and Cancellation (ticket 25; ADR 0015;

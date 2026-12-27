@@ -9,7 +9,7 @@ import { NextRequest } from 'next/server';
  */
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
-vi.mock('@/lib/prisma', () => ({ prisma: { $transaction: vi.fn() } }));
+vi.mock('../../../../../../../tests/support/model-mocks', () => ({ prisma: { $transaction: vi.fn() } }));
 vi.mock('@/lib/money/payouts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/money/payouts')>();
   return { ...actual, resubmitPayout: vi.fn() };
@@ -19,7 +19,7 @@ import { POST } from './route';
 import { getServerSession } from '@/lib/auth';
 import { resubmitPayout, InvalidPayoutStatusError, PayoutNotFoundError } from '@/lib/money/payouts';
 import { NotAuthorizedError } from '@/lib/capacity';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../../tests/support/model-mocks';
 
 const mockSession = getServerSession as unknown as Mock;
 const mockAction = resubmitPayout as unknown as Mock;

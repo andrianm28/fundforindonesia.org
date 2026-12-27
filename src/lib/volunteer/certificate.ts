@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
 import { registration, user, volunteerCertificate, volunteerTrip } from '@/db/schema';
-import { RegistrationStatus } from '@/generated/prisma/client';
+import { RegistrationStatus } from '@/db/enums';
 import { CertificateNameMissingError } from '@/lib/volunteer-trip-errors';
 
 /**

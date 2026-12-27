@@ -8,9 +8,8 @@ import type { Database } from '@/db';
 import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import { endPool } from '../../../tests/support/end-pool';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 36 (PRD FFI-16): a Donor's identity is removed and the money stays,
@@ -38,7 +37,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
   }
 
   const databaseName = `donor_anonymisation_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let anonymiseGuestDonor: typeof import('@/lib/donor-anonymisation').anonymiseGuestDonor;
@@ -72,10 +71,7 @@ describe.skipIf(!DATABASE_URL)('donor anonymisation -- against real Postgres (ti
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     ({ anonymiseGuestDonor, anonymiseRegisteredDonor } = await import('@/lib/donor-anonymisation'));

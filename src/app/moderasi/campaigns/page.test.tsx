@@ -1,6 +1,6 @@
 import { render, screen, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { CampaignStatus } from '@/generated/prisma/client';
+import type { CampaignStatus } from '@/db/enums';
 import {
   campaignRow,
   makeCampaignDb,

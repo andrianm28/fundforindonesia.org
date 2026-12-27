@@ -1,6 +1,6 @@
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { PaymentStatus } from '@/generated/prisma/client';
+import { PaymentStatus } from '@/db/enums';
 import {
   WEBHOOK_OUTCOME,
   WEBHOOK_OUTCOMES_NEEDING_REVIEW,

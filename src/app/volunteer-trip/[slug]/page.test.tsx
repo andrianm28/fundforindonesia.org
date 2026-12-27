@@ -9,7 +9,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
  * is shown.
  */
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
 const catalog = vi.hoisted(() => ({ getTripDetail: vi.fn() }));
 vi.mock('@/lib/volunteer/catalog', () => catalog);
 const auth = vi.hoisted(() => ({ getServerSession: vi.fn() }));

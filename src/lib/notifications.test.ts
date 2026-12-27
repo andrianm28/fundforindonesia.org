@@ -13,7 +13,7 @@ import {
 // stamp (the columns are proven on a real Postgres in the webhook tests).
 vi.mock('@/db', async () => {
   const { payoutDb } = await import('../../tests/support/payout-db-mock');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../tests/support/model-mocks');
   const db: Record<string, unknown> = {
     // notifyCampaignUpdate reads its donors, then writes their rows in one transaction.
     ...(payoutDb(prisma) as object),
@@ -34,7 +34,7 @@ vi.mock('@/db', async () => {
 });
 
 // Mock prisma
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../tests/support/model-mocks', () => ({
   prisma: {
     notification: {
       createMany: vi.fn(),
@@ -46,7 +46,7 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../tests/support/model-mocks';
 import { payoutDb } from '../../tests/support/payout-db-mock';
 
 const mockNotificationCreateMany = prisma.notification.createMany as unknown as Mock;

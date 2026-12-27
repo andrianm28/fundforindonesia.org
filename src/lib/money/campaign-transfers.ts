@@ -5,7 +5,7 @@ import { campaign as campaignTable, campaignTransfer, donation, notification } f
 import { transactionWithin } from '@/db/transaction-limits';
 import { isBetaSandbox } from '@/lib/deploy-environment';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
-import { CampaignStatus, Kind } from '@/generated/prisma/client';
+import { CampaignStatus, Kind } from '@/db/enums';
 import { OwnSubjectConflictError } from '@/lib/capacity';
 import { lockAndLoad, requireNotOwnerAsAdmin, type SubjectState } from '@/lib/subject-guard';
 import { readDonationGuestEmail, SELECT_DONATION_GUEST_EMAIL } from '@/lib/contact-fields';

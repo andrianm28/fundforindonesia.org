@@ -16,7 +16,7 @@ import { blockedStatements } from '../../../../../tests/support/lock-wait';
 const { actor, holder, delegate, send } = await vi.hoisted(async () => ({
   /** Who is signed in, per request: two requests at once keep their own Admin. */
   actor: new (await import('node:async_hooks')).AsyncLocalStorage<string>(),
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => {
     const value = Reflect.get(from(), key);
     return typeof value === 'function' ? value.bind(from()) : value;
@@ -25,7 +25,6 @@ const { actor, holder, delegate, send } = await vi.hoisted(async () => ({
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(async () => ({ user: { id: actor.getStore(), assignments: ['ADMIN'] } })),
 }));
@@ -87,7 +86,6 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign Transfer commands -- against real 
     if (!TEST_DATABASE_URL) return;
     world = await createMoneyWorld('campaign_transfer_rows');
     holder.db = world.db;
-    holder.prisma = world.prisma;
     await world.users('fs', 'ft', 'a1', 'a2', 'a3', 'donor1', 'donor2', 'lain');
   }, 120_000);
 

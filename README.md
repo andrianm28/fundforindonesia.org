@@ -20,7 +20,7 @@ Repo ini publik. Tidak ada host, IP, kredensial, atau data pribadi di dalamnya; 
 | `src/app/` | Halaman dan route handler. `admin/` (panel Admin), `moderasi/` (panel Verifier), `akun/` (akun Fundraiser, organisasi, CSR), `api/` (REST internal, `api/webhooks/[provider]` untuk webhook penyedia, `api/internal/jobs/run` untuk pekerjaan terjadwal, `api/health`) |
 | `src/lib/` | Logika domain. `money/` memegang buku besar, Escrow Hold, Payout, Refund, rekonsiliasi; `mail/` mailer; `site-identity.ts` identitas operator |
 | `src/components/` | Komponen UI per area (`admin/`, `moderasi/`, `campaign/`, dst.) |
-| `prisma/` | `schema.prisma`, `migrations/`, `seed.ts`, `backfill-contact-fields.ts` |
+| `prisma/` | `schema.prisma`, `migrations/`, `seed.ts` |
 | `tests/e2e/` | Spesifikasi Playwright dan seed e2e |
 | `ci/` | `local.sh`, `ratchet.mjs`, `baselines.json`, `deploy-gate.sh` |
 | `ops/` | `deploy.sh` (skrip deploy di host produksi), `mcp-ops/` |
@@ -96,7 +96,7 @@ Deploy ke produksi **bukan otomatis**.
 3. Job `gate` (`ci/deploy-gate.sh`) memastikan commit ada di `main`, CI lulus, dan provenance image cocok. Digest diambil dari GHCR, bukan dari form.
 4. Owner (satu-satunya reviewer environment `production`) menyetujui job `deploy`.
 5. `ops/deploy.sh <sha> <app-digest> <migrate-digest>` di host: kunci anti-tumpang-tindih, tarik image, dump database ke `backups/` (7 terakhir), `prisma migrate deploy`, ganti app, poll `/api/health` sekitar 60 detik, catat rilis di `state/`. Kode keluar: 0 sukses, 1 gagal, 2 argumen salah, 3 app baru tidak sehat dan rilis sebelumnya dipulihkan, 4 tidak sehat dan tidak ada rilis sehat (perlu manusia).
-6. Sebelum deploy yang memuat migrasi pengisian kolom (mis. `prisma/backfill-contact-fields.ts`), jalankan skripnya lebih dulu; lihat catatan di `ops/deploy.sh` dan `.env.example`.
+6. Sebelum deploy yang memuat migrasi pengisian kolom (skripnya disertakan di perubahan itu), jalankan skripnya lebih dulu; lihat catatan di `ops/deploy.sh` dan `.env.example`.
 
 **Rollback.** Bila health check gagal, `ops/deploy.sh` otomatis memulihkan rilis sebelumnya (kode keluar 3). Bila masalah baru terlihat belakangan: dispatch deploy lagi dengan SHA rilis sebelumnya (image-nya masih di GHCR dan CI-nya lulus). **Migrasi tidak dibalik** (hanya maju); bila skema atau data rusak, jalan mundurnya adalah dump pra-migrasi atau backup: [docs/runbooks/restore.md](docs/runbooks/restore.md). Untuk menutup uang masuk seketika tanpa deploy: saklar donasi di **Admin > Operasional** ([insiden.md](docs/runbooks/insiden.md)).
 

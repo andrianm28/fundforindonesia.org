@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { ModerasiMobileNav, ModerasiSideNav } from "@/components/moderasi/ModerasiNav";
 import { getServerSession } from "@/lib/auth";
 import { hasAssignment } from "@/lib/withAssignmentCheck";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 
 export default async function ModerasiLayout({
   children,

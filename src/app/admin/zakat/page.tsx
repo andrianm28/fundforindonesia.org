@@ -11,7 +11,7 @@ import {
 } from '@/lib/money/finance-recap';
 import { listZakatDistributions, zakatPosition, ZAKAT_ASNAF_LABEL } from '@/lib/zakat-distributions';
 import { AdminZakatDistributionForm } from '@/components/admin/AdminZakatDistributionForm';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { requireAssignmentPage } from '@/lib/require-assignment-page';
 
 export const dynamic = 'force-dynamic';

@@ -1,9 +1,7 @@
 // @vitest-environment node
-import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { campaign, category, donation, payment, user } from '@/db/schema';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { appDrizzleOver, createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../../tests/support/real-drizzle-db';
@@ -11,12 +9,11 @@ import { endPool } from '../../../../tests/support/end-pool';
 
 /** The two health probes on a real Postgres: what they answer up, down and counting. */
 const { holder, delegate } = vi.hoisted(() => ({
-  holder: { db: null as unknown, prisma: null as unknown },
+  holder: { db: null as unknown },
   delegate: (from: () => object) => new Proxy({}, { get: (_target, key) => Reflect.get(from(), key) }),
 }));
 
 vi.mock('@/db', () => ({ db: delegate(() => holder.db as object) }));
-vi.mock('@/lib/prisma', () => ({ prisma: delegate(() => holder.prisma as object) }));
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: vi.fn(async () => null) }));
 
 import { GET } from './route';
@@ -37,8 +34,6 @@ describe.skipIf(!TEST_DATABASE_URL)('health probes -- against real Postgres', ()
     useFieldKeys();
     world = await createRealDrizzleDb('health_probe');
     holder.db = world.db;
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    holder.prisma = new Client({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
     const { db } = world;
     await db.insert(user).values({ id: 'owner', name: 'Budi', ...sealUserEmail('owner@example.test') });
     await db.insert(category).values({ slug: 'bencana', name: 'Bencana', icon: 'x' });
@@ -61,7 +56,6 @@ describe.skipIf(!TEST_DATABASE_URL)('health probes -- against real Postgres', ()
   }, 120_000);
 
   afterAll(async () => {
-    await (holder.prisma as PrismaClient | null)?.$disconnect();
     await world?.drop();
   }, 60_000);
 
@@ -77,13 +71,10 @@ describe.skipIf(!TEST_DATABASE_URL)('health probes -- against real Postgres', ()
 
   it('answers 503 with nothing about the server when the database cannot be reached', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { db, prisma } = { db: holder.db, prisma: holder.prisma };
+    const { db } = holder;
     const url = 'postgresql://ci:ci@127.0.0.1:1/nowhere';
     const away = appDrizzleOver(url);
-    const { PrismaClient: Client } = await import('@/generated/prisma/client');
-    const awayPrisma = new Client({ adapter: new PrismaPg({ connectionString: url }) });
     holder.db = away.db;
-    holder.prisma = awayPrisma;
     try {
       const shallow = await GET();
       expect(shallow.status).toBe(503);
@@ -94,8 +85,6 @@ describe.skipIf(!TEST_DATABASE_URL)('health probes -- against real Postgres', ()
       expect(await response.text()).toBe('{"ok":false,"db":false}');
     } finally {
       holder.db = db;
-      holder.prisma = prisma;
-      await awayPrisma.$disconnect();
       await endPool(away.pool);
       vi.mocked(console.error).mockRestore();
     }

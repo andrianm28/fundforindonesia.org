@@ -9,7 +9,7 @@ import { NextRequest } from 'next/server';
  * refusal the other owner-only routes give (refuseUnlessFundraiserOrAdmin).
  */
 
-vi.mock('@/lib/prisma', () => ({
+vi.mock('../../../../../../tests/support/model-mocks', () => ({
   prisma: {
     campaign: { findUnique: vi.fn() },
     donation: { groupBy: vi.fn() },
@@ -18,14 +18,14 @@ vi.mock('@/lib/prisma', () => ({
 
 vi.mock('@/db', async () => {
   const { drizzleOverPrismaMocks } = await import('../../../../../../tests/support/drizzle-over-prisma-mocks');
-  const { prisma } = await import('@/lib/prisma');
+  const { prisma } = await import('../../../../../../tests/support/model-mocks');
   return { db: drizzleOverPrismaMocks(() => prisma as never) };
 });
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { GET } from './route';
-import { prisma } from '@/lib/prisma';
+import { prisma } from '../../../../../../tests/support/model-mocks';
 import { getServerSession } from '@/lib/auth';
 
 const mockCampaignFindUnique = prisma.campaign.findUnique as unknown as Mock;

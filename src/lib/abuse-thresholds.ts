@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "@/db";
 import { abuseThreshold, campaign as campaignTable, payout, usageReport } from "@/db/schema";
-import { AbuseThresholdKind, CampaignStatus } from "@/generated/prisma/client";
+import { AbuseThresholdKind, CampaignStatus } from "@/db/enums";
 import { effectiveStatus } from "./subject-guard";
 
 /**

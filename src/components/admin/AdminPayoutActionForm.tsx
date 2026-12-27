@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { PAYMENT_PROVIDER_NAMES } from '@/lib/payments/provider-names';
 import { validateProofReference, validateProofNote } from '@/lib/payout-proof';
-import type { PayoutStatus } from '@/generated/prisma/client';
+import type { PayoutStatus } from '@/db/enums';
 
 /**
  * The Admin side of the two-person rule: approving a DRAFT Payout, or

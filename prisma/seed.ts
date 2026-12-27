@@ -16,7 +16,7 @@ import {
   user as userTable,
   userAssignment,
 } from '@/db/schema';
-import { Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus } from '@/generated/prisma/client';
+import { Assignment, CampaignStatus, Kind, PaymentStatus, PayoutStatus } from '@/db/enums';
 import { hashPassword } from '@/lib/password-hash';
 import { PASSWORD_HASH_COST } from '@/lib/password-hash-cost';
 import { postTransaction, paymentSettledLegs } from '@/lib/money/ledger';
@@ -270,7 +270,7 @@ async function main() {
       existing ??
       (await insertWithContact(db, 'user', {
         name: userData.name,
-        password,
+        passwordHash: password,
         avatar: userData.avatar,
         donationBalance: userData.seededAs === 'donor' ? randomInt(50000, 500000) : 0,
         email: userData.email,

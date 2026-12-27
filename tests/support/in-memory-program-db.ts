@@ -1,5 +1,5 @@
 import type { SQL } from 'drizzle-orm';
-import type { Sector } from '@/generated/prisma/client';
+import type { Sector } from '@/db/enums';
 import { rendered } from './db-double';
 import { valueOf } from './ledger-group-by';
 import { ledgerEntry } from '@/db/schema';

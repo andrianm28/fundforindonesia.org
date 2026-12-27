@@ -1,4 +1,4 @@
-import { Assignment, CampaignStatus } from "@/generated/prisma/client";
+import { Assignment, CampaignStatus } from "@/db/enums";
 import { hasAssignment } from "./assignment";
 
 /**

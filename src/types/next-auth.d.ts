@@ -1,4 +1,4 @@
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { DefaultSession } from "next-auth";
 import { DefaultJWT } from "next-auth/jwt";
 

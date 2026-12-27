@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Assignment, type PaymentStatus } from '@/generated/prisma/client';
+import { Assignment, type PaymentStatus } from '@/db/enums';
 import { and, desc, eq, exists, inArray } from 'drizzle-orm';
 import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { db } from '@/db';

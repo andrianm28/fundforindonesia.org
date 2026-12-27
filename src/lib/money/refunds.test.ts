@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { Kind } from '@/generated/prisma/client';
+import { Kind } from '@/db/enums';
 import {
   createRefund,
   approveRefund,

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { DrizzleTransaction } from "@/db/reader";
 import { campaignAuditMarker, donation as donationTable, donationReviewMarker } from "@/db/schema";
-import type { CampaignAuditMarker, DonationReviewMarker } from "@/generated/prisma/client";
+import type { CampaignAuditMarker, DonationReviewMarker } from "@/db/rows";
 import { resolveAbuseThresholdsDrizzle } from "./abuse-thresholds";
 import { withCountedCollectedAmount } from "./money/counted-payment";
 import { raiseAmountReviewVerificationRequest, type VerificationRequestState } from "./campaign-lifecycle";

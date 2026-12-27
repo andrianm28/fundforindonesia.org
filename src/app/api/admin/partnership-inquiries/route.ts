@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { db } from "@/db";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 import { listPartnershipInquiries, listPartnershipPicCandidates } from "@/lib/partnership-inquiry-followup";

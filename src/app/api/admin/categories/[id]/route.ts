@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { count, eq } from 'drizzle-orm';
 import { db } from '@/db';

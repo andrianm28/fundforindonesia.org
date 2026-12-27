@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from '@/db/schema';
@@ -12,7 +11,7 @@ import type { Database } from '@/db';
 import { endPool } from '../../../tests/support/end-pool';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Ticket 90: the Admin-set Escrow Hold length is copied onto each Payment when
@@ -45,7 +44,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
   }
 
   const databaseName = `escrow_hold_setting_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   let pool: Pool;
   let db: Database;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
@@ -80,11 +79,8 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
 
-    vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
     vi.doMock('@/db', () => ({ db, schema }));

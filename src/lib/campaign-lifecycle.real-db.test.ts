@@ -1,8 +1,6 @@
 // @vitest-environment node
 import { eq, sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { PrismaClient } from '@/generated/prisma/client';
 import {
   abuseThreshold,
   bankAccount,
@@ -53,6 +51,7 @@ import { loadCampaignStatusHistory } from './campaign-status-history';
 import { sealUserEmail } from './contact-fields';
 import { MockMailer } from './mail';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../tests/support/real-drizzle-db';
+import { rowsOver, type Rows } from '../../tests/support/rows';
 
 /**
  * The lifecycle commands on a real Postgres: that every statement they build is
@@ -75,14 +74,14 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign lifecycle -- against real Postgres
   }
 
   let world: RealDrizzleDb;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   const mailer = new MockMailer();
 
   beforeAll(async () => {
     if (!TEST_DATABASE_URL) return;
     useFieldKeys();
     world = await createRealDrizzleDb('lifecycle');
-    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
+    prisma = rowsOver(world.pool.options.connectionString!);
   }, 120_000);
 
   afterAll(async () => {

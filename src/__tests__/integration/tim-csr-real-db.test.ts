@@ -3,9 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { Client } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
@@ -14,6 +12,7 @@ import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import { blockedStatements } from '../../../tests/support/lock-wait';
 import { endPool } from '../../../tests/support/end-pool';
+import { rowsOver, type Rows } from '../../../tests/support/rows';
 
 /**
  * Tim CSR accounts against a REAL Postgres (ticket E9/01, tahap 2; decisions of
@@ -42,7 +41,7 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
   }
 
   const databaseName = `tim_csr_${process.pid}`;
-  let prisma: PrismaClient;
+  let prisma: Rows;
   // The CSR team reads and writes through Drizzle, over the same database.
   let pool: Pool;
   let db: Database;
@@ -73,12 +72,9 @@ describe.skipIf(!DATABASE_URL)('Tim CSR accounts -- against real Postgres (E9/01
       await migrator.end();
     }
 
-    const adapter = new PrismaPg({ connectionString: url });
-    const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
-    prisma = new RealPrismaClient({ adapter });
+    prisma = rowsOver(url);
     pool = new Pool({ connectionString: url });
     db = drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database;
-    vi.doMock('@/lib/prisma', () => ({ prisma }));
     vi.doMock('@/db', () => ({ db }));
     vi.doMock('@/lib/auth', () => ({ getServerSession: async () => session }));
     vi.doMock('@/lib/mail', async (importOriginal) => {

@@ -1,6 +1,6 @@
 // Campaign entity types matching Prisma models
 
-import type { CampaignStatus } from "@/generated/prisma/client";
+import type { CampaignStatus } from "@/db/enums";
 import type { CampaignKind } from "@/lib/campaign-kind";
 import type { CollectingEntityBlock } from "@/lib/collecting-entity";
 

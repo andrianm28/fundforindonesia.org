@@ -6,7 +6,7 @@ import { campaign as campaignTable, verificationRequest } from '@/db/schema';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
 import { incomeSummaryForFundraiser } from '@/lib/donation-summaries';
 import { effectiveStatus } from '@/lib/campaign-lifecycle';
-import { VerificationOutcome } from '@/generated/prisma/client';
+import { VerificationOutcome } from '@/db/enums';
 
 export async function GET(request: NextRequest) {
   const session = await getServerSession();

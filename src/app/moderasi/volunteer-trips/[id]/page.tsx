@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { Assignment } from "@/generated/prisma/client";
+import { Assignment } from "@/db/enums";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { volunteerBatch, volunteerTrip } from "@/db/schema";

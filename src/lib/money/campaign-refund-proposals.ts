@@ -9,7 +9,7 @@ import {
   payment as paymentTable,
   refund as refundTable,
 } from '@/db/schema';
-import { CampaignStatus } from '@/generated/prisma/client';
+import { CampaignStatus } from '@/db/enums';
 import { DomainError } from '@/lib/domain-errors';
 import { effectiveStatus, lockAndLoad } from '@/lib/subject-guard';
 import { campaignBalance, platformFeePortionFor, providerFeePortionFor } from './ledger';

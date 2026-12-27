@@ -1,5 +1,5 @@
 import { withHiddenAssignmentCheck } from '@/lib/withAssignmentCheck';
-import { Assignment } from '@/generated/prisma/client';
+import { Assignment } from '@/db/enums';
 import { getServerSession } from '@/lib/auth';
 import { db } from '@/db';
 import { refusalResponse } from '@/lib/refusal-response';

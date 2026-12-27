@@ -1,7 +1,7 @@
 import { inArray, notInArray } from 'drizzle-orm';
 import type { DrizzleReader } from '@/db/reader';
 import { ledgerEntry, refund as refundTable } from '@/db/schema';
-import type { LedgerAccount, LedgerDirection, RefundStatus } from '@/generated/prisma/client';
+import type { LedgerAccount, LedgerDirection, RefundStatus } from '@/db/enums';
 import { refundFreezeTransactionId } from './ledger';
 import { RefundFreezeJournalMissingError } from './errors';
 
