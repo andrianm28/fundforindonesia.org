@@ -7,6 +7,7 @@ import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import type { Database } from '@/db';
 import { endPool } from './end-pool';
+import { boundLockWaits, hideQueryValuesInErrors } from '@/db/safeguards';
 
 /**
  * A throwaway Postgres database, migrated by prisma/migrations exactly as CI
@@ -34,6 +35,14 @@ export function useFieldKeys(): void {
   process.env.FIELD_ENCRYPTION_KEY_ID = 'enc-test';
   process.env.FIELD_HMAC_KEY = randomBytes(32).toString('base64');
   process.env.FIELD_HMAC_KEY_ID = 'hmac-test';
+}
+
+/** The client `@/db` would be on the database at `url`, with the same two safeguards, for a test that mocks it. */
+export function appDrizzleOver(url: string): { db: Database; pool: Pool; schema: typeof schema } {
+  const pool = new Pool({ connectionString: url });
+  hideQueryValuesInErrors();
+  const db = boundLockWaits(drizzle({ client: pool, schema: { ...schema, ...relations } }) as Database);
+  return { db, pool, schema };
 }
 
 export type RealDrizzleDb = { db: Database; pool: Pool; drop: () => Promise<void> };

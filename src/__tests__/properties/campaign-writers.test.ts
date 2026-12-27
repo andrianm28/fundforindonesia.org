@@ -78,11 +78,12 @@ describe("Campaign writers", () => {
   // nothing else.
   it("the Settlement webhook's Campaign writes set only collectedAmount", () => {
     const source = readFileSync("src/app/api/webhooks/[provider]/handle-webhook.ts", "utf8");
-    const writes = source.match(new RegExp(`${WRITE.source}\\(\\{[\\s\\S]*?\\}\\);`, "g")) ?? [];
+    const writes = source.match(new RegExp(`${DRIZZLE_WRITE.source}[\\s\\S]*?;`, "g")) ?? [];
 
+    expect(WRITE.test(source)).toBe(false);
     expect(writes.length).toBeGreaterThan(0);
     for (const write of writes) {
-      expect(write).toMatch(/data:\s*\{\s*collectedAmount:\s*\{\s*increment:[^{}]*\}\s*\}/);
+      expect(write).toMatch(/\.set\(\{\s*collectedAmount:\s*sql`[^`]*`\s*\}\)/);
       expect(write).not.toMatch(/\bstatus\b|lifecycleStatus/);
     }
   });

@@ -53,12 +53,32 @@ describe('every ledger posting names its merchant entity', () => {
   });
 });
 
+/** A Prisma create, a raw insert, or a Drizzle `.insert(ledgerEntry)`, also through a namespace import. */
+const LEDGER_WRITE =
+  /\bledgerEntry\.(create|createMany|createManyAndReturn|upsert)\b|\.insert\(\s*(\w+\.)?ledgerEntry(Table)?\s*\)|\bINSERT\s+INTO\s+"LedgerEntry"/;
+/** The table imported under another name, from the alias or a relative path to it. */
+const OTHER_ALIAS = /\bledgerEntry as (?!ledgerEntryTable\b)\w+[^;]*from ["'](?:@\/db\/|(?:\.{1,2}\/)+(?:db\/)?)schema["']/;
+
 describe('postTransaction is the only writer of ledger rows', () => {
-  it('no other source file calls ledgerEntry.create / createMany', () => {
+  it('no other source file writes a LedgerEntry', () => {
     const writers = files.filter((f) => {
       if (f.endsWith(join('money', 'ledger.ts'))) return false;
-      return /\bledgerEntry\.(create|createMany|createManyAndReturn|upsert)\b/.test(readFileSync(f, 'utf8'));
+      return LEDGER_WRITE.test(readFileSync(f, 'utf8'));
     });
     expect(writers).toEqual([]);
+  });
+
+  it('recognises Prisma, Drizzle and raw writes, ignores reads, and no file renames the table', () => {
+    expect(LEDGER_WRITE.test(readFileSync(join('src', 'lib', 'money', 'ledger.ts'), 'utf8'))).toBe(true);
+    expect(LEDGER_WRITE.test('tx.ledgerEntry.createMany({ data })')).toBe(true);
+    expect(LEDGER_WRITE.test('await tx.insert(ledgerEntry).values(rows)')).toBe(true);
+    expect(LEDGER_WRITE.test('db.insert(schema.ledgerEntry)')).toBe(true);
+    expect(LEDGER_WRITE.test('tx.insert(s.ledgerEntry).values(rows)')).toBe(true);
+    for (const from of ['@/db/schema', './schema', '../db/schema', '../../db/schema']) {
+      expect(OTHER_ALIAS.test(`import { ledgerEntry as entries } from '${from}';`)).toBe(true);
+    }
+    expect(LEDGER_WRITE.test('INSERT INTO "LedgerEntry" (id) VALUES (${id})')).toBe(true);
+    expect(LEDGER_WRITE.test('db.select().from(ledgerEntry)')).toBe(false);
+    expect(files.filter((f) => OTHER_ALIAS.test(readFileSync(f, 'utf8')))).toEqual([]);
   });
 });

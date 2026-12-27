@@ -7,6 +7,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Ticket 90: the Admin-set Escrow Hold length is copied onto each Payment when
@@ -40,6 +42,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
 
   const databaseName = `escrow_hold_setting_${process.pid}`;
   let prisma: PrismaClient;
+  let appPool: import('pg').Pool | undefined;
   let webhook: typeof import('@/app/api/webhooks/[provider]/route').POST;
   let sealUserEmail: typeof import('@/lib/contact-fields').sealUserEmail;
   let provider: import('@/lib/payments').MockPaymentProvider;
@@ -77,6 +80,9 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
     prisma = new RealPrismaClient({ adapter });
 
     vi.doMock('@/lib/prisma', () => ({ prisma, default: prisma }));
+    const drizzled = appDrizzleOver(url);
+    appPool = drizzled.pool;
+    vi.doMock('@/db', () => ({ db: drizzled.db, schema: drizzled.schema }));
     vi.doMock('@/lib/mail', async () => {
       const actual = await vi.importActual<typeof import('@/lib/mail')>('@/lib/mail');
       return { ...actual, sendReportingFailure: async () => true };
@@ -93,6 +99,7 @@ describe.skipIf(!DATABASE_URL)('Escrow Hold setting -- against real Postgres (ti
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(appPool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

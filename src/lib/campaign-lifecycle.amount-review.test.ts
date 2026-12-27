@@ -36,7 +36,7 @@ function raise(
   db: ReturnType<typeof makeCampaignDb>,
   params: { campaignId: string; cumulativeGross: number; threshold: number; now?: Date },
 ) {
-  return (db.prisma as unknown as { $transaction: <T>(cb: (tx: unknown) => Promise<T>) => Promise<T> }).$transaction(
+  return (db.db as unknown as { transaction: <T>(cb: (tx: unknown) => Promise<T>) => Promise<T> }).transaction(
     (tx) => raiseAmountReviewVerificationRequest(tx as never, params)
   );
 }

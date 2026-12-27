@@ -1,4 +1,8 @@
 import { randomUUID } from 'crypto';
+import { and, eq, inArray, sum } from 'drizzle-orm';
+import { isUniqueViolation } from '@/db/errors';
+import { isDrizzle, type DrizzleReader, type DrizzleWriter } from '@/db/reader';
+import { ledgerEntry } from '@/db/schema';
 import type { LedgerAccount, LedgerDirection, Prisma } from '@/generated/prisma/client';
 import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
 import { MERCHANT_ENTITIES, type MerchantEntity } from '@/lib/payments/merchant';
@@ -342,7 +346,7 @@ function assertBalanced(legs: LedgerLeg[]): void {
  * no-op the read-then-write used to be.
  */
 export async function postTransaction(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | DrizzleWriter,
   legs: LedgerLeg[],
   options: PostOptions,
 ): Promise<string> {
@@ -359,40 +363,46 @@ export async function postTransaction(
 
   const transactionId = options.transactionId ?? randomUUID();
 
+  const rows = legs.map((leg, legIndex) => ({
+    account: leg.account,
+    direction: leg.direction,
+    amount: leg.amount,
+    campaignId: leg.campaignId ?? null,
+    volunteerTripId: leg.volunteerTripId ?? null,
+    programId: leg.programId ?? null,
+    memo: leg.memo ?? null,
+    paymentId: options.paymentId ?? null,
+    refundId: options.refundId ?? null,
+    payoutId: options.payoutId ?? null,
+    manualContributionId: options.manualContributionId ?? null,
+    campaignTransferId: options.campaignTransferId ?? null,
+    providerWithdrawalId: options.providerWithdrawalId ?? null,
+    provider: options.provider ?? null,
+    merchantEntity: options.merchantEntity,
+    collectingEntityId: options.collectingEntityId ?? null,
+    actorId: options.actorId ?? null,
+    sandbox: options.sandbox ?? false,
+    transactionId,
+    // 0 claims the transactionId; the rest are ordinary legs. The index
+    // is on the transactionId itself, not on a copy of it, so the claim
+    // cannot drift from the id it claims.
+    legIndex,
+  }));
+
   try {
-    await tx.ledgerEntry.createMany({
-      data: legs.map((leg, legIndex) => ({
-        account: leg.account,
-        direction: leg.direction,
-        amount: leg.amount,
-        campaignId: leg.campaignId ?? null,
-        volunteerTripId: leg.volunteerTripId ?? null,
-        programId: leg.programId ?? null,
-        memo: leg.memo ?? null,
-        paymentId: options.paymentId ?? null,
-        refundId: options.refundId ?? null,
-        payoutId: options.payoutId ?? null,
-        manualContributionId: options.manualContributionId ?? null,
-        campaignTransferId: options.campaignTransferId ?? null,
-        providerWithdrawalId: options.providerWithdrawalId ?? null,
-        provider: options.provider ?? null,
-        merchantEntity: options.merchantEntity,
-        collectingEntityId: options.collectingEntityId ?? null,
-        actorId: options.actorId ?? null,
-        sandbox: options.sandbox ?? false,
-        transactionId,
-        // 0 claims the transactionId; the rest are ordinary legs. The index
-        // is on the transactionId itself, not on a copy of it, so the claim
-        // cannot drift from the id it claims.
-        legIndex,
-      })),
-    });
+    if (isDrizzle(tx)) {
+      // Prisma stamps createdAt in the client, one value for the whole insert.
+      const createdAt = new Date();
+      await (tx as DrizzleWriter).insert(ledgerEntry).values(rows.map((row) => ({ ...row, createdAt })));
+    } else {
+      await tx.ledgerEntry.createMany({ data: rows });
+    }
   } catch (err) {
     // Postgres has put this transaction into an aborted state by now, so
     // there is nothing to do here but name what happened: the caller has to
     // roll its own transaction back, and it needs to know this was a
     // duplicate rather than a failure worth retrying.
-    if (isPrismaUniqueConstraintViolation(err)) {
+    if (isPrismaUniqueConstraintViolation(err) || isUniqueViolation(err)) {
       throw new DuplicateLedgerTransactionError(transactionId);
     }
     throw err;
@@ -422,28 +432,51 @@ export async function postTransaction(
  */
 type AccountNormal = 'credit' | 'debit';
 
+/** The database or a transaction, in either client. */
+type LedgerReader = Prisma.TransactionClient | DrizzleReader;
+
+/** The equalities a balance is read under; an id left undefined filters nothing, in both clients. */
+type AccountFilter = {
+  account: LedgerAccount;
+  campaignId?: string;
+  volunteerTripId?: string;
+  programId?: string;
+  merchantEntity?: MerchantEntity;
+  sandbox: boolean;
+};
+
+async function directionTotals(
+  tx: LedgerReader,
+  where: AccountFilter,
+): Promise<Array<{ direction: LedgerDirection; amount: number }>> {
+  if (!isDrizzle(tx)) {
+    const rows = await tx.ledgerEntry.groupBy({ by: ['direction'], where, _sum: { amount: true } });
+    return rows.map((row) => ({ direction: row.direction, amount: row._sum.amount ?? 0 }));
+  }
+  const conditions = Object.entries(where)
+    .filter(([, value]) => value !== undefined)
+    .map(([column, value]) => eq(ledgerEntry[column as keyof AccountFilter], value as never));
+  const rows = await tx
+    .select({ direction: ledgerEntry.direction, amount: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(and(...conditions))
+    .groupBy(ledgerEntry.direction);
+  // sum() arrives as a string (bigint); a rupiah total stays exact as a number.
+  return rows.map((row) => ({ direction: row.direction, amount: Number(row.amount ?? 0) }));
+}
+
 /**
  * The one place a balance is summed from the ledger's own entries.
  *
  * Every balance here is derived, never stored: there is no row to fall out of
  * step, and a second place to keep in step is a second thing that can go stale.
  */
-async function accountTotal(
-  tx: Prisma.TransactionClient,
-  where: Prisma.LedgerEntryWhereInput,
-  normal: AccountNormal,
-): Promise<number> {
-  const rows = await tx.ledgerEntry.groupBy({
-    by: ['direction'],
-    where,
-    _sum: { amount: true },
-  });
-
+async function accountTotal(tx: LedgerReader, where: AccountFilter, normal: AccountNormal): Promise<number> {
   let credits = 0;
   let debits = 0;
-  for (const row of rows) {
-    if (row.direction === 'CREDIT') credits = row._sum.amount ?? 0;
-    if (row.direction === 'DEBIT') debits = row._sum.amount ?? 0;
+  for (const row of await directionTotals(tx, where)) {
+    if (row.direction === 'CREDIT') credits = row.amount;
+    if (row.direction === 'DEBIT') debits = row.amount;
   }
   return normal === 'credit' ? credits - debits : debits - credits;
 }
@@ -470,7 +503,7 @@ export const MAX_RUPIAH_AMOUNT = 2_147_483_647;
  * credited and not yet spent.
  */
 async function accountBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   account: LedgerAccount,
   subject: LedgerSubject,
   sandbox: boolean,
@@ -493,7 +526,7 @@ async function accountBalance(
  * lifetime-raised figure -- which is Campaign.collectedAmount's job.
  */
 export async function campaignBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   campaignId: string,
   sandbox = false,
 ): Promise<number> {
@@ -518,7 +551,7 @@ export async function campaignBalance(
  * tickets for money that was never missing.
  */
 export async function escrowBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   campaignId: string,
   sandbox = false,
 ): Promise<number> {
@@ -527,7 +560,7 @@ export async function escrowBalance(
 
 /** Trip-scoped sibling of campaignBalance -- what a Volunteer Trip may actually withdraw. */
 export async function tripBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   tripId: string,
   sandbox = false,
 ): Promise<number> {
@@ -536,7 +569,7 @@ export async function tripBalance(
 
 /** Trip-scoped sibling of escrowBalance. */
 export async function tripEscrowBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   tripId: string,
   sandbox = false,
 ): Promise<number> {
@@ -556,7 +589,7 @@ export async function tripEscrowBalance(
  * figure exists to be reported and to gate a reversal, not to be spent.
  */
 export async function programBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   programId: string,
   sandbox = false,
 ): Promise<number> {
@@ -591,7 +624,7 @@ export async function programBalance(
  * than copy a query and keep whichever comment was closest.
  */
 export async function collectionAccountBalance(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   sandbox = false,
   merchantEntity?: MerchantEntity,
 ): Promise<number> {
@@ -610,18 +643,28 @@ export async function collectionAccountBalance(
  * check. Returns the offending transaction ids, empty when healthy.
  */
 export async function findUnbalancedTransactions(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
 ): Promise<Array<{ transactionId: string; debits: number; credits: number }>> {
-  const rows = await tx.ledgerEntry.groupBy({
-    by: ['transactionId', 'direction'],
-    _sum: { amount: true },
-  });
+  const rows = !isDrizzle(tx)
+    ? (
+        await tx.ledgerEntry.groupBy({ by: ['transactionId', 'direction'], _sum: { amount: true } })
+      ).map((row) => ({ transactionId: row.transactionId, direction: row.direction, amount: row._sum.amount ?? 0 }))
+    : (
+        await tx
+          .select({
+            transactionId: ledgerEntry.transactionId,
+            direction: ledgerEntry.direction,
+            amount: sum(ledgerEntry.amount),
+          })
+          .from(ledgerEntry)
+          .groupBy(ledgerEntry.transactionId, ledgerEntry.direction)
+      ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
 
   const totals = new Map<string, { debits: number; credits: number }>();
   for (const row of rows) {
     const entry = totals.get(row.transactionId) ?? { debits: 0, credits: 0 };
-    if (row.direction === 'DEBIT') entry.debits += row._sum.amount ?? 0;
-    else entry.credits += row._sum.amount ?? 0;
+    if (row.direction === 'DEBIT') entry.debits += row.amount;
+    else entry.credits += row.amount;
     totals.set(row.transactionId, entry);
   }
 
@@ -1316,7 +1359,7 @@ export interface ProviderBalance {
  * Provider Balance is the unencumbered pot.
  */
 export async function providerBalances(
-  tx: Prisma.TransactionClient,
+  tx: LedgerReader,
   sandbox = false,
   /**
    * Read one merchant account's pots only (ADR 0027). Omitted, every entity is
@@ -1324,23 +1367,39 @@ export async function providerBalances(
    */
   merchantEntity?: MerchantEntity,
 ): Promise<ProviderBalance[]> {
-  const rows = await tx.ledgerEntry.groupBy({
-    by: ['provider', 'direction'],
-    where: {
-      account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] },
-      sandbox,
-      ...(merchantEntity ? { merchantEntity } : {}),
-    },
-    _sum: { amount: true },
-  });
+  const rows = !isDrizzle(tx)
+    ? (
+        await tx.ledgerEntry.groupBy({
+          by: ['provider', 'direction'],
+          where: {
+            account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] },
+            sandbox,
+            ...(merchantEntity ? { merchantEntity } : {}),
+          },
+          _sum: { amount: true },
+        })
+      ).map((row) => ({ provider: row.provider, direction: row.direction, amount: row._sum.amount ?? 0 }))
+    : (
+        await tx
+          .select({ provider: ledgerEntry.provider, direction: ledgerEntry.direction, amount: sum(ledgerEntry.amount) })
+          .from(ledgerEntry)
+          .where(
+            and(
+              inArray(ledgerEntry.account, ['GATEWAY_CLEARING', 'PROVIDER_FEE']),
+              eq(ledgerEntry.sandbox, sandbox),
+              merchantEntity ? eq(ledgerEntry.merchantEntity, merchantEntity) : undefined,
+            ),
+          )
+          .groupBy(ledgerEntry.provider, ledgerEntry.direction)
+      ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
 
   // Keyed, not pushed in the order groupBy happens to answer: the report that
   // reads this must not depend on an ordering the query does not promise.
   const byProvider = new Map<string | null, { debited: number; credited: number }>();
   for (const row of rows) {
     const bucket = byProvider.get(row.provider) ?? { debited: 0, credited: 0 };
-    if (row.direction === 'DEBIT') bucket.debited += row._sum.amount ?? 0;
-    else bucket.credited += row._sum.amount ?? 0;
+    if (row.direction === 'DEBIT') bucket.debited += row.amount;
+    else bucket.credited += row.amount;
     byProvider.set(row.provider, bucket);
   }
 

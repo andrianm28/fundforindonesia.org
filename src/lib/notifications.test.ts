@@ -9,6 +9,26 @@ import {
   notifyPayoutRevision,
 } from './notifications';
 
+// The Settlement's notifications write through Drizzle; hand them to the same
+// mocks, one row as `create` and a list as `createMany`, without the createdAt
+// stamp (the columns are proven on a real Postgres in the webhook tests).
+vi.mock('@/db', () => ({
+  db: {
+    insert: () => ({
+      values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
+        const { prisma } = await import('@/lib/prisma');
+        const strip = ({ createdAt, ...row }: Record<string, unknown>) => {
+          expect(createdAt).toBeInstanceOf(Date);
+          return row;
+        };
+        await (Array.isArray(values)
+          ? prisma.notification.createMany({ data: values.map(strip) as never })
+          : prisma.notification.create({ data: strip(values) as never }));
+      },
+    }),
+  },
+}));
+
 // Mock prisma
 vi.mock('@/lib/prisma', () => ({
   prisma: {
