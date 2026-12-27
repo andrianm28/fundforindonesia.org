@@ -1,4 +1,7 @@
-import type { PrismaClient } from "@/generated/prisma/client";
+import { and, desc, eq, exists, gte, lt, or } from "drizzle-orm";
+import { anyOf } from "@/db/any-of";
+import type { DrizzleReader } from "@/db/reader";
+import { campaign, donation, partnerOrganisation, payment, user } from "@/db/schema";
 import { parseRecapPeriod } from "@/lib/money/finance-recap";
 import { csvTextCell } from "@/lib/money/finance-recap-csv";
 
@@ -26,33 +29,52 @@ export type ZakatTransactionRow = {
   sandbox: boolean;
 };
 
-type Db = Pick<PrismaClient, "donation">;
-
 /** Donations on zakat Campaigns paid (else made) in the WIB months `from` to `to` (both inclusive, 'YYYY-MM'), oldest first. */
-export async function zakatTransactions(db: Db, range: { from: string; to: string }): Promise<ZakatTransactionRow[]> {
+export async function zakatTransactions(db: DrizzleReader, range: { from: string; to: string }): Promise<ZakatTransactionRow[]> {
   const { from, toExclusive } = parseRecapPeriod(range.from, range.to);
-  const donations = await db.donation.findMany({
-    // Wide enough for both dates a row can show; the exact cut is made below on the date it shows.
-    where: {
-      campaign: { kind: "ZAKAT" },
-      OR: [{ createdAt: { gte: from, lt: toExclusive } }, { payments: { some: { paidAt: { gte: from, lt: toExclusive } } } }],
-    },
-    select: {
-      id: true,
-      amount: true,
-      paymentStatus: true,
-      paymentMethod: true,
-      createdAt: true,
-      isAnonymous: true,
-      anonymisedAt: true,
-      guestName: true,
-      donor: { select: { name: true } },
-      campaign: { select: { title: true, collectingEntity: { select: { name: true } } } },
-      payments: { select: { sandbox: true, paidAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
-    },
-  });
+  // Wide enough for both dates a row can show; the exact cut is made below on the date it shows.
+  const donations = await db
+    .select({
+      id: donation.id,
+      amount: donation.amount,
+      paymentStatus: donation.paymentStatus,
+      paymentMethod: donation.paymentMethod,
+      createdAt: donation.createdAt,
+      isAnonymous: donation.isAnonymous,
+      anonymisedAt: donation.anonymisedAt,
+      guestName: donation.guestName,
+      donorName: user.name,
+      campaignTitle: campaign.title,
+      recipientName: partnerOrganisation.name,
+    })
+    .from(donation)
+    .innerJoin(campaign, eq(campaign.id, donation.campaignId))
+    .leftJoin(partnerOrganisation, eq(partnerOrganisation.id, campaign.collectingEntityId))
+    .leftJoin(user, eq(user.id, donation.donorId))
+    .where(
+      and(
+        eq(campaign.kind, "ZAKAT"),
+        or(
+          and(gte(donation.createdAt, from), lt(donation.createdAt, toExclusive)),
+          exists(
+            db
+              .select({ id: payment.id })
+              .from(payment)
+              .where(and(eq(payment.donationId, donation.id), gte(payment.paidAt, from), lt(payment.paidAt, toExclusive))),
+          ),
+        ),
+      ),
+    );
+  // Newest first, so the first one met for a Donation is its latest Payment.
+  const payments = await db
+    .select({ donationId: payment.donationId, sandbox: payment.sandbox, paidAt: payment.paidAt })
+    .from(payment)
+    .where(anyOf(payment.donationId, donations.map((d) => d.id)))
+    .orderBy(desc(payment.createdAt));
+  const latest = new Map<string | null, (typeof payments)[number]>();
+  for (const p of payments) if (!latest.has(p.donationId)) latest.set(p.donationId, p);
   const rows = donations.map((d) => {
-    const payment = d.payments[0];
+    const payment = latest.get(d.id);
     const named = !d.isAnonymous && d.anonymisedAt === null;
     return {
       donationId: d.id,
@@ -60,9 +82,9 @@ export async function zakatTransactions(db: Db, range: { from: string; to: strin
       amount: d.amount,
       status: d.paymentStatus,
       paymentMethod: d.paymentMethod,
-      campaignTitle: d.campaign.title,
-      recipientName: d.campaign.collectingEntity?.name ?? "",
-      donorName: named ? (d.donor?.name ?? d.guestName ?? null) : null,
+      campaignTitle: d.campaignTitle,
+      recipientName: d.recipientName ?? "",
+      donorName: named ? (d.donorName ?? d.guestName ?? null) : null,
       sandbox: payment?.sandbox ?? false,
     };
   });

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { Assignment } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { db } from "@/db";
 import { zakatSwitchedOn } from "@/lib/operations";
 import { withHiddenAssignmentCheck } from "@/lib/withAssignmentCheck";
 
@@ -17,7 +17,7 @@ type RouteHandler = Parameters<typeof withHiddenAssignmentCheck>[1];
 export function zakatAdminRoute(handler: RouteHandler): RouteHandler {
   const guarded = withHiddenAssignmentCheck(Assignment.ADMIN, handler);
   return async (req, context) => {
-    if (!(await zakatSwitchedOn(prisma))) {
+    if (!(await zakatSwitchedOn(db))) {
       return NextResponse.json({ error: "Not Found" }, { status: 404 });
     }
     return guarded(req, context);

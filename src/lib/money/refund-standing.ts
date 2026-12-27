@@ -1,3 +1,5 @@
+import { notInArray } from 'drizzle-orm';
+import { refund as refundTable } from '@/db/schema';
 import type { LedgerAccount, LedgerDirection, Prisma, RefundStatus } from '@/generated/prisma/client';
 import { refundFreezeTransactionId } from './ledger';
 import { RefundFreezeJournalMissingError } from './errors';
@@ -18,6 +20,11 @@ const NOT_STANDING_REFUND_STATUSES: RefundStatus[] = ['REJECTED', 'FAILED'];
 export const STANDING_REFUND_WHERE: { status: { notIn: RefundStatus[] } } = {
   status: { notIn: [...NOT_STANDING_REFUND_STATUSES] },
 };
+
+/** The same rule as a Drizzle condition on `Refund`. */
+export function standingRefundCondition() {
+  return notInArray(refundTable.status, NOT_STANDING_REFUND_STATUSES);
+}
 
 export function isRefundStanding(refund: { status: string }): boolean {
   return !(NOT_STANDING_REFUND_STATUSES as string[]).includes(refund.status);

@@ -5,6 +5,8 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Provider stamp on the Payout and Refund legs (ticket 69) against a REAL
@@ -31,6 +33,8 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
 
   const databaseName = `provider_stamp_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the Provider Balance readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let payouts: typeof import('@/lib/money/payouts');
   let refunds: typeof import('@/lib/money/refunds');
   let ledger: typeof import('@/lib/money/ledger');
@@ -59,6 +63,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
     payouts = await import('@/lib/money/payouts');
     refunds = await import('@/lib/money/refunds');
     ledger = await import('@/lib/money/ledger');
@@ -68,6 +73,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -167,7 +173,7 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
   const destination = { donorBankCode: 'BCA', donorAccountName: 'Budi Santoso', donorAccountNumber: '1234567890' };
 
   async function pots() {
-    const rows = await prisma.$transaction((tx) => ledger.providerBalances(tx));
+    const rows = await ledger.providerBalances(reads.db);
     return Object.fromEntries(rows.map((r) => [r.provider ?? 'UNNAMED', r.balance]));
   }
 
@@ -332,10 +338,10 @@ describe.skipIf(!DATABASE_URL)('Payout and Refund legs carry the provider -- aga
     expect(pot).toEqual({ mock: 285_000, sumopod: 2 * 285_000 - 277_500 - 300_000 });
     expect(pot.UNNAMED).toBeUndefined();
 
-    const report = await prisma.$transaction((tx) => withdrawals.reconcileProviderBalances(tx));
+    const report = await withdrawals.reconcileProviderBalances(reads.db);
     expect(report.map((r) => [r.provider, r.pot.balance])).toEqual([['mock', 285_000]]);
     // perProviderIsExact in the reconcile route is exactly "unnamed bucket balance === 0".
-    const unnamed = (await prisma.$transaction((tx) => ledger.providerBalances(tx))).find((p) => p.provider === null);
+    const unnamed = (await ledger.providerBalances(reads.db)).find((p) => p.provider === null);
     expect((unnamed?.balance ?? 0) === 0).toBe(true);
   }, 60_000);
 

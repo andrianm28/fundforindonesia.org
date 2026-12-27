@@ -1,4 +1,6 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { eq } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { program } from '@/db/schema';
 import { programBooks } from '@/lib/money/manual-contributions';
 import { assertCsrReconciles, CsrDoesNotReconcileError } from '@/lib/money/impact';
 
@@ -30,10 +32,13 @@ export type ProgramMoney = {
  */
 export type ProgramMoneyResult = ({ reconciled: true } & ProgramMoney) | { reconciled: false };
 
-export async function readProgramMoney(db: PrismaClient, programId: string): Promise<ProgramMoneyResult> {
-  const [{ booked: inTheBooks, explained }, reported] = await Promise.all([
+export async function readProgramMoney(db: DrizzleReader, programId: string): Promise<ProgramMoneyResult> {
+  const [{ booked: inTheBooks, explained }, [reported]] = await Promise.all([
     programBooks(db, [programId]),
-    db.program.findUnique({ where: { id: programId }, select: { reportedAmount: true, reportedAsOf: true } }),
+    db
+      .select({ reportedAmount: program.reportedAmount, reportedAsOf: program.reportedAsOf })
+      .from(program)
+      .where(eq(program.id, programId)),
   ]);
   try {
     assertCsrReconciles(inTheBooks, explained);

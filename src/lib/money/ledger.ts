@@ -638,27 +638,23 @@ export async function collectionAccountBalance(
 /**
  * Whether every transaction in the ledger balances.
  *
- * Prisma cannot express "entries sharing a transactionId sum to zero" as a
- * constraint, so it is asserted in tests and available here for a periodic
+ * A table constraint cannot express "entries sharing a transactionId sum to
+ * zero", so it is asserted in tests and available here for a periodic
  * check. Returns the offending transaction ids, empty when healthy.
  */
 export async function findUnbalancedTransactions(
-  tx: LedgerReader,
+  tx: DrizzleReader,
 ): Promise<Array<{ transactionId: string; debits: number; credits: number }>> {
-  const rows = !isDrizzle(tx)
-    ? (
-        await tx.ledgerEntry.groupBy({ by: ['transactionId', 'direction'], _sum: { amount: true } })
-      ).map((row) => ({ transactionId: row.transactionId, direction: row.direction, amount: row._sum.amount ?? 0 }))
-    : (
-        await tx
-          .select({
-            transactionId: ledgerEntry.transactionId,
-            direction: ledgerEntry.direction,
-            amount: sum(ledgerEntry.amount),
-          })
-          .from(ledgerEntry)
-          .groupBy(ledgerEntry.transactionId, ledgerEntry.direction)
-      ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
+  const rows = (
+    await tx
+      .select({
+        transactionId: ledgerEntry.transactionId,
+        direction: ledgerEntry.direction,
+        amount: sum(ledgerEntry.amount),
+      })
+      .from(ledgerEntry)
+      .groupBy(ledgerEntry.transactionId, ledgerEntry.direction)
+  ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
 
   const totals = new Map<string, { debits: number; credits: number }>();
   for (const row of rows) {
@@ -1359,7 +1355,7 @@ export interface ProviderBalance {
  * Provider Balance is the unencumbered pot.
  */
 export async function providerBalances(
-  tx: LedgerReader,
+  tx: DrizzleReader,
   sandbox = false,
   /**
    * Read one merchant account's pots only (ADR 0027). Omitted, every entity is
@@ -1367,31 +1363,19 @@ export async function providerBalances(
    */
   merchantEntity?: MerchantEntity,
 ): Promise<ProviderBalance[]> {
-  const rows = !isDrizzle(tx)
-    ? (
-        await tx.ledgerEntry.groupBy({
-          by: ['provider', 'direction'],
-          where: {
-            account: { in: ['GATEWAY_CLEARING', 'PROVIDER_FEE'] },
-            sandbox,
-            ...(merchantEntity ? { merchantEntity } : {}),
-          },
-          _sum: { amount: true },
-        })
-      ).map((row) => ({ provider: row.provider, direction: row.direction, amount: row._sum.amount ?? 0 }))
-    : (
-        await tx
-          .select({ provider: ledgerEntry.provider, direction: ledgerEntry.direction, amount: sum(ledgerEntry.amount) })
-          .from(ledgerEntry)
-          .where(
-            and(
-              inArray(ledgerEntry.account, ['GATEWAY_CLEARING', 'PROVIDER_FEE']),
-              eq(ledgerEntry.sandbox, sandbox),
-              merchantEntity ? eq(ledgerEntry.merchantEntity, merchantEntity) : undefined,
-            ),
-          )
-          .groupBy(ledgerEntry.provider, ledgerEntry.direction)
-      ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
+  const rows = (
+    await tx
+      .select({ provider: ledgerEntry.provider, direction: ledgerEntry.direction, amount: sum(ledgerEntry.amount) })
+      .from(ledgerEntry)
+      .where(
+        and(
+          inArray(ledgerEntry.account, ['GATEWAY_CLEARING', 'PROVIDER_FEE']),
+          eq(ledgerEntry.sandbox, sandbox),
+          merchantEntity ? eq(ledgerEntry.merchantEntity, merchantEntity) : undefined,
+        ),
+      )
+      .groupBy(ledgerEntry.provider, ledgerEntry.direction)
+  ).map((row) => ({ ...row, amount: Number(row.amount ?? 0) }));
 
   // Keyed, not pushed in the order groupBy happens to answer: the report that
   // reads this must not depend on an ordering the query does not promise.

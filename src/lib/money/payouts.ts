@@ -1,4 +1,5 @@
 import type { Payout, PayoutBalanceCheck, PayoutStatus, Prisma, PrismaClient } from '@/generated/prisma/client';
+import type { DrizzleTransaction } from '@/db/reader';
 import { merchantEntityForPurpose } from '@/lib/payments/merchant';
 import { campaignBalance, tripBalance, MAX_RUPIAH_AMOUNT, payoutInstructedLegs, payoutCompletedLegs, postTransaction, reverseEntriesLegs, type LedgerSubject } from './ledger';
 import { currentSandboxStamp, requireNotSandboxInLiveMode, sandboxModeOf } from './sandbox-mode';
@@ -111,7 +112,7 @@ export { UsageReportRequiredError };
  * in practice.
  */
 export async function lockPayoutSubject(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | DrizzleTransaction,
   payout: Pick<Payout, 'campaignId' | 'volunteerTripId'>,
 ): Promise<{ subject: LedgerSubject; state: SubjectState | null }> {
   assertExactlyOnePayoutSubject({ campaignId: payout.campaignId, volunteerTripId: payout.volunteerTripId });

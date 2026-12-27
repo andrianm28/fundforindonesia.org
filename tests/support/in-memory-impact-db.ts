@@ -13,13 +13,18 @@ import {
   type LedgerSubject,
   type ManualContributionSubject,
 } from '@/lib/money/ledger';
-import { ledgerGroupBy } from './ledger-group-by';
+import { Client } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { sql } from 'drizzle-orm';
+import { campaign, donation, ledgerEntry, payment, payout, program, refund, usageReport } from '@/db/schema';
+import type { Database } from '@/db';
+import type { RealDrizzleDb } from './real-drizzle-db';
 
 /**
- * In-memory stand-in for the slice of PrismaClient the Impact breakdown reads
- * (src/lib/money/impact.ts), in the style of the other in-memory dbs in this
- * directory: the real reader runs against it, and tests assert on the
- * breakdown it returns rather than on which queries it issued.
+ * The rows an Impact test states, and the Postgres they are read from: the
+ * test declares only the columns the breakdown reads, `impactDb` fills the
+ * rest and writes them into a throwaway database before each read, so the real
+ * reader runs its real statements over exactly these rows.
  *
  * The ledger rows are built with the REAL leg builders (paymentSettledLegs,
  * refundRequestedLegs, ...) rather than hand-written, so a fixture is
@@ -83,64 +88,6 @@ export type LedgerRow = {
   manualContributionId: string | null;
   providerWithdrawalId: string | null;
 };
-
-type Row = Record<string, unknown>;
-
-function comparable(value: unknown): number | string {
-  return value instanceof Date ? value.getTime() : (value as number | string);
-}
-
-/**
- * The Prisma filter shapes the Impact reader uses: plain equality (null
- * included), `in`, `not: null`, `contains` with `mode: 'insensitive'`, and
- * one level of nested relation filter (Payment.donation.campaignId). Anything
- * else throws, so the reader never silently matches more than Postgres would.
- */
-function matchesField(actual: unknown, filter: unknown): boolean {
-  if (filter === null || typeof filter !== 'object' || filter instanceof Date) {
-    return actual === filter || comparable(actual) === comparable(filter);
-  }
-  const { mode, ...ops } = filter as Row;
-  return Object.entries(ops).every(([op, operand]) => {
-    if (operand === undefined) return true;
-    switch (op) {
-      case 'equals':
-        return matchesField(actual, operand);
-      case 'in':
-        return (operand as unknown[]).includes(actual);
-      case 'not':
-        return actual !== operand;
-      case 'notIn':
-        return !(operand as unknown[]).includes(actual);
-      case 'contains':
-        return (
-          typeof actual === 'string' &&
-          (mode === 'insensitive'
-            ? actual.toLowerCase().includes(String(operand).toLowerCase())
-            : actual.includes(String(operand)))
-        );
-      default:
-        throw new Error(`in-memory impact db does not understand the filter ${op}`);
-    }
-  });
-}
-
-function matches(row: Row, where: Row | undefined, resolve: (key: string) => unknown): boolean {
-  if (!where) return true;
-  return Object.entries(where).every(([key, filter]) => {
-    // Boolean combinators, which the "Payment yang dihitung" filters use
-    // (counted-payment.ts): AND over a list, OR over a list, NOT over one filter.
-    if (key === 'AND') return (filter as Row[]).every((w) => matches(row, w, resolve));
-    if (key === 'OR') return (filter as Row[]).some((w) => matches(row, w, resolve));
-    if (key === 'NOT') return !matches(row, filter as Row, resolve);
-    // `sandbox` is NOT NULL DEFAULT false: a fake row without it is real money.
-    const value = key === 'sandbox' ? (resolve(key) ?? false) : resolve(key);
-    if (value !== undefined && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-      return matches(value as Row, filter as Row, resolve);
-    }
-    return matchesField(value, filter);
-  });
-}
 
 export type ImpactDbData = {
   campaigns: CampaignRow[];
@@ -346,75 +293,97 @@ export function makeImpactDb(overrides: Partial<ImpactDbData> = {}) {
     ledgerEntries: [],
     ...overrides,
   };
+  return { data };
+}
 
-  // A Payment is matched through its Donation, as Prisma matches it: the
-  // fixture names the Campaign and the reader asks for
-  // `donation: { campaignId: { in: [...] } }`.
-  const paymentRow = (row: PaymentRow): Row => ({
-    ...row,
-    sandbox: row.sandbox ?? false,
-    donationId: row.campaignId == null ? null : `donation-of-${row.id}`,
-    donation: row.campaignId == null ? null : { campaignId: row.campaignId },
-  });
-
-  const tx = {
-    campaign: {
-      findMany: async (args: { where?: Row } = {}) =>
-        // isDemo defaults to false exactly as the column does, so a fixture
-        // that never mentions it is a real Campaign rather than a row whose
-        // `isDemo: false` predicate silently matches nothing.
-        data.campaigns
-          .map((c) => ({ ...c, isDemo: c.isDemo ?? false, location: c.location ?? null }))
-          .filter((c) => matches(c as Row, args.where, (key) => (c as Row)[key])),
-    },
-    program: {
-      findMany: async (args: { where?: Row } = {}) =>
-        data.programs
-          .map((p) => ({ ...p, location: p.location ?? '', reportedAmount: p.reportedAmount ?? 0 }))
-          .filter((p) => matches(p as Row, args.where, (key) => (p as Row)[key])),
-    },
-    payment: {
-      findMany: async (args: { where?: Row } = {}) => {
-        const resolved = data.payments.map(paymentRow);
-        return resolved.filter((p) =>
-          matches(p, args.where, (key) => {
-            if (key === 'donation') return p.donation;
-            return p[key];
-          }),
-        );
-      },
-    },
-    refund: {
-      findMany: async (args: { where?: Row } = {}) =>
-        data.refunds.filter((r) => matches(r as Row, args.where, (key) => (r as Row)[key])),
-    },
-    payout: {
-      findMany: async (args: { where?: Row } = {}) =>
-        data.payouts.filter((p) => matches(p as Row, args.where, (key) => (p as Row)[key])),
-    },
-    usageReport: {
-      // Only the aggregate the Impact reader asks for: the sum of
-      // beneficiaryCount and the number of reports behind it.
-      aggregate: async (args: { where?: Row } = {}) => {
-        const rows = data.usageReports.filter((r) => matches(r as Row, args.where, (key) => (r as Row)[key]));
-        return {
-          _count: { _all: rows.length },
-          _sum: { beneficiaryCount: rows.length === 0 ? null : rows.reduce((t, r) => t + r.beneficiaryCount, 0) },
-        };
-      },
-    },
-    ledgerEntry: {
-      groupBy: ledgerGroupBy(data.ledgerEntries, {
-        matches: (row, where) => matches(row as Row, where, (key) => (row as Row)[key]),
+/**
+ * Replaces everything in the database with `data`. Triggers are off for this
+ * one connection (session_replication_role), so a fixture needs no parent rows
+ * it does not name and the append-only ledger can be emptied.
+ */
+async function seed(url: string, data: ImpactDbData): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query('SET session_replication_role = replica');
+    const db = drizzle({ client });
+    await db.execute(
+      sql`TRUNCATE "Campaign", "Donation", "Payment", "Refund", "Payout", "UsageReport", "Program", "LedgerEntry" CASCADE`,
+    );
+    const insert = async <T extends Parameters<typeof db.insert>[0]>(table: T, rows: T['$inferInsert'][]) => {
+      if (rows.length > 0) await db.insert(table).values(rows);
+    };
+    await insert(
+      campaign,
+      data.campaigns.map((c) => ({
+        id: c.id, slug: c.id, title: c.title ?? c.id, description: 'd', story: 's', coverImage: '/a.jpg',
+        targetAmount: 1, category: 'bencana', creatorId: 'u', isDemo: c.isDemo ?? false, location: c.location ?? null,
+      })),
+    );
+    // A Payment reaches its Campaign through its Donation; one with none is a Trip Fee Payment.
+    await insert(
+      donation,
+      data.payments.flatMap((p) =>
+        p.campaignId == null ? [] : [{ id: `donation-of-${p.id}`, campaignId: p.campaignId, amount: 1, paymentMethod: 'qris' }],
+      ),
+    );
+    await insert(
+      payment,
+      data.payments.map((p) => ({
+        id: p.id,
+        donationId: p.campaignId == null ? null : `donation-of-${p.id}`,
+        registrationId: p.campaignId == null ? `registration-of-${p.id}` : null,
+        provider: 'p', method: 'qris', providerRef: p.id, amount: 1, sandbox: p.sandbox ?? false,
+      })),
+    );
+    await insert(
+      refund,
+      data.refunds.map((r) => ({
+        id: r.id, paymentId: r.paymentId, amount: 1, reason: 'r', requestedById: 'u',
+        status: r.status as typeof refund.$inferInsert.status,
+      })),
+    );
+    await insert(
+      payout,
+      data.payouts.map((p) => ({
+        id: p.id, campaignId: p.campaignId ?? null, amount: p.amount, bankAccountId: 'b', description: 'd',
+        requestedById: 'u', status: p.status as typeof payout.$inferInsert.status,
+      })),
+    );
+    await insert(
+      usageReport,
+      data.usageReports.map((r) => ({
+        id: `report-of-${r.payoutId}`, payoutId: r.payoutId, beneficiaryCount: r.beneficiaryCount,
+        narrative: 'n', lineItems: [], submittedById: 'u', disputedAt: r.disputedAt ?? null,
+      })),
+    );
+    await insert(
+      program,
+      data.programs.map((p) => ({
+        id: p.id, slug: p.id, title: p.id, sector: 'HEALTH' as const, problem: 'p', beneficiaries: 'b',
+        activities: 'a', budget: 1, timeline: 't', location: p.location ?? '', reportedAmount: p.reportedAmount ?? 0,
+      })),
+    );
+    const legs = new Map<string, number>();
+    await insert(
+      ledgerEntry,
+      data.ledgerEntries.map((row) => {
+        const legIndex = legs.get(row.transactionId) ?? 0;
+        legs.set(row.transactionId, legIndex + 1);
+        return { ...(row as unknown as typeof ledgerEntry.$inferInsert), legIndex };
       }),
-    },
-  };
+    );
+  } finally {
+    await client.end();
+  }
+}
 
+/** `db` from @/db for a test: every transaction first writes the rows the test holds at that moment. */
+export function impactDb(world: () => RealDrizzleDb, held: () => ImpactDbData) {
   return {
-    prisma: {
-      ...tx,
-      $transaction: async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    transaction: async <T>(run: Parameters<Database['transaction']>[0]) => {
+      await seed(world().pool.options.connectionString!, held());
+      return (await world().db.transaction(run)) as T;
     },
-    data,
   };
 }

@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
 import { ProgramNotFoundError, readProgram, SECTOR_LABEL, sectorAnchor, type ProgramDetail } from '@/lib/programs';
 import { readProgramMoney } from '@/lib/program-money';
 import { formatRupiah } from '@/lib/utils/currency';
@@ -95,7 +94,7 @@ export default async function ProgramDetailPage({ params }: ProgramDetailPagePro
   const { slug } = await params;
   const program = await programOrNull(slug);
   if (!program) notFound();
-  const money = await readProgramMoney(prisma, program.id);
+  const money = await readProgramMoney(db, program.id);
 
   return (
     <article className="max-w-3xl mx-auto px-4 py-8 md:py-12">

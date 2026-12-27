@@ -6,6 +6,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { LedgerSubject } from '@/lib/money/ledger';
+import { appDrizzleOver } from '../../../tests/support/real-drizzle-db';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Real money and beta (sandbox) money in ONE ledger, against a REAL Postgres
@@ -51,6 +53,8 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
 
   const databaseName = `beta_ledger_mode_${process.pid}`;
   let prisma: PrismaClient;
+  /** The Drizzle client the report readers use, over the same database. */
+  let reads: ReturnType<typeof appDrizzleOver>;
   let ledger: typeof import('@/lib/money/ledger');
   let payouts: typeof import('@/lib/money/payouts');
   let refunds: typeof import('@/lib/money/refunds');
@@ -84,6 +88,8 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const { PrismaClient: RealPrismaClient } = await import('@/generated/prisma/client');
     prisma = new RealPrismaClient({ adapter });
     vi.doMock('@/lib/prisma', () => ({ prisma }));
+    reads = appDrizzleOver(url);
+    vi.doMock('@/db', () => ({ db: reads.db }));
     vi.doMock('@/lib/auth', () => ({
       getServerSession: async () => ({ user: { id: 'admin-reconcile', assignments: ['ADMIN'] } }),
     }));
@@ -108,6 +114,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
+    await endPool(reads?.pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
@@ -387,7 +394,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     // The provider pots are platform-wide and this database is shared by the
     // tests above, so the claim is stated as what THIS world adds to each pot.
     const pot = async (sandbox: boolean) =>
-      (await prisma.$transaction((tx) => ledger.providerBalances(tx, sandbox))).find((r) => r.provider === 'sumopod')
+      (await ledger.providerBalances(reads.db, sandbox)).find((r) => r.provider === 'sumopod')
         ?.balance ?? 0;
     const [liveBefore, testBefore] = [await pot(false), await pot(true)];
 
@@ -403,12 +410,12 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
       where: { id: world.campaignId },
       data: { deadline: new Date(Date.now() - 400 * MS_PER_DAY) },
     });
-    const dormantRows = await dormant.dormantBalanceReport(prisma, new Date(), 0);
+    const dormantRows = await dormant.dormantBalanceReport(reads.db, new Date(), 0);
     const row = dormantRows.find((r) => r.campaignId === world.campaignId);
     expect(row?.balance).toBe(LIVE.net);
 
     // Impact counts the real Payment alone.
-    const breakdown = await impact.impactBreakdown(prisma, {});
+    const breakdown = await impact.impactBreakdown(reads.db, {});
     expect(breakdown.collected).toBeGreaterThanOrEqual(LIVE.gross);
   });
 

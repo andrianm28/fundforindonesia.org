@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@/db";
-import type { DrizzleReader } from "@/db/reader";
+import { isDrizzle, type DrizzleReader, type DrizzleTransaction } from "@/db/reader";
 import { campaign as campaignTable, volunteerTrip as volunteerTripTable } from "@/db/schema";
 import {
   Assignment,
@@ -326,10 +326,16 @@ function tripState(
  * exists; what that means is the caller's to decide.
  */
 export async function lockAndLoad(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | DrizzleTransaction,
   subject: LedgerSubject,
   now: Date
 ): Promise<SubjectState | null> {
+  if (isDrizzle(tx)) {
+    const writer = tx as DrizzleTransaction;
+    return subject.type === "campaign"
+      ? lockAndLoadCampaignDrizzle(writer, subject.campaignId, now)
+      : lockAndLoadTripDrizzle(writer, subject.tripId);
+  }
   if (subject.type === "campaign") {
     const id = subject.campaignId;
     await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`;

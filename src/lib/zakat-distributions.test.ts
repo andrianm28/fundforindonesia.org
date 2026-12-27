@@ -4,7 +4,6 @@ import {
   ZAKAT_ASNAF,
   ZakatDistributionExceedsReceivedError,
   ZakatRecipientNotConfiguredError,
-  listZakatDistributions,
   recordZakatDistribution,
   zakatPosition,
 } from './zakat-distributions';
@@ -163,16 +162,6 @@ describe('recordZakatDistribution', () => {
   it('knows all eight asnaf', () => {
     expect([...ZAKAT_ASNAF].sort()).toEqual(
       ['AMIL', 'FAKIR', 'FISABILILLAH', 'GHARIM', 'IBNU_SABIL', 'MISKIN', 'MUALAF', 'RIQAB'],
-    );
-  });
-});
-
-describe('listZakatDistributions', () => {
-  it('lists newest first for the institution', async () => {
-    const findMany = vi.fn(async () => []);
-    await listZakatDistributions({ zakatDistribution: { findMany } } as never, 'org-1');
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { organisationId: 'org-1' }, orderBy: [{ distributedAt: 'desc' }, { recordedAt: 'desc' }] }),
     );
   });
 });

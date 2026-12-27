@@ -538,7 +538,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Volunteer Trip commands -- against real Pos
       isDemo: false,
       effectiveStatus: 'SUSPENDED',
     });
+    expect(await world.db.transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 't1' }, NOW))).toEqual(viaPrisma);
     expect(await world.db.transaction((tx) => lockAndLoadTripDrizzle(tx, 'none'))).toBeNull();
+    expect(await prisma.$transaction((tx) => lockAndLoad(tx, { type: 'trip', tripId: 'none' }, NOW))).toBeNull();
   });
 
   describe('the pairs that branch on the client', () => {

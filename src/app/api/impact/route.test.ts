@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { NextRequest } from 'next/server';
 import { manualContributionReceivedLegs, reverseEntriesLegs } from '@/lib/money/ledger';
 import { ledgerFixture, makeImpactDb, type ImpactDbData } from '../../../../tests/support/in-memory-impact-db';
+import { createRealDrizzleDb, TEST_DATABASE_URL } from '../../../../tests/support/real-drizzle-db';
 
 /**
  * The public Impact & Transparency breakdown (ticket 25; PRD FFI-14), served
@@ -17,11 +18,13 @@ import { ledgerFixture, makeImpactDb, type ImpactDbData } from '../../../../test
 
 const holder = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../../../../tests/support/in-memory-impact-db').makeImpactDb>,
+  world: null as null | import('../../../../tests/support/real-drizzle-db').RealDrizzleDb,
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
-}));
+vi.mock('@/db', async () => {
+  const { impactDb } = await import('../../../../tests/support/in-memory-impact-db');
+  return { db: impactDb(() => holder.world!, () => holder.db.data) };
+});
 
 import { GET } from './route';
 
@@ -82,11 +85,23 @@ function settledOnly(overrides: Partial<ImpactDbData> = {}): Partial<ImpactDbDat
   };
 }
 
+if (!TEST_DATABASE_URL) {
+  console.warn('[impact] TEST_DATABASE_URL is not set: these tests are being SKIPPED, not passing.');
+}
+
+beforeAll(async () => {
+  if (TEST_DATABASE_URL) holder.world = await createRealDrizzleDb('impact_route');
+}, 120_000);
+
+afterAll(async () => {
+  await holder.world?.drop();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe('GET /api/impact -- the six lines add up to what was collected', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- the six lines add up to what was collected', () => {
   it('breaks one settled Donation into the six lines, in rupiah, from the ledger', async () => {
     // Gross 100 000, Provider Fee 3 000, Platform Fee 5 000, so 92 000 sits
     // in Escrow Hold. Nothing released, refunded or paid out yet.
@@ -195,7 +210,7 @@ describe('GET /api/impact -- the six lines add up to what was collected', () => 
   });
 });
 
-describe('GET /api/impact -- a refunded Donation', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- a refunded Donation', () => {
   /** Gross 100 000 refunded in full out of Escrow Hold, campaign-funded. */
   function refundedInFull(): Partial<ImpactDbData> {
     const ledger = ledgerFixture();
@@ -618,7 +633,7 @@ describe('GET /api/impact -- a refunded Donation', () => {
   });
 });
 
-describe('GET /api/impact -- a Refund that was rejected or failed (prd-compliance 49)', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- a Refund that was rejected or failed (prd-compliance 49)', () => {
   // A rejected or failed Refund is posted as the exact mirror of its own
   // journals, so the page must read as if the Refund had never been made:
   // nothing returned, no fee handed back, no platform cost, and the six lines
@@ -715,7 +730,7 @@ describe('GET /api/impact -- a Refund that was rejected or failed (prd-complianc
   });
 });
 
-describe('GET /api/impact -- who the money is for, and what the page must not claim', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- who the money is for, and what the page must not claim', () => {
   /** A Demo Campaign whose fixture data shows 25 000 000 settled, beside a real one that settled 100 000. */
   function demoBesideReal(): ReturnType<typeof makeImpactDb> {
     const ledger = ledgerFixture();
@@ -882,7 +897,7 @@ describe('GET /api/impact -- who the money is for, and what the page must not cl
   });
 });
 
-describe('GET /api/impact -- a Manual Contribution (prd-compliance 34, PRD FFI-14)', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- a Manual Contribution (prd-compliance 34, PRD FFI-14)', () => {
   it('counts it in the collected figure and in the available Campaign Balance, with no fee lines', async () => {
     // A 75 000 bank transfer into a Campaign that also took one 100 000
     // Donation (3 000 provider fee, 5 000 platform fee). Collected is the
@@ -978,7 +993,7 @@ describe('GET /api/impact -- a Manual Contribution (prd-compliance 34, PRD FFI-1
   });
 });
 
-describe('GET /api/impact -- filtering by location', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- filtering by location', () => {
   beforeEach(() => {
     const ledger = ledgerFixture();
     ledger.settle({ paymentId: 'payment-1', campaignId: 'campaign-1', gross: 100_000, providerFee: 0, platformFee: 0 });
@@ -1032,7 +1047,7 @@ describe('GET /api/impact -- filtering by location', () => {
  * would go wrong and impact.ts would throw ImpactDoesNotReconcileError rather
  * than serving six numbers that do not add up.
  */
-describe('GET /api/impact -- a sweep to the Collection Account (prd-compliance 35)', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- a sweep to the Collection Account (prd-compliance 35)', () => {
   it('moves no line and leaves the collected figure alone, because both legs are platform money', async () => {
     // The same page, built twice: `untouched` is what the page says before the
     // sweep, so the delta below is about the sweep and nothing else.
@@ -1068,7 +1083,7 @@ describe('GET /api/impact -- a sweep to the Collection Account (prd-compliance 3
  * is a Donation, neither is part of `collected`, and the two are never summed
  * into one number.
  */
-describe('GET /api/impact -- the CSR line (csr-08)', () => {
+describe.skipIf(!TEST_DATABASE_URL)('GET /api/impact -- the CSR line (csr-08)', () => {
   const PROGRAM = { id: 'program-1', location: 'Jawa Barat', reportedAmount: 0 };
 
   type Csr = { inTheBooks: number; outsideTheBooks: number; programCount: number };

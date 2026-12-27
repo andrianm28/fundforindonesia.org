@@ -1,13 +1,26 @@
-import type { Prisma } from '@/generated/prisma/client';
+import { and, asc, eq, inArray, isNotNull, isNull, lte, sum } from 'drizzle-orm';
+import { anyOf } from '@/db/any-of';
+import type { DrizzleReader } from '@/db/reader';
+import {
+  campaign,
+  donation,
+  ledgerEntry,
+  manualContribution,
+  payment,
+  payout,
+  refund,
+  registration,
+  volunteerBatch,
+} from '@/db/schema';
 import { collectionAccountBalance, findUnbalancedTransactions, providerBalances } from '@/lib/money/ledger';
 import { reconcileProviderBalances } from '@/lib/money/provider-withdrawals';
 import { MERCHANT_ENTITIES } from '@/lib/payments/merchant';
 import { deferredEscrowWatchdogCutoff } from '@/lib/money/escrow';
-import { STANDING_REFUND_WHERE, isRefundStanding } from '@/lib/money/refund-standing';
+import { standingRefundCondition, isRefundStanding } from '@/lib/money/refund-standing';
 import { effectiveStatus, isEscrowReleaseFrozen } from '@/lib/subject-guard';
 import {
-  countedPaymentWhere,
-  ledgerWhereWithoutUncountedPayments,
+  countedPaymentCondition,
+  ledgerWithoutUncountedPayments,
   withCountedCollectedAmount,
 } from '@/lib/money/counted-payment';
 
@@ -113,7 +126,7 @@ import {
  *    a recorded sweep to the Collection Account (prd-compliance 35; ADR 0011).
  *    See the long note on the block that builds it.
  */
-export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
+export async function buildReconciliationReport(tx: DrizzleReader) {
   const reportNow = new Date();
   const unbalancedTransactions = await findUnbalancedTransactions(tx);
 
@@ -121,17 +134,17 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // campaign + account and netted by direction -- the same
   // credits-minus-debits shape as ledger.ts's accountBalance, computed for
   // every campaign at once instead of one at a time.
-  const balanceRows = await tx.ledgerEntry.groupBy({
-    by: ['campaignId', 'account', 'direction'],
-    where: { campaignId: { not: null }, sandbox: false },
-    _sum: { amount: true },
-  });
+  const balanceRows = await tx
+    .select({ campaignId: ledgerEntry.campaignId, account: ledgerEntry.account, direction: ledgerEntry.direction, total: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(and(isNotNull(ledgerEntry.campaignId), eq(ledgerEntry.sandbox, false)))
+    .groupBy(ledgerEntry.campaignId, ledgerEntry.account, ledgerEntry.direction);
 
   const balances = new Map<string, Map<string, number>>();
   for (const row of balanceRows) {
     const campaignId = row.campaignId as string;
     const perCampaign = balances.get(campaignId) ?? new Map<string, number>();
-    const signed = row.direction === 'CREDIT' ? (row._sum.amount ?? 0) : -(row._sum.amount ?? 0);
+    const signed = row.direction === 'CREDIT' ? Number(row.total ?? 0) : -Number(row.total ?? 0);
     perCampaign.set(row.account, (perCampaign.get(row.account) ?? 0) + signed);
     balances.set(campaignId, perCampaign);
   }
@@ -151,17 +164,17 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // shape, same reasoning, grouped by volunteerTripId instead of
   // campaignId, checking ESCROW_HOLD/TRIP_BALANCE instead of
   // ESCROW_HOLD/CAMPAIGN_BALANCE.
-  const tripBalanceRows = await tx.ledgerEntry.groupBy({
-    by: ['volunteerTripId', 'account', 'direction'],
-    where: { volunteerTripId: { not: null }, sandbox: false },
-    _sum: { amount: true },
-  });
+  const tripBalanceRows = await tx
+    .select({ volunteerTripId: ledgerEntry.volunteerTripId, account: ledgerEntry.account, direction: ledgerEntry.direction, total: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(and(isNotNull(ledgerEntry.volunteerTripId), eq(ledgerEntry.sandbox, false)))
+    .groupBy(ledgerEntry.volunteerTripId, ledgerEntry.account, ledgerEntry.direction);
 
   const tripBalances = new Map<string, Map<string, number>>();
   for (const row of tripBalanceRows) {
     const volunteerTripId = row.volunteerTripId as string;
     const perTrip = tripBalances.get(volunteerTripId) ?? new Map<string, number>();
-    const signed = row.direction === 'CREDIT' ? (row._sum.amount ?? 0) : -(row._sum.amount ?? 0);
+    const signed = row.direction === 'CREDIT' ? Number(row.total ?? 0) : -Number(row.total ?? 0);
     perTrip.set(row.account, (perTrip.get(row.account) ?? 0) + signed);
     tripBalances.set(volunteerTripId, perTrip);
   }
@@ -206,21 +219,23 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // rilis-1-benda/92): sandbox (beta) Payments are always left out of this
   // side, and `campaigns` below reads the stored counter less their Gross, so
   // the two sides still describe the same set of Payments.
-  const withoutUncounted = await ledgerWhereWithoutUncountedPayments(tx, {});
-  const escrowCreditRows = await tx.ledgerEntry.groupBy({
-    by: ['campaignId'],
-    where: {
-      account: 'ESCROW_HOLD',
-      direction: 'CREDIT',
-      campaignId: { not: null },
-      refundId: null,
-      sandbox: false,
-      ...withoutUncounted,
-    },
-    _sum: { amount: true },
-  });
+  const withoutUncounted = await ledgerWithoutUncountedPayments(tx, undefined);
+  const escrowCreditRows = await tx
+    .select({ campaignId: ledgerEntry.campaignId, total: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(
+      and(
+        eq(ledgerEntry.account, 'ESCROW_HOLD'),
+        eq(ledgerEntry.direction, 'CREDIT'),
+        isNotNull(ledgerEntry.campaignId),
+        isNull(ledgerEntry.refundId),
+        eq(ledgerEntry.sandbox, false),
+        withoutUncounted,
+      ),
+    )
+    .groupBy(ledgerEntry.campaignId);
   const netEverCreditedByCampaign = new Map<string, number>(
-    escrowCreditRows.map((r) => [r.campaignId as string, r._sum.amount ?? 0]),
+    escrowCreditRows.map((r) => [r.campaignId as string, Number(r.total ?? 0)]),
   );
 
   // Both of Settlement's fee credits, and only those. A refund hands the
@@ -228,28 +243,31 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // (refundRequestedLegs, ./ledger.ts) -- excluded by direction, and never
   // carrying a paymentId to attribute -- so nothing here double-counts a
   // fee returned as part of a gross that was paid.
-  const settlementFeeEntries = await tx.ledgerEntry.findMany({
-    where: {
-      account: { in: ['PROVIDER_FEE', 'PLATFORM_FEE'] },
-      direction: 'CREDIT',
-      paymentId: { not: null },
-      sandbox: false,
-      ...withoutUncounted,
-    },
-    select: { amount: true, paymentId: true, account: true },
-  });
+  const settlementFeeEntries = await tx
+    .select({ amount: ledgerEntry.amount, paymentId: ledgerEntry.paymentId, account: ledgerEntry.account })
+    .from(ledgerEntry)
+    .where(
+      and(
+        inArray(ledgerEntry.account, ['PROVIDER_FEE', 'PLATFORM_FEE']),
+        eq(ledgerEntry.direction, 'CREDIT'),
+        isNotNull(ledgerEntry.paymentId),
+        eq(ledgerEntry.sandbox, false),
+        withoutUncounted,
+      ),
+    );
   const feePaymentIds = Array.from(new Set(settlementFeeEntries.map((e) => e.paymentId as string)));
   const feePayments = feePaymentIds.length
-    ? await tx.payment.findMany({
-        where: { id: { in: feePaymentIds } },
-        select: { id: true, donation: { select: { campaignId: true } } },
-      })
+    ? await tx
+        .select({ id: payment.id, campaignId: donation.campaignId })
+        .from(payment)
+        .leftJoin(donation, eq(donation.id, payment.donationId))
+        .where(anyOf(payment.id, feePaymentIds))
     : [];
   // A Registration-linked Payment's fee legs have no campaign to attribute
-  // to -- filtered out here rather than crashing on p.donation being null;
+  // to -- filtered out here rather than crashing on p.campaignId being null;
   // both fee maps are campaign-only by construction.
   const campaignIdByPaymentId = new Map(
-    feePayments.filter((p) => p.donation != null).map((p) => [p.id, p.donation!.campaignId]),
+    feePayments.filter((p) => p.campaignId != null).map((p) => [p.id, p.campaignId as string]),
   );
   const feeByCampaign = new Map<string, number>();
   const platformFeeByCampaign = new Map<string, number>();
@@ -271,20 +289,22 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // reversed contribution nets back to zero and a Program's money -- which
   // carries no campaignId and is never reconciled against a Campaign --
   // cannot be counted here at all.
-  const manualRows = await tx.ledgerEntry.groupBy({
-    by: ['campaignId', 'direction'],
-    where: {
-      account: 'CAMPAIGN_BALANCE',
-      campaignId: { not: null },
-      manualContributionId: { not: null },
-      sandbox: false,
-    },
-    _sum: { amount: true },
-  });
+  const manualRows = await tx
+    .select({ campaignId: ledgerEntry.campaignId, direction: ledgerEntry.direction, total: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(
+      and(
+        eq(ledgerEntry.account, 'CAMPAIGN_BALANCE'),
+        isNotNull(ledgerEntry.campaignId),
+        isNotNull(ledgerEntry.manualContributionId),
+        eq(ledgerEntry.sandbox, false),
+      ),
+    )
+    .groupBy(ledgerEntry.campaignId, ledgerEntry.direction);
   const manualByCampaign = new Map<string, number>();
   for (const row of manualRows) {
     const campaignId = row.campaignId as string;
-    const signed = row.direction === 'CREDIT' ? (row._sum.amount ?? 0) : -(row._sum.amount ?? 0);
+    const signed = row.direction === 'CREDIT' ? Number(row.total ?? 0) : -Number(row.total ?? 0);
     manualByCampaign.set(campaignId, (manualByCampaign.get(campaignId) ?? 0) + signed);
   }
 
@@ -292,19 +312,19 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // the two-person rule's work queue. Nothing else in this report makes a
   // PENDING one discoverable, and a rule nobody can find the work for is a
   // rule that quietly stops happening.
-  const pendingManualContributionRows = await tx.manualContribution.findMany({
-    where: { status: 'PENDING' },
-    orderBy: { createdAt: 'asc' },
-    select: {
-      id: true,
-      campaignId: true,
-      programId: true,
-      amount: true,
-      proofReference: true,
-      recordedById: true,
-      createdAt: true,
-    },
-  });
+  const pendingManualContributionRows = await tx
+    .select({
+      id: manualContribution.id,
+      campaignId: manualContribution.campaignId,
+      programId: manualContribution.programId,
+      amount: manualContribution.amount,
+      proofReference: manualContribution.proofReference,
+      recordedById: manualContribution.recordedById,
+      createdAt: manualContribution.createdAt,
+    })
+    .from(manualContribution)
+    .where(eq(manualContribution.status, 'PENDING'))
+    .orderBy(asc(manualContribution.createdAt));
 
   const pendingManualContributions = pendingManualContributionRows.map((m) => ({
     manualContributionId: m.id,
@@ -318,9 +338,9 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
 
   const campaigns = await withCountedCollectedAmount(
     tx,
-    await tx.campaign.findMany({
-      select: { id: true, title: true, collectedAmount: true, isDemo: true },
-    }),
+    await tx
+      .select({ id: campaign.id, title: campaign.title, collectedAmount: campaign.collectedAmount, isDemo: campaign.isDemo })
+      .from(campaign),
   );
 
   type CollectedAmountRow = {
@@ -332,7 +352,7 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   };
   const preLedger: CollectedAmountRow[] = [];
   const mismatches: CollectedAmountRow[] = [];
-  for (const campaign of campaigns) {
+  for (const item of campaigns) {
     // Demo campaigns (task M9) are excluded here, belt-and-braces, on top
     // of the "no ledger activity at all" partition below -- every one of
     // them already falls into that bucket, but this does not rely on that
@@ -340,21 +360,21 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
     // ledger behind it BY DESIGN, not a fault this report should ever
     // flag: skipping them here is why preLedger is expected to be empty on
     // this database, not merely small.
-    if (campaign.isDemo) continue;
+    if (item.isDemo) continue;
 
     const ledgerAmount =
-      (netEverCreditedByCampaign.get(campaign.id) ?? 0) +
-      (feeByCampaign.get(campaign.id) ?? 0) +
-      (platformFeeByCampaign.get(campaign.id) ?? 0) +
-      (manualByCampaign.get(campaign.id) ?? 0);
-    if (ledgerAmount === campaign.collectedAmount) continue;
+      (netEverCreditedByCampaign.get(item.id) ?? 0) +
+      (feeByCampaign.get(item.id) ?? 0) +
+      (platformFeeByCampaign.get(item.id) ?? 0) +
+      (manualByCampaign.get(item.id) ?? 0);
+    if (ledgerAmount === item.collectedAmount) continue;
 
     const row: CollectedAmountRow = {
-      campaignId: campaign.id,
-      campaignTitle: campaign.title,
-      collectedAmount: campaign.collectedAmount,
+      campaignId: item.id,
+      campaignTitle: item.title,
+      collectedAmount: item.collectedAmount,
       ledgerAmount,
-      difference: campaign.collectedAmount - ledgerAmount,
+      difference: item.collectedAmount - ledgerAmount,
     };
     // "No ledger entries at all" checked directly, not inferred from
     // ledgerAmount being 0 -- a campaign that DOES have ledger activity but
@@ -362,10 +382,10 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
     // `mismatches` if collectedAmount disagrees, not be waved through as
     // pre-ledger.
     const hasLedgerActivity =
-      balances.has(campaign.id) ||
-      feeByCampaign.has(campaign.id) ||
-      platformFeeByCampaign.has(campaign.id) ||
-      (manualByCampaign.get(campaign.id) ?? 0) !== 0;
+      balances.has(item.id) ||
+      feeByCampaign.has(item.id) ||
+      platformFeeByCampaign.has(item.id) ||
+      (manualByCampaign.get(item.id) ?? 0) !== 0;
     if (!hasLedgerActivity) {
       preLedger.push(row);
     } else {
@@ -390,25 +410,28 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // its Platform Fee -- every such campaign, on every run, an alarm an admin
   // could do nothing about. The two sides have to be fixed together for
   // either to be true, which is why this and escrow.ts are one change.
-  const releasedPayments = await tx.payment.findMany({
-    where: { escrowReleasedAt: { not: null }, ...countedPaymentWhere() },
-    select: {
-      id: true,
-      amount: true,
-      providerFee: true,
+  const releasedPayments = await tx
+    .select({
+      id: payment.id,
+      amount: payment.amount,
+      providerFee: payment.providerFee,
       // Absent means "no Platform Fee", never NaN: the same absence
       // platformFeePortionFor (./ledger.ts) documents for every other reader
       // of this column, read as 0 below rather than left to poison the
       // subtraction. A NaN residual compares unequal to 0 in both
       // directions, so it could neither clear a payment that really did
       // release in full nor put a number on one that genuinely never did.
-      platformFee: true,
-      donationId: true,
-      registrationId: true,
-      donation: { select: { campaignId: true } },
-      registration: { select: { batch: { select: { tripId: true } } } },
-    },
-  });
+      platformFee: payment.platformFee,
+      donationId: payment.donationId,
+      registrationId: payment.registrationId,
+      campaignId: donation.campaignId,
+      tripId: volunteerBatch.tripId,
+    })
+    .from(payment)
+    .leftJoin(donation, eq(donation.id, payment.donationId))
+    .leftJoin(registration, eq(registration.id, payment.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(and(isNotNull(payment.escrowReleasedAt), countedPaymentCondition()));
   const releasedPaymentIds = releasedPayments.map((p) => p.id);
 
   // (a) What escrow-release actually posted for each payment. Its DEBIT
@@ -416,14 +439,21 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // PostOptions.paymentId, escrow.ts's own release call), so this is a
   // direct sum, not an attribution.
   const releasedLedgerRows = releasedPaymentIds.length
-    ? await tx.ledgerEntry.groupBy({
-        by: ['paymentId'],
-        where: { account: 'ESCROW_HOLD', direction: 'DEBIT', sandbox: false, paymentId: { in: releasedPaymentIds } },
-        _sum: { amount: true },
-      })
+    ? await tx
+        .select({ paymentId: ledgerEntry.paymentId, total: sum(ledgerEntry.amount) })
+        .from(ledgerEntry)
+        .where(
+          and(
+            eq(ledgerEntry.account, 'ESCROW_HOLD'),
+            eq(ledgerEntry.direction, 'DEBIT'),
+            eq(ledgerEntry.sandbox, false),
+            anyOf(ledgerEntry.paymentId, releasedPaymentIds),
+          ),
+        )
+        .groupBy(ledgerEntry.paymentId)
     : [];
   const releasedAmountByPayment = new Map<string, number>(
-    releasedLedgerRows.map((r) => [r.paymentId as string, r._sum.amount ?? 0]),
+    releasedLedgerRows.map((r) => [r.paymentId as string, Number(r.total ?? 0)]),
   );
 
   // (b) What a refund against each payment has actually debited. A
@@ -453,25 +483,32 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // The sweep (./escrow.ts) and the Impact page (./impact.ts) leave these
   // refunds out for the same reason.
   const refundsOnReleasedPayments = releasedPaymentIds.length
-    ? await tx.refund.findMany({
-        where: { paymentId: { in: releasedPaymentIds }, ...STANDING_REFUND_WHERE },
-        select: { id: true, paymentId: true },
-      })
+    ? await tx
+        .select({ id: refund.id, paymentId: refund.paymentId })
+        .from(refund)
+        .where(and(anyOf(refund.paymentId, releasedPaymentIds), standingRefundCondition()))
     : [];
   const paymentIdByRefundId = new Map(refundsOnReleasedPayments.map((r) => [r.id, r.paymentId]));
   const refundIds = refundsOnReleasedPayments.map((r) => r.id);
   const refundDebitRows = refundIds.length
-    ? await tx.ledgerEntry.groupBy({
-        by: ['refundId'],
-        where: { account: 'ESCROW_HOLD', direction: 'DEBIT', sandbox: false, refundId: { in: refundIds } },
-        _sum: { amount: true },
-      })
+    ? await tx
+        .select({ refundId: ledgerEntry.refundId, total: sum(ledgerEntry.amount) })
+        .from(ledgerEntry)
+        .where(
+          and(
+            eq(ledgerEntry.account, 'ESCROW_HOLD'),
+            eq(ledgerEntry.direction, 'DEBIT'),
+            eq(ledgerEntry.sandbox, false),
+            anyOf(ledgerEntry.refundId, refundIds),
+          ),
+        )
+        .groupBy(ledgerEntry.refundId)
     : [];
   const refundedAmountByPayment = new Map<string, number>();
   for (const row of refundDebitRows) {
     const paymentId = paymentIdByRefundId.get(row.refundId as string);
     if (!paymentId) continue;
-    refundedAmountByPayment.set(paymentId, (refundedAmountByPayment.get(paymentId) ?? 0) + (row._sum.amount ?? 0));
+    refundedAmountByPayment.set(paymentId, (refundedAmountByPayment.get(paymentId) ?? 0) + Number(row.total ?? 0));
   }
 
   // No production path creates a Payment with neither donationId nor
@@ -496,33 +533,33 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
     refundedAmount: number;
     residual: number;
   }> = [];
-  for (const payment of releasedPayments) {
-    const creditedNet = payment.amount - payment.providerFee - (payment.platformFee ?? 0);
-    const releasedAmount = releasedAmountByPayment.get(payment.id) ?? 0;
-    const refundedAmount = refundedAmountByPayment.get(payment.id) ?? 0;
+  for (const released of releasedPayments) {
+    const creditedNet = released.amount - released.providerFee - (released.platformFee ?? 0);
+    const releasedAmount = releasedAmountByPayment.get(released.id) ?? 0;
+    const refundedAmount = refundedAmountByPayment.get(released.id) ?? 0;
     const residual = creditedNet - releasedAmount - refundedAmount;
     if (residual === 0) continue;
 
-    if (payment.donationId != null) {
+    if (released.donationId != null) {
       strandedEscrow.push({
-        paymentId: payment.id,
-        campaignId: payment.donation!.campaignId,
+        paymentId: released.id,
+        campaignId: released.campaignId!,
         creditedNet,
         releasedAmount,
         refundedAmount,
         residual,
       });
-    } else if (payment.registrationId != null) {
+    } else if (released.registrationId != null) {
       tripStrandedEscrow.push({
-        paymentId: payment.id,
-        volunteerTripId: payment.registration!.batch.tripId,
+        paymentId: released.id,
+        volunteerTripId: released.tripId!,
         creditedNet,
         releasedAmount,
         refundedAmount,
         residual,
       });
     } else {
-      subjectlessPayments.push({ paymentId: payment.id, context: 'strandedEscrow' });
+      subjectlessPayments.push({ paymentId: released.id, context: 'strandedEscrow' });
     }
   }
 
@@ -535,28 +572,31 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // else entirely (no in-flight refund at all, which would be new) -- unless
   // the Campaign is Suspended, the one case where money is held with no
   // refund at all by design; that entry is labelled `cause: 'SUSPENDED'`.
-  const deferredEscrowCandidates = await tx.payment.findMany({
-    where: {
-      status: 'PAID',
-      escrowReleasedAt: null,
-      escrowReleaseAt: { lte: deferredEscrowWatchdogCutoff() },
-      ...countedPaymentWhere(),
-    },
-    select: {
-      id: true,
-      escrowReleaseAt: true,
-      donationId: true,
-      registrationId: true,
-      donation: {
-        select: {
-          campaignId: true,
-          campaign: { select: { lifecycleStatus: true, deadline: true } },
-        },
-      },
-      registration: { select: { batch: { select: { tripId: true } } } },
-      refunds: { select: { id: true, status: true } },
-    },
-  });
+  const deferredEscrowCandidates = await tx
+    .select({
+      id: payment.id,
+      escrowReleaseAt: payment.escrowReleaseAt,
+      donationId: payment.donationId,
+      registrationId: payment.registrationId,
+      campaignId: donation.campaignId,
+      lifecycleStatus: campaign.lifecycleStatus,
+      deadline: campaign.deadline,
+      tripId: volunteerBatch.tripId,
+    })
+    .from(payment)
+    .leftJoin(donation, eq(donation.id, payment.donationId))
+    .leftJoin(campaign, eq(campaign.id, donation.campaignId))
+    .leftJoin(registration, eq(registration.id, payment.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(
+      and(
+        eq(payment.status, 'PAID'),
+        isNull(payment.escrowReleasedAt),
+        lte(payment.escrowReleaseAt, deferredEscrowWatchdogCutoff()),
+        countedPaymentCondition(),
+      ),
+    );
+  const deferredRefunds = await refundsOfPayments(tx, deferredEscrowCandidates.map((p) => p.id));
 
   const deferredEscrowWatchdog: Array<{
     paymentId: string;
@@ -571,23 +611,23 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
     escrowReleaseAt: Date | null;
     refunds: Array<{ refundId: string; status: string }>;
   }> = [];
-  for (const payment of deferredEscrowCandidates) {
+  for (const held of deferredEscrowCandidates) {
     const row = {
-      paymentId: payment.id,
-      escrowReleaseAt: payment.escrowReleaseAt,
-      refunds: payment.refunds.map((r) => ({ refundId: r.id, status: r.status })),
+      paymentId: held.id,
+      escrowReleaseAt: held.escrowReleaseAt,
+      refunds: (deferredRefunds.get(held.id) ?? []).map((r) => ({ refundId: r.id, status: r.status })),
     };
-    if (payment.donationId != null) {
-      const { campaignId, campaign } = payment.donation!;
+    if (held.donationId != null) {
+      const campaignId = held.campaignId!;
       const frozen = isEscrowReleaseFrozen({
         kind: 'campaign',
-        effectiveStatus: effectiveStatus(campaign, reportNow),
+        effectiveStatus: effectiveStatus({ lifecycleStatus: held.lifecycleStatus!, deadline: held.deadline }, reportNow),
       });
       deferredEscrowWatchdog.push({ ...row, campaignId, ...(frozen ? { cause: 'SUSPENDED' as const } : {}) });
-    } else if (payment.registrationId != null) {
-      tripDeferredEscrowWatchdog.push({ ...row, volunteerTripId: payment.registration!.batch.tripId });
+    } else if (held.registrationId != null) {
+      tripDeferredEscrowWatchdog.push({ ...row, volunteerTripId: held.tripId! });
     } else {
-      subjectlessPayments.push({ paymentId: payment.id, context: 'deferredEscrowWatchdog' });
+      subjectlessPayments.push({ paymentId: held.id, context: 'deferredEscrowWatchdog' });
     }
   }
 
@@ -596,29 +636,29 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // balance check does. Nothing else in this codebase currently makes a
   // REQUESTED Refund discoverable after it's created; this is the only
   // place an Admin can find one to act on.
-  const pendingRefundRows = await tx.refund.findMany({
-    where: { status: 'REQUESTED' },
-    orderBy: { createdAt: 'asc' },
-    select: {
-      id: true,
-      paymentId: true,
-      amount: true,
-      reason: true,
-      requestedById: true,
-      createdAt: true,
+  const pendingRefundRows = await tx
+    .select({
+      id: refund.id,
+      paymentId: refund.paymentId,
+      amount: refund.amount,
+      reason: refund.reason,
+      requestedById: refund.requestedById,
+      createdAt: refund.createdAt,
       // Listed all the same, flagged: a simulated Refund still has to be found
       // here to be approved (ticket 94), and must read as UJI beside real ones.
-      sandbox: true,
-      payment: {
-        select: {
-          donationId: true,
-          registrationId: true,
-          donation: { select: { campaignId: true } },
-          registration: { select: { batch: { select: { tripId: true } } } },
-        },
-      },
-    },
-  });
+      sandbox: refund.sandbox,
+      donationId: payment.donationId,
+      registrationId: payment.registrationId,
+      campaignId: donation.campaignId,
+      tripId: volunteerBatch.tripId,
+    })
+    .from(refund)
+    .leftJoin(payment, eq(payment.id, refund.paymentId))
+    .leftJoin(donation, eq(donation.id, payment.donationId))
+    .leftJoin(registration, eq(registration.id, payment.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(eq(refund.status, 'REQUESTED'))
+    .orderBy(asc(refund.createdAt));
 
   const pendingRefunds: Array<{
     refundId: string;
@@ -633,10 +673,10 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   }> = [];
   for (const r of pendingRefundRows) {
     const base = { refundId: r.id, paymentId: r.paymentId, amount: r.amount, reason: r.reason, requestedById: r.requestedById, createdAt: r.createdAt, sandbox: r.sandbox };
-    if (r.payment?.donationId != null) {
-      pendingRefunds.push({ ...base, campaignId: r.payment.donation!.campaignId, volunteerTripId: null });
-    } else if (r.payment?.registrationId != null) {
-      pendingRefunds.push({ ...base, campaignId: null, volunteerTripId: r.payment.registration!.batch.tripId });
+    if (r.donationId != null) {
+      pendingRefunds.push({ ...base, campaignId: r.campaignId!, volunteerTripId: null });
+    } else if (r.registrationId != null) {
+      pendingRefunds.push({ ...base, campaignId: null, volunteerTripId: r.tripId! });
     } else {
       subjectlessPayments.push({ paymentId: r.paymentId, context: 'pendingRefunds' });
     }
@@ -652,42 +692,52 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // Payment whose Registration is CANCELLED with no live Refund against it
   // is exactly that failure, surfaced instead of silently releasing at
   // maturity with no record anything went wrong.
-  const paidTripPayments = await tx.payment.findMany({
-    where: { status: 'PAID', registrationId: { not: null }, ...countedPaymentWhere() },
-    select: {
-      id: true,
-      registrationId: true,
-      registration: { select: { status: true, batch: { select: { tripId: true } } } },
-      refunds: { select: { id: true, status: true } },
-    },
-  });
+  const paidTripPayments = await tx
+    .select({
+      id: payment.id,
+      registrationId: payment.registrationId,
+      registrationStatus: registration.status,
+      tripId: volunteerBatch.tripId,
+    })
+    .from(payment)
+    .leftJoin(registration, eq(registration.id, payment.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(and(eq(payment.status, 'PAID'), isNotNull(payment.registrationId), countedPaymentCondition()));
+  const tripRefunds = await refundsOfPayments(tx, paidTripPayments.map((p) => p.id));
 
   const orphanedCancelledRegistrationPayments: Array<{
     paymentId: string;
     registrationId: string;
     volunteerTripId: string;
   }> = [];
-  for (const payment of paidTripPayments) {
-    if (payment.registration?.status !== 'CANCELLED') continue;
-    const hasLiveRefund = payment.refunds.some(isRefundStanding);
+  for (const paid of paidTripPayments) {
+    if (paid.registrationStatus !== 'CANCELLED') continue;
+    const hasLiveRefund = (tripRefunds.get(paid.id) ?? []).some(isRefundStanding);
     if (hasLiveRefund) continue;
     orphanedCancelledRegistrationPayments.push({
-      paymentId: payment.id,
-      registrationId: payment.registrationId!,
-      volunteerTripId: payment.registration.batch.tripId,
+      paymentId: paid.id,
+      registrationId: paid.registrationId!,
+      volunteerTripId: paid.tripId!,
     });
   }
 
   // Two payout states an Admin still has work to do -- see the module doc
   // comment above and the notes on each key below.
-  const processingPayouts = await tx.payout.findMany({
-    where: { status: 'PROCESSING', sandbox: false },
-    select: { id: true, campaignId: true, volunteerTripId: true, amount: true, providerRef: true, approvedAt: true },
-  });
-  const approvedWithoutProviderRef = await tx.payout.findMany({
-    where: { status: 'APPROVED', providerRef: null, sandbox: false },
-    select: { id: true, campaignId: true, volunteerTripId: true, amount: true, approvedAt: true },
-  });
+  const payoutColumns = {
+    id: payout.id,
+    campaignId: payout.campaignId,
+    volunteerTripId: payout.volunteerTripId,
+    amount: payout.amount,
+    approvedAt: payout.approvedAt,
+  };
+  const processingPayouts = await tx
+    .select({ ...payoutColumns, providerRef: payout.providerRef })
+    .from(payout)
+    .where(and(eq(payout.status, 'PROCESSING'), eq(payout.sandbox, false)));
+  const approvedWithoutProviderRef = await tx
+    .select(payoutColumns)
+    .from(payout)
+    .where(and(eq(payout.status, 'APPROVED'), isNull(payout.providerRef), eq(payout.sandbox, false)));
 
   // -----------------------------------------------------------------------
   // The Provider Balance, per provider, against the banks (prd-compliance 35).
@@ -759,38 +809,40 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
   // left. Splitting the outbound side per Kind would need a completed Payout's
   // ledger entry to name its Campaign, and it does not -- the same
   // attribution gap as the provider above, and for the same reason.
-  const kindCampaigns = await tx.campaign.findMany({ select: { id: true, kind: true, isDemo: true } });
+  const kindCampaigns = await tx.select({ id: campaign.id, kind: campaign.kind, isDemo: campaign.isDemo }).from(campaign);
   const liveCampaigns = kindCampaigns.filter((c) => !c.isDemo);
   const kindByCampaign = new Map(liveCampaigns.map((c) => [c.id, c.kind]));
-  const kindDonations = await tx.donation.findMany({
-    where: { campaignId: { in: liveCampaigns.map((c) => c.id) } },
-    select: { id: true, campaignId: true },
-  });
+  const kindDonations = await tx
+    .select({ id: donation.id, campaignId: donation.campaignId })
+    .from(donation)
+    .where(anyOf(donation.campaignId, liveCampaigns.map((c) => c.id)));
   const campaignByDonation = new Map(kindDonations.map((d) => [d.id, d.campaignId]));
-  const kindPayments = await tx.payment.findMany({
-    where: { donationId: { in: kindDonations.map((d) => d.id) }, ...countedPaymentWhere() },
-    select: { id: true, donationId: true },
-  });
+  const kindPayments = await tx
+    .select({ id: payment.id, donationId: payment.donationId })
+    .from(payment)
+    .where(and(anyOf(payment.donationId, kindDonations.map((d) => d.id)), countedPaymentCondition()));
   // Built by looking each one up rather than by asserting the lookup
   // succeeds: a Payment whose Donation names a Campaign this report has
   // excluded (a Demo one) is in no Kind's bucket, and an assertion here would
   // put `undefined` into the map and let it reach a report as a Kind.
   const kindByPayment = new Map<string, string>();
-  for (const payment of kindPayments) {
-    const campaignId = payment.donationId ? campaignByDonation.get(payment.donationId) : undefined;
+  for (const item of kindPayments) {
+    const campaignId = item.donationId ? campaignByDonation.get(item.donationId) : undefined;
     const kind = campaignId ? kindByCampaign.get(campaignId) : undefined;
-    if (kind) kindByPayment.set(payment.id, kind);
+    if (kind) kindByPayment.set(item.id, kind);
   }
-  const grossByKindRows = await tx.ledgerEntry.groupBy({
-    by: ['paymentId'],
-    where: {
-      account: 'GATEWAY_CLEARING',
-      direction: 'DEBIT',
-      sandbox: false,
-      paymentId: { in: kindPayments.map((p) => p.id) },
-    },
-    _sum: { amount: true },
-  });
+  const grossByKindRows = await tx
+    .select({ paymentId: ledgerEntry.paymentId, total: sum(ledgerEntry.amount) })
+    .from(ledgerEntry)
+    .where(
+      and(
+        eq(ledgerEntry.account, 'GATEWAY_CLEARING'),
+        eq(ledgerEntry.direction, 'DEBIT'),
+        eq(ledgerEntry.sandbox, false),
+        anyOf(ledgerEntry.paymentId, kindPayments.map((p) => p.id)),
+      ),
+    )
+    .groupBy(ledgerEntry.paymentId);
   // Keyed and then read, so the order this comes out in does not depend on
   // what order the groupBy happened to answer in.
   const grossByKind = new Map<string, number>();
@@ -799,7 +851,7 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
     // A Trip Fee Payment has no Kind and no Donation, so it is in no bucket
     // at all (ADR 0014): there is no Fundraising Permit to report it under.
     if (!kind) continue;
-    grossByKind.set(kind, (grossByKind.get(kind) ?? 0) + (row._sum.amount ?? 0));
+    grossByKind.set(kind, (grossByKind.get(kind) ?? 0) + Number(row.total ?? 0));
   }
 
   const providersWithDivergence = providerWithdrawals
@@ -946,6 +998,17 @@ export async function buildReconciliationReport(tx: Prisma.TransactionClient) {
       })),
     },
   };
+}
+
+/** Each of these Payments' Refunds, by Payment id. */
+async function refundsOfPayments(tx: DrizzleReader, paymentIds: string[]) {
+  const byPayment = new Map<string, Array<{ id: string; status: string }>>();
+  const rows = await tx
+    .select({ id: refund.id, paymentId: refund.paymentId, status: refund.status })
+    .from(refund)
+    .where(anyOf(refund.paymentId, paymentIds));
+  for (const row of rows) byPayment.set(row.paymentId, [...(byPayment.get(row.paymentId) ?? []), row]);
+  return byPayment;
 }
 
 export type ReconciliationReport = Awaited<ReturnType<typeof buildReconciliationReport>>;

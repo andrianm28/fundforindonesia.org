@@ -1,12 +1,13 @@
 import type { SQL } from 'drizzle-orm';
 import type { Sector } from '@/generated/prisma/client';
 import { rendered } from './db-double';
-import { ledgerGroupBy, valueOf } from './ledger-group-by';
+import { valueOf } from './ledger-group-by';
+import { ledgerEntry } from '@/db/schema';
 
 /**
- * In-memory stand-in for what the Program pages and routes read: the public
- * catalog and the Admin's edit through Drizzle (`db`), and the ledger through
- * Prisma (`prisma`) until that moves too. The real route and page modules run
+ * In-memory stand-in for what the Program pages and routes read through `db`:
+ * the public catalog, the Admin's edit and the Program's ledger sums. The real
+ * route and page modules run
  * against it, and the tests assert on which Programs come back rather than on
  * how the query was built.
  *
@@ -105,28 +106,25 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
   const ledgerEntries = [...(seed.ledgerEntries ?? [])];
   const rows = (seed.programs ?? []).map((p) => ({ ...p, kpis: [...p.kpis], documentation: [...p.documentation] }));
 
-  const prisma = {
-    ledgerEntry: {
-      groupBy: ledgerGroupBy(ledgerEntries, {
-        // The page asks for `{ in: [...] }` (programId) and `{ not: null }` (manualContributionId).
-        matches: (row, where) =>
-          Object.entries(where).every(([key, value]) => {
-            if (value !== null && typeof value === 'object') {
-              if ('in' in value) return (value as { in: unknown[] }).in.includes(valueOf(row, key));
-              if ('not' in value) return valueOf(row, key) !== (value as { not: unknown }).not;
-            }
-            return valueOf(row, key) === value;
-          }),
-      }),
-    },
-    // src/lib/program-money.ts still reads the reported figure through Prisma.
-    program: {
-      findUnique: async ({ where }: { where: { id: string } }) => {
-        const row = rows.find((p) => p.id === where.id);
-        return row ? { ...row } : null;
-      },
-      count: async () => rows.length,
-    },
+  const prisma = { program: { count: async () => rows.length } };
+
+  // programBooks (manual-contributions.ts): the PROGRAM_BALANCE entries of the
+  // Programs asked for, summed per direction. Its conditions are proven on
+  // Postgres, in src/lib/money/read-reports.real-db.test.ts.
+  const ledgerSums = (condition: SQL) => {
+    const { sql, params } = rendered(condition);
+    const explainedOnly = sql.includes('"manualContributionId" is not null');
+    const wanted = ledgerEntries.filter(
+      (row) =>
+        params.includes(row.programId) &&
+        params.includes(row.account) &&
+        params.includes(valueOf(row, 'sandbox')) &&
+        (!explainedOnly || (row.manualContributionId ?? null) !== null),
+    );
+    return ['CREDIT', 'DEBIT'].map((direction) => ({
+      direction,
+      total: String(wanted.filter((row) => row.direction === direction).reduce((total, row) => total + row.amount, 0)),
+    }));
   };
 
   // The public readers' side (src/lib/programs.ts reads through `db.query`).
@@ -138,7 +136,10 @@ export function makeProgramDb(seed: { programs?: ProgramRow[]; ledgerEntries?: P
   let nextId = rows.length + 1;
   const statements = {
     select: (fields?: Record<string, unknown>) => ({
-      from: () => {
+      from: (table: unknown) => {
+        if (table === ledgerEntry) {
+          return { where: (where: SQL) => ({ groupBy: async () => ledgerSums(where) }) };
+        }
         let condition: SQL | undefined;
         let newestFirst = false;
         const chain = {

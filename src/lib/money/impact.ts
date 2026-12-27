@@ -1,7 +1,11 @@
-import type { PrismaClient } from '@/generated/prisma/client';
+import { and, count, eq, ilike, inArray, isNotNull, ne, sum as sqlSum, type SQL } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { anyOf } from '@/db/any-of';
+import { campaign, donation, ledgerEntry, payment, payout, program, refund, usageReport } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
 import { programBooks } from '@/lib/money/manual-contributions';
-import { STANDING_REFUND_WHERE } from '@/lib/money/refund-standing';
-import { countedPaymentWhere, ledgerWhereWithoutUncountedPayments } from '@/lib/money/counted-payment';
+import { standingRefundCondition } from '@/lib/money/refund-standing';
+import { countedPaymentCondition, ledgerWithoutUncountedPayments } from '@/lib/money/counted-payment';
 
 /**
  * Impact & Transparency: where every rupiah a Donor handed over has ended up
@@ -276,11 +280,11 @@ const PAYOUT_AWAITING_COMPLETION = ['APPROVED', 'PROCESSING'];
 
 type GroupedSum = Map<string, number>;
 
-/** Folds `groupBy({ by: ['account','direction'] })` rows into `account:DIRECTION` -> amount. */
-function totalsOf(rows: Array<{ account: string; direction: string; _sum: { amount: number | null } }>): GroupedSum {
+/** Folds rows grouped by account and direction into `account:DIRECTION` -> amount. */
+function totalsOf(rows: Array<{ account: string; direction: string; total: string | null }>): GroupedSum {
   const totals: GroupedSum = new Map();
   for (const row of rows) {
-    totals.set(`${row.account}:${row.direction}`, (totals.get(`${row.account}:${row.direction}`) ?? 0) + (row._sum.amount ?? 0));
+    totals.set(`${row.account}:${row.direction}`, (totals.get(`${row.account}:${row.direction}`) ?? 0) + Number(row.total ?? 0));
   }
   return totals;
 }
@@ -295,24 +299,31 @@ function balance(totals: GroupedSum, account: string): number {
 }
 
 export async function impactBreakdown(
-  db: PrismaClient,
+  db: Database,
   options: { location?: string | null } = {},
 ): Promise<ImpactBreakdown> {
   const location = options.location?.trim() ? options.location.trim() : null;
 
-  return db.$transaction(async (tx) => {
+  return transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
     // Demo Campaigns (CONTEXT.md, Demo Campaign) are excluded before anything
     // is counted: their figures are fixture data with no ledger behind them
     // by design, and quoting them would inflate every number on the page.
     // Campaign.collectedAmount is never read, at any point.
-    const campaigns = await tx.campaign.findMany({
-      where: {
-        isDemo: false,
-        ...(location ? { location: { contains: location, mode: 'insensitive' as const } } : {}),
-      },
-      select: { id: true },
-    });
+    const campaigns = await tx
+      .select({ id: campaign.id })
+      .from(campaign)
+      .where(and(eq(campaign.isDemo, false), location ? ilike(campaign.location, `%${location}%`) : undefined));
     const campaignIds = campaigns.map((c) => c.id);
+    const paymentsOfCampaigns = () =>
+      inArray(payment.donationId, tx.select({ id: donation.id }).from(donation).where(anyOf(donation.campaignId, campaignIds)));
+    const ledgerTotals = async (where: SQL | undefined) =>
+      totalsOf(
+        await tx
+          .select({ account: ledgerEntry.account, direction: ledgerEntry.direction, total: sqlSum(ledgerEntry.amount) })
+          .from(ledgerEntry)
+          .where(where)
+          .groupBy(ledgerEntry.account, ledgerEntry.direction),
+      );
 
     // Platform-level accounts (PROVIDER_FEE, PLATFORM_FEE, REFUND_CLEARING,
     // REFUND_COST, PAYOUT_CLEARING) carry no campaignId -- assertLegsValid in
@@ -322,11 +333,11 @@ export async function impactBreakdown(
     // lists below are what makes that attribution possible.
     // Only the Payments that count (src/lib/money/counted-payment.ts): sandbox
     // (beta) Payments are always out of every
-    // figure below, and `campaignPoolRows` leaves their legs out to match.
-    const payments = await tx.payment.findMany({
-      where: { donation: { campaignId: { in: campaignIds } }, ...countedPaymentWhere() },
-      select: { id: true },
-    });
+    // figure below, and `campaignPools` leaves their legs out to match.
+    const payments = await tx
+      .select({ id: payment.id })
+      .from(payment)
+      .where(and(paymentsOfCampaigns(), countedPaymentCondition()));
     const paymentIds = payments.map((p) => p.id);
 
     // A REJECTED or FAILED Refund (ticket 49) is out of every Refund figure
@@ -335,95 +346,77 @@ export async function impactBreakdown(
     // reading neither is the same answer with no way to count one without the
     // other. What the page shows is therefore as if that Refund never existed,
     // and the conservation law holds because the mirrored journals did.
-    const refunds = await tx.refund.findMany({
-      where: { paymentId: { in: paymentIds }, ...STANDING_REFUND_WHERE },
-      select: { id: true },
-    });
+    const refunds = await tx
+      .select({ id: refund.id })
+      .from(refund)
+      .where(and(anyOf(refund.paymentId, paymentIds), standingRefundCondition()));
     const refundIds = refunds.map((r) => r.id);
 
-    const payouts = await tx.payout.findMany({
+    const payouts = await tx
+      .select({ id: payout.id, amount: payout.amount, status: payout.status })
+      .from(payout)
       // Real Payouts only (ticket 94): a simulated Payout moved test money, and
       // test money is excluded permanently from every figure on this page.
       // A FAILED Payout is out for the reason a FAILED Refund is, above: failPayout
       // posted its instruction back, so the money is in the Campaign's balance
       // again and counting it as disbursed too would count it twice.
-      where: { campaignId: { in: campaignIds }, sandbox: false, status: { not: 'FAILED' } },
-      select: { id: true, amount: true, status: true },
-    });
+      .where(and(anyOf(payout.campaignId, campaignIds), eq(payout.sandbox, false), ne(payout.status, 'FAILED')));
     const payoutIds = payouts.map((p) => p.id);
 
     // One Usage Report per Payout (UsageReport.payoutId is unique), so summing
     // over the in-scope Payouts cannot count a report twice. Scoped through
     // payoutIds so it follows the same demo and location filter as every other
     // line on the page.
-    const usageReports = await tx.usageReport.aggregate({
-      where: { payoutId: { in: payoutIds } },
-      _sum: { beneficiaryCount: true },
-      _count: { _all: true },
-    });
-    const beneficiaries = usageReports._sum.beneficiaryCount ?? 0;
-    const hasUsageReport = usageReports._count._all > 0;
+    const [usageReports] = await tx
+      .select({ beneficiaries: sqlSum(usageReport.beneficiaryCount), reports: count() })
+      .from(usageReport)
+      .where(anyOf(usageReport.payoutId, payoutIds));
+    const beneficiaries = Number(usageReports?.beneficiaries ?? 0);
+    const hasUsageReport = (usageReports?.reports ?? 0) > 0;
 
     // What each Campaign's own pools hold, and what a Refund put back into one.
     // The second query is the shortfall: refundApprovedLegs tops a drained
     // pool back up by CREDITING it, and only a leg carrying a refundId can be
     // that credit -- escrow releases carry a paymentId instead.
-    const withoutUncounted = await ledgerWhereWithoutUncountedPayments(tx, {
-      donation: { campaignId: { in: campaignIds } },
-    });
-    const campaignPoolRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: { campaignId: { in: campaignIds }, sandbox: false, ...withoutUncounted },
-      _sum: { amount: true },
-    });
-    const campaignPools = totalsOf(campaignPoolRows);
-    const refundShortfallRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: {
-        campaignId: { in: campaignIds },
-        sandbox: false,
-        refundId: { in: refundIds },
-        account: { in: ['ESCROW_HOLD', 'CAMPAIGN_BALANCE'] },
-      },
-      _sum: { amount: true },
-    });
-    const refundShortfall = totalsOf(refundShortfallRows);
+    const withoutUncounted = await ledgerWithoutUncountedPayments(tx, paymentsOfCampaigns());
+    const campaignPools = await ledgerTotals(
+      and(anyOf(ledgerEntry.campaignId, campaignIds), eq(ledgerEntry.sandbox, false), withoutUncounted),
+    );
+    const refundShortfall = await ledgerTotals(
+      and(
+        anyOf(ledgerEntry.campaignId, campaignIds),
+        eq(ledgerEntry.sandbox, false),
+        anyOf(ledgerEntry.refundId, refundIds),
+        inArray(ledgerEntry.account, ['ESCROW_HOLD', 'CAMPAIGN_BALANCE']),
+      ),
+    );
 
     // Settlement, by Payment: the ESCROW_HOLD credit carries the net and both
     // fee credits the rest, so the three together are the Gross the Donors
     // paid -- read from the ledger, never from Payment.amount.
-    const paymentFeeRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: {
-        paymentId: { in: paymentIds },
-        sandbox: false,
-        account: { in: ['ESCROW_HOLD', 'PROVIDER_FEE', 'PLATFORM_FEE'] },
-      },
-      _sum: { amount: true },
-    });
-    const byPayment = totalsOf(paymentFeeRows);
+    const byPayment = await ledgerTotals(
+      and(
+        anyOf(ledgerEntry.paymentId, paymentIds),
+        eq(ledgerEntry.sandbox, false),
+        inArray(ledgerEntry.account, ['ESCROW_HOLD', 'PROVIDER_FEE', 'PLATFORM_FEE']),
+      ),
+    );
 
     // Refund outcomes, by Refund: what actually reached the Donor, the
     // Platform Fee it handed back, and the Provider Fee the platform absorbed
     // doing it. Read by refundId, not paymentId: postTransaction stamps a
     // refund's legs with the refund (PostOptions.refundId), never the payment.
-    const refundOutcomeRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: {
-        refundId: { in: refundIds },
-        sandbox: false,
-        account: { in: ['REFUND_CLEARING', 'REFUND_COST', 'PLATFORM_FEE'] },
-      },
-      _sum: { amount: true },
-    });
-    const byRefund = totalsOf(refundOutcomeRows);
+    const byRefund = await ledgerTotals(
+      and(
+        anyOf(ledgerEntry.refundId, refundIds),
+        eq(ledgerEntry.sandbox, false),
+        inArray(ledgerEntry.account, ['REFUND_CLEARING', 'REFUND_COST', 'PLATFORM_FEE']),
+      ),
+    );
 
-    const payoutRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: { payoutId: { in: payoutIds }, sandbox: false, account: { in: ['PAYOUT_CLEARING'] } },
-      _sum: { amount: true },
-    });
-    const byPayout = totalsOf(payoutRows);
+    const byPayout = await ledgerTotals(
+      and(anyOf(ledgerEntry.payoutId, payoutIds), eq(ledgerEntry.sandbox, false), eq(ledgerEntry.account, 'PAYOUT_CLEARING')),
+    );
 
     // Manual Contributions (CONTEXT.md, Manual Contribution; PRD FFI-14):
     // money an Admin recorded as arriving outside the gateway, credited
@@ -437,24 +430,21 @@ export async function impactBreakdown(
     // that is the whole reason a Program's money cannot inflate a Campaign's
     // figure: a Program's entries carry no campaignId at all. FFI-14's CSR
     // line is the separate `csr` block below, never part of `collected`.
-    const manualRows = await tx.ledgerEntry.groupBy({
-      by: ['account', 'direction'] as const,
-      where: {
-        campaignId: { in: campaignIds },
-        sandbox: false,
-        manualContributionId: { not: null },
-        account: 'CAMPAIGN_BALANCE',
-      },
-      _sum: { amount: true },
-    });
-    const byManual = totalsOf(manualRows);
+    const byManual = await ledgerTotals(
+      and(
+        anyOf(ledgerEntry.campaignId, campaignIds),
+        eq(ledgerEntry.sandbox, false),
+        isNotNull(ledgerEntry.manualContributionId),
+        eq(ledgerEntry.account, 'CAMPAIGN_BALANCE'),
+      ),
+    );
 
     // CSR (ticket csr-08). Programs are filtered by the same location the
     // Campaigns are; they have no demo flag, and Campaign.isDemo is not theirs.
-    const programs = await tx.program.findMany({
-      where: location ? { location: { contains: location, mode: 'insensitive' as const } } : {},
-      select: { id: true, reportedAmount: true },
-    });
+    const programs = await tx
+      .select({ id: program.id, reportedAmount: program.reportedAmount })
+      .from(program)
+      .where(location ? ilike(program.location, `%${location}%`) : undefined);
     const programIds = programs.map((p) => p.id);
     // Read by the Manual Contribution module, the one place allowed to name a
     // Program's balance (manual-contribution-isolation.test.ts).
@@ -534,7 +524,7 @@ export async function impactBreakdown(
       disbursedNotYetCompleted,
       // Money that arrived outside the gateway and is counted apart from
       // Donations, so a visitor is never told a bank transfer was a Donation.
-      // Program-targeted money is deliberately not here -- see the groupBy
+      // Program-targeted money is deliberately not here -- see the sum
       // above; it is reported in `csr` instead.
       manualContributions,
       csr,

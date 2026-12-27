@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { impactBreakdown, ImpactDoesNotReconcileError } from '@/lib/money/impact';
 import { formatRupiah } from '@/lib/utils/currency';
 
@@ -38,7 +38,7 @@ export default async function ImpactPage({ searchParams }: ImpactPageProps) {
 
   let breakdown;
   try {
-    breakdown = await impactBreakdown(prisma, { location });
+    breakdown = await impactBreakdown(db, { location });
   } catch (error) {
     if (!(error instanceof ImpactDoesNotReconcileError)) throw error;
     console.error(`[impact] page refusing to render figures: ${error.message}`);

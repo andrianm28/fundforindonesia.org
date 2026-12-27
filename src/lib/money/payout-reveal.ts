@@ -1,5 +1,8 @@
-import type { PrismaClient } from '@/generated/prisma/client';
-import { readBankAccountNumber, SELECT_BANK_ACCOUNT_NUMBER } from '@/lib/contact-fields';
+import { eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { bankAccount as bankAccountTable, payout as payoutTable, payoutAccountReveal } from '@/db/schema';
+import { transactionWithin } from '@/db/transaction-limits';
+import { readBankAccountNumber } from '@/lib/contact-fields';
 import { requireNotOwnerAsAdmin, requirePayoutAllowed } from '@/lib/subject-guard';
 import { BankAccountNotEligibleError, InvalidPayoutStatusError, PayoutNotFoundError, TwoPersonRuleError } from './errors';
 import { lockPayoutSubject } from './payouts';
@@ -25,25 +28,31 @@ import { requireNotSandboxInLiveMode } from './sandbox-mode';
  * not logged.
  */
 export async function revealPayoutAccountNumber(
-  prisma: PrismaClient,
+  db: Database,
   params: { payoutId: string; revealedById: string },
 ): Promise<string> {
   const { payoutId, revealedById } = params;
 
-  return prisma.$transaction(async (tx) => {
-    const payout = await tx.payout.findUnique({
-      where: { id: payoutId },
-      select: {
-        id: true,
-        status: true,
-        requestedById: true,
-        approvedById: true,
-        sandbox: true,
-        campaignId: true,
-        volunteerTripId: true,
-        bankAccount: { select: { ownerId: true, verifiedAt: true, ...SELECT_BANK_ACCOUNT_NUMBER } },
-      },
-    });
+  // Prisma's defaults for an interactive transaction.
+  return transactionWithin(db, { maxWaitMs: 2_000, timeoutMs: 5_000 }, async (tx) => {
+    const [payout] = await tx
+      .select({
+        status: payoutTable.status,
+        requestedById: payoutTable.requestedById,
+        approvedById: payoutTable.approvedById,
+        sandbox: payoutTable.sandbox,
+        campaignId: payoutTable.campaignId,
+        volunteerTripId: payoutTable.volunteerTripId,
+        bankAccount: {
+          ownerId: bankAccountTable.ownerId,
+          verifiedAt: bankAccountTable.verifiedAt,
+          accountNumberCiphertext: bankAccountTable.accountNumberCiphertext,
+          accountNumberKeyId: bankAccountTable.accountNumberKeyId,
+        },
+      })
+      .from(payoutTable)
+      .leftJoin(bankAccountTable, eq(bankAccountTable.id, payoutTable.bankAccountId))
+      .where(eq(payoutTable.id, payoutId));
     if (!payout) throw new PayoutNotFoundError(payoutId);
     requireNotSandboxInLiveMode(payout, 'Payout');
     if (payout.status !== 'APPROVED') throw new InvalidPayoutStatusError(payout.status);
@@ -58,14 +67,14 @@ export async function revealPayoutAccountNumber(
     const { state } = await lockPayoutSubject(tx, payout);
     // Read again under the lock: a Payout marked failed while this waited for it
     // is no longer one anybody should pay.
-    const locked = await tx.payout.findUnique({ where: { id: payoutId }, select: { status: true } });
+    const [locked] = await tx.select({ status: payoutTable.status }).from(payoutTable).where(eq(payoutTable.id, payoutId));
     if (locked?.status !== 'APPROVED') throw new InvalidPayoutStatusError(locked?.status ?? 'unknown');
     if (state) {
       requireNotOwnerAsAdmin(state, revealedById);
       requirePayoutAllowed(state);
     }
 
-    await tx.payoutAccountReveal.create({ data: { payoutId, revealedById } });
+    await tx.insert(payoutAccountReveal).values({ payoutId, revealedById, revealedAt: new Date() });
 
     const number = readBankAccountNumber(bankAccount);
     if (number === null) throw new Error('Payout bank account has no account number.');

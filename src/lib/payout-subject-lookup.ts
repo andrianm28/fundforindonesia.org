@@ -1,10 +1,11 @@
-import type { PrismaClient, Payout } from '@/generated/prisma/client';
+import { eq, inArray } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign, volunteerTrip } from '@/db/schema';
 
 /**
  * A Payout names exactly one of a Campaign or a Volunteer Trip
  * (assertExactlyOnePayoutSubject, src/lib/money/payout-subject.ts), and
- * `Payout.volunteerTripId` carries no Prisma relation -- "neither this nor
- * any other ticket has needed .include() through it yet" (schema comment).
+ * `Payout.volunteerTripId` carries no relation in the schema.
  * The Admin queue (src/app/admin/payouts/page.tsx) and the Admin detail page
  * (src/app/admin/payouts/[id]/page.tsx) both need a Payout's subject title
  * and slug, one to batch-resolve many rows and the other to resolve one;
@@ -16,7 +17,7 @@ export interface PayoutSubjectInfo {
   title: string;
 }
 
-type SubjectRow = Pick<Payout, 'campaignId' | 'volunteerTripId'>;
+type SubjectRow = { campaignId: string | null; volunteerTripId: string | null };
 
 /** The Map key both lookups below key their result by. */
 export function payoutSubjectKey(payout: SubjectRow): string {
@@ -24,18 +25,18 @@ export function payoutSubjectKey(payout: SubjectRow): string {
 }
 
 /** One Payout's subject, or null when the row it names no longer exists. */
-export async function loadPayoutSubject(prisma: PrismaClient, payout: SubjectRow): Promise<PayoutSubjectInfo | null> {
+export async function loadPayoutSubject(db: DrizzleReader, payout: SubjectRow): Promise<PayoutSubjectInfo | null> {
   if (payout.campaignId) {
-    const campaign = await prisma.campaign.findUnique({
-      where: { id: payout.campaignId },
-      select: { slug: true, title: true },
-    });
-    return campaign ? { type: 'campaign', slug: campaign.slug, title: campaign.title } : null;
+    const [found] = await db
+      .select({ slug: campaign.slug, title: campaign.title })
+      .from(campaign)
+      .where(eq(campaign.id, payout.campaignId));
+    return found ? { type: 'campaign', slug: found.slug, title: found.title } : null;
   }
-  const trip = await prisma.volunteerTrip.findUnique({
-    where: { id: payout.volunteerTripId! },
-    select: { slug: true, title: true },
-  });
+  const [trip] = await db
+    .select({ slug: volunteerTrip.slug, title: volunteerTrip.title })
+    .from(volunteerTrip)
+    .where(eq(volunteerTrip.id, payout.volunteerTripId!));
   return trip ? { type: 'trip', slug: trip.slug, title: trip.title } : null;
 }
 
@@ -45,7 +46,7 @@ export async function loadPayoutSubject(prisma: PrismaClient, payout: SubjectRow
  * `payoutSubjectKey` so a caller can look each Payout's own subject back up.
  */
 export async function loadPayoutSubjects(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   payouts: SubjectRow[],
 ): Promise<Map<string, PayoutSubjectInfo>> {
   const campaignIds = [...new Set(payouts.map((p) => p.campaignId).filter((id): id is string => id != null))];
@@ -53,16 +54,22 @@ export async function loadPayoutSubjects(
 
   const [campaigns, trips] = await Promise.all([
     campaignIds.length > 0
-      ? prisma.campaign.findMany({ where: { id: { in: campaignIds } }, select: { id: true, slug: true, title: true } })
+      ? db
+          .select({ id: campaign.id, slug: campaign.slug, title: campaign.title })
+          .from(campaign)
+          .where(inArray(campaign.id, campaignIds))
       : Promise.resolve([]),
     tripIds.length > 0
-      ? prisma.volunteerTrip.findMany({ where: { id: { in: tripIds } }, select: { id: true, slug: true, title: true } })
+      ? db
+          .select({ id: volunteerTrip.id, slug: volunteerTrip.slug, title: volunteerTrip.title })
+          .from(volunteerTrip)
+          .where(inArray(volunteerTrip.id, tripIds))
       : Promise.resolve([]),
   ]);
 
   const subjects = new Map<string, PayoutSubjectInfo>();
-  for (const campaign of campaigns) {
-    subjects.set(`campaign:${campaign.id}`, { type: 'campaign', slug: campaign.slug, title: campaign.title });
+  for (const found of campaigns) {
+    subjects.set(`campaign:${found.id}`, { type: 'campaign', slug: found.slug, title: found.title });
   }
   for (const trip of trips) {
     subjects.set(`trip:${trip.id}`, { type: 'trip', slug: trip.slug, title: trip.title });
