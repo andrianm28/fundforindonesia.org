@@ -17,6 +17,13 @@ describe('Footer support menu', () => {
 
     expect(screen.getByRole('link', { name: 'Volunteer' })).toHaveAttribute('href', '/volunteer-trip');
   });
+
+  it('links Stories and Mitra (PRD section 3)', () => {
+    render(<Footer />);
+
+    expect(screen.getByRole('link', { name: 'Stories' })).toHaveAttribute('href', '/stories');
+    expect(screen.getByRole('link', { name: 'Mitra' })).toHaveAttribute('href', '/mitra');
+  });
 });
 
 describe('Footer on a phone', () => {
