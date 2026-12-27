@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
-import { PrismaPg } from '@prisma/adapter-pg';
 import type { Database } from '@/db';
 import { insertWithContact } from '@/db/contact-writes';
 import {
@@ -237,24 +236,22 @@ describe.skipIf(!TEST_DATABASE_URL)('sign-in and account -- against real Postgre
     expect(await (await unread.GET()).json()).toEqual({ count: 1 });
   });
 
-  it('keeps the Prisma and Drizzle twins of consent in agreement', async () => {
-    const { PrismaClient } = await import('@/generated/prisma/client');
-    const { recordConsent, recordConsentDrizzle } = await import('@/lib/consent');
-    const prisma = new PrismaClient({ adapter: new PrismaPg(real.pool) });
+  it('records consent to both documents once per account and version', async () => {
+    const { recordConsentDrizzle } = await import('@/lib/consent');
+    const { LEGAL_DOCS_VERSION } = await import('@/lib/site-identity');
     const at = new Date('2026-07-01T00:00:00Z');
-    const consents = async (userId: string) =>
-      db
-        .select({ document: userConsent.document, version: userConsent.version, acceptedAt: userConsent.acceptedAt })
-        .from(userConsent)
-        .where(eq(userConsent.userId, userId))
-        .orderBy(userConsent.document);
 
-    await recordConsent(prisma, 'u1', at);
-    await recordConsentDrizzle(db, 'u2', at);
-    expect(await consents('u2')).toEqual(await consents('u1'));
     await recordConsentDrizzle(db, 'u1', at);
-    await recordConsent(prisma, 'u2', at);
-    expect(await consents('u1')).toHaveLength(2);
-    await prisma.$disconnect();
+    await recordConsentDrizzle(db, 'u1', new Date('2026-08-01T00:00:00Z'));
+    const rows = await db
+      .select({ userId: userConsent.userId, document: userConsent.document, version: userConsent.version, acceptedAt: userConsent.acceptedAt })
+      .from(userConsent)
+      .where(eq(userConsent.userId, 'u1'))
+      .orderBy(userConsent.document);
+    expect(rows).toEqual(
+      ['PRIVACY', 'TERMS']
+        .sort((a, b) => rows.findIndex((r) => r.document === a) - rows.findIndex((r) => r.document === b))
+        .map((document) => ({ userId: 'u1', document, version: LEGAL_DOCS_VERSION, acceptedAt: at })),
+    );
   });
 });

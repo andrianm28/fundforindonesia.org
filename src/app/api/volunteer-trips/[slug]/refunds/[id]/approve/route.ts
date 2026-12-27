@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { payment, refund as refundTable, registration, volunteerBatch, volunteerTrip } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 import { withAssignmentCheck } from '@/lib/withAssignmentCheck';
 import { Assignment } from '@/generated/prisma/client';
@@ -36,21 +38,24 @@ export const PATCH = withAssignmentCheck(Assignment.ADMIN, async (request: NextR
     return NextResponse.json({ error: 'Validasi gagal', fieldErrors }, { status: 400 });
   }
 
-  const trip = await prisma.volunteerTrip.findUnique({ where: { slug }, select: { id: true } });
+  const [trip] = await db.select({ id: volunteerTrip.id }).from(volunteerTrip).where(eq(volunteerTrip.slug, slug));
   if (!trip) {
     return NextResponse.json({ error: 'Volunteer trip tidak ditemukan' }, { status: 404 });
   }
 
-  const refund = await prisma.refund.findUnique({
-    where: { id },
-    select: { payment: { select: { registration: { select: { batch: { select: { tripId: true } } } } } } },
-  });
-  if (!refund || refund.payment.registration?.batch.tripId !== trip.id) {
+  const [refund] = await db
+    .select({ tripId: volunteerBatch.tripId })
+    .from(refundTable)
+    .innerJoin(payment, eq(payment.id, refundTable.paymentId))
+    .leftJoin(registration, eq(registration.id, payment.registrationId))
+    .leftJoin(volunteerBatch, eq(volunteerBatch.id, registration.batchId))
+    .where(eq(refundTable.id, id));
+  if (!refund || refund.tripId !== trip.id) {
     return NextResponse.json({ error: 'Refund tidak ditemukan' }, { status: 404 });
   }
 
   try {
-    const updated = await approveRefund(prisma, {
+    const updated = await approveRefund(db, {
       refundId: id,
       approvedById,
       donorBankCode: parsed.data.donorBankCode,

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { db } from '@/db';
 import { volunteerTrip } from '@/db/schema';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { batchRefusalResponse, refuseUnlessFundraiser, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-response';
 import { cancelBatch, completeBatch, editBatch } from '@/lib/volunteer/trip';
@@ -62,7 +61,7 @@ export async function PATCH(
 
     const action = actionSchema.safeParse(body);
     if (action.success && action.data.action === 'cancel') {
-      const { batch, refunds } = await cancelBatch(prisma, operation);
+      const { batch, refunds } = await cancelBatch(db, operation);
       return NextResponse.json({
         batch: { id: batch.id, status: batch.status },
         refundedRegistrations: refunds,

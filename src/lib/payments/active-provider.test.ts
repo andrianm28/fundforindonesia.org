@@ -25,11 +25,12 @@ const ENV_KEYS = [
 ] as const;
 let saved: Record<string, string | undefined>;
 
-/** A Prisma client for the read, and the Drizzle insert the write makes. */
+/** A client that answers the read and takes the insert the write makes. */
 function dbWith(row: { provider: string; methods: string[] } | null) {
   const create = vi.fn().mockImplementation(async (data) => [{ id: 's1', ...data }]);
   return {
-    paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(row), create },
+    paymentProviderSetting: { create },
+    query: { paymentProviderSetting: { findFirst: vi.fn().mockResolvedValue(row) } },
     insert: () => ({ values: (data: unknown) => ({ returning: () => create(data) }) }),
   } as never;
 }

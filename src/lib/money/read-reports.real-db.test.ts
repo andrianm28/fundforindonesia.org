@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { Client } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   campaign,
@@ -26,7 +25,7 @@ import {
 import { ledgerFixture } from '../../../tests/support/in-memory-impact-db';
 import { createRealDrizzleDb, TEST_DATABASE_URL, useFieldKeys, type RealDrizzleDb } from '../../../tests/support/real-drizzle-db';
 import { impactBreakdown } from './impact';
-import { standingRefundCondition, STANDING_REFUND_WHERE } from './refund-standing';
+import { isRefundStanding, standingRefundCondition } from './refund-standing';
 import { dormantBalanceReport } from './dormant-balances';
 import { financeRecap } from './finance-recap';
 import { readProgramMoney } from '@/lib/program-money';
@@ -66,16 +65,11 @@ describe.skipIf(!TEST_DATABASE_URL)('money reports -- against real Postgres', ()
     await empty?.drop();
   });
 
-  it('the Prisma twins still in use judge these rows as the Drizzle ones do', async () => {
-    const { PrismaClient } = await import('@/generated/prisma/client');
-    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: world.pool.options.connectionString }) });
-    try {
-      const standing = await prisma.refund.findMany({ where: STANDING_REFUND_WHERE, select: { id: true } });
-      const same = await world.db.select({ id: refund.id }).from(refund).where(standingRefundCondition());
-      expect(same.map((r) => r.id).sort()).toEqual(standing.map((r) => r.id).sort());
-    } finally {
-      await prisma.$disconnect();
-    }
+  it('the SQL condition and isRefundStanding judge these Refunds alike', async () => {
+    const all = await world.db.select({ id: refund.id, status: refund.status }).from(refund);
+    const same = await world.db.select({ id: refund.id }).from(refund).where(standingRefundCondition());
+    expect(same.map((r) => r.id).sort()).toEqual(all.filter(isRefundStanding).map((r) => r.id).sort());
+    expect(same.length).toBeLessThan(all.length);
   });
 
   it('impact: the whole platform, a location, and no rows at all', async () => {

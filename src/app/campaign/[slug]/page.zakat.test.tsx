@@ -9,13 +9,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 const holder = vi.hoisted(() => ({ operations: null as unknown }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    platformFeeRule: { findFirst: vi.fn() },
-    platformFeeThreshold: { findFirst: vi.fn() },
-    escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-  },
-}));
 vi.mock('@/db', async () => ({ db: (await import('../../../../tests/support/public-db-stub')).publicDbStub(holder) }));
 vi.mock('@/db/campaign-detail', async (original) => ({
   ...(await original<typeof import('@/db/campaign-detail')>()),

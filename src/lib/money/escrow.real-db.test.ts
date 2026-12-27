@@ -170,7 +170,7 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     amount: number,
   ) => {
     const requestedById = await makeUser();
-    return prisma.$transaction((tx) => refunds.createRefund(tx, { subject, paymentId, amount, reason: 'salah bayar', requestedById }));
+    return app.db.transaction((tx) => refunds.createRefund(tx, { subject, paymentId, amount, reason: 'salah bayar', requestedById }));
   };
 
   const setStatus = (id: string, status: 'COMPLETED' | 'REJECTED' | 'FAILED' | 'APPROVED' | 'PROCESSING') =>
@@ -292,7 +292,7 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     }
   });
 
-  it('reads the same freeze entries through either client, and refuses the same missing journal', async () => {
+  it('reads the freeze entries of the Refunds asked for only, and refuses a missing journal', async () => {
     const campaignId = await makeCampaign();
     const payment = await donation(campaignId, { providerFee: 3_333 });
     const subject = { type: 'campaign', campaignId } as const;
@@ -303,14 +303,12 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     const sorted = (rows: object[]) => rows.map((r) => JSON.stringify(r, Object.keys(r).sort())).sort();
     const { readRefundFreezeEntries } = await import('./refund-standing');
 
-    const viaPrisma = await prisma.$transaction((tx) => readRefundFreezeEntries(tx, [one.id, two.id]));
-    const viaDrizzle = await readRefundFreezeEntries(app.db, [one.id, two.id]);
+    const inTransaction = await app.db.transaction((tx) => readRefundFreezeEntries(tx, [one.id, two.id]));
+    const outside = await readRefundFreezeEntries(app.db, [one.id, two.id]);
 
-    expect(viaPrisma).toHaveLength(6);
-    expect(sorted(viaDrizzle)).toEqual(sorted(viaPrisma));
-    for (const client of [prisma, app.db]) {
-      await expect(readRefundFreezeEntries(client, [one.id, 'missing'])).rejects.toThrow('missing');
-    }
+    expect(inTransaction).toHaveLength(6);
+    expect(sorted(outside)).toEqual(sorted(inTransaction));
+    await expect(readRefundFreezeEntries(app.db, [one.id, 'missing'])).rejects.toThrow('missing');
   });
 
   it('goes on past a Payment whose release fails, leaving it unclaimed', async () => {
@@ -376,7 +374,7 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
     const requestedById = await makeUser();
     let sweep!: ReturnType<typeof escrow.releaseMaturedEscrow>;
 
-    await prisma.$transaction(async (tx) => {
+    await app.db.transaction(async (tx) => {
       await refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId }, paymentId: payment, amount: 40_000, reason: 'x', requestedById,
       });
@@ -393,7 +391,7 @@ describe.skipIf(!TEST_DATABASE_URL)('releaseMaturedEscrow -- the rows it writes,
   it('holds the Campaign lock through its release, so a Refund requested meanwhile draws on the balance', async () => {
     const campaignId = await makeCampaign();
     const payment = await donation(campaignId);
-    await prisma.$transaction((tx) =>
+    await app.db.transaction((tx) =>
       ledger.postTransaction(tx, ledger.paymentSettledLegs({ subject: { type: 'campaign', campaignId }, grossAmount: 100_000, providerFee: 0, platformFee: 0 }), {
         merchantEntity: 'YAYASAN', paymentId: payment,
       }),

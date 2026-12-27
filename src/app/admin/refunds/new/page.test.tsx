@@ -3,20 +3,21 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    donation: { findUnique: vi.fn() },
-    receipt: { findUnique: vi.fn() },
-    payment: { findFirst: vi.fn() },
-    campaign: { findUnique: vi.fn() },
-  },
+const prisma = vi.hoisted(() => ({
+  donation: { findUnique: vi.fn() },
+  receipt: { findUnique: vi.fn() },
+  payment: { findFirst: vi.fn() },
+  campaign: { findUnique: vi.fn() },
 }));
+vi.mock('@/db', async () => {
+  const { refundPageDb } = await import('../../../../../tests/support/refund-page-db-mock');
+  return { db: refundPageDb(prisma) };
+});
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
 import AdminNewRefundPage from './page';
 
 afterEach(() => {

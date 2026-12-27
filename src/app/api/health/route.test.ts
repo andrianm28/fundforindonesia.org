@@ -1,13 +1,11 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: { $queryRaw: vi.fn() },
-}));
+vi.mock('@/db', () => ({ db: { execute: vi.fn() } }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { GET, dynamic } from './route';
 
-const mockQueryRaw = prisma.$queryRaw as unknown as Mock;
+const mockQueryRaw = db.execute as unknown as Mock;
 
 describe('GET /api/health', () => {
   beforeEach(() => {

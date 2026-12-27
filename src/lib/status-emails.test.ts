@@ -10,6 +10,7 @@ import { sealDonationGuestEmail, sealUserEmail } from './contact-fields';
 import { MockMailer, type Mailer } from './mail';
 import { dbDouble, rendered, statements } from '../../tests/support/db-double';
 import { payoutDb } from '../../tests/support/payout-db-mock';
+import { related } from '../../tests/support/refund-db-mock';
 
 /**
  * Who each ticket-68 email reaches, read after the change has committed, and
@@ -48,10 +49,19 @@ function prismaWith(rows: {
   campaign?: unknown;
   user?: unknown;
 }) {
+  const refund = { findUnique: vi.fn().mockResolvedValue(rows.refund ?? null) };
   return {
+    query: {
+      refund: {
+        findFirst: async () => {
+          const row = await refund.findUnique();
+          return row ? related(row) : undefined;
+        },
+      },
+    },
     payout: { findUnique: vi.fn().mockResolvedValue(rows.payout ?? null) },
     volunteerTrip: { findUnique: vi.fn().mockResolvedValue(rows.trip ?? null) },
-    refund: { findUnique: vi.fn().mockResolvedValue(rows.refund ?? null) },
+    refund,
     campaign: { findUnique: vi.fn().mockResolvedValue(rows.campaign ?? null) },
     user: { findUnique: vi.fn().mockResolvedValue(rows.user ?? null) },
   };

@@ -71,7 +71,8 @@ export async function createChargedDonation(params: CreateChargedDonationParams)
     await params.onDonationCreated?.(donation);
     return await chargeAndSettle(params, donation);
   } catch (err) {
-    console.error(`[donations] donation ${donation.id} failed after it was created, closing it out:`, err);
+    const id = donation.id.replace(/[\r\n]/g, '');
+    console.error(`[donations] donation ${id} failed after it was created, closing it out:`, err);
     try {
       // A Payment already on the row means the provider may have issued a pay
       // link the donor can still use; closing the Donation out would contradict

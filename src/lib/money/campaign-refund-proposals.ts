@@ -1,8 +1,20 @@
-import { CampaignStatus, type Prisma, type PrismaClient, type Refund } from '@/generated/prisma/client';
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNull, lt, notExists, or, count, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import type { DrizzleReader } from '@/db/reader';
+import {
+  campaign as campaignTable,
+  campaignStatusChange,
+  campaignTransfer,
+  donation as donationTable,
+  payment as paymentTable,
+  refund as refundTable,
+} from '@/db/schema';
+import { CampaignStatus } from '@/generated/prisma/client';
+import { DomainError } from '@/lib/domain-errors';
 import { effectiveStatus, lockAndLoad } from '@/lib/subject-guard';
 import { campaignBalance, platformFeePortionFor, providerFeePortionFor } from './ledger';
-import { CLOSED_CAMPAIGN_REFUND_REASON, createRefund, isRefundOrdinaryForKind } from './refunds';
-import { STANDING_REFUND_WHERE } from './refund-standing';
+import { CLOSED_CAMPAIGN_REFUND_REASON, createRefund, isRefundOrdinaryForKind, refundTransaction } from './refunds';
+import { standingRefundCondition } from './refund-standing';
 import { currentSandboxStamp } from './sandbox-mode';
 import {
   CampaignNotClosedForRefundProposalError,
@@ -52,7 +64,8 @@ const STATUS_LABEL: Record<string, string> = {
   EXPIRED: 'Kedaluwarsa',
 };
 
-type Db = PrismaClient | Prisma.TransactionClient;
+type Db = DrizzleReader;
+type Refund = typeof refundTable.$inferSelect;
 
 /**
  * When each Campaign reached the status it is in now, from the audit log the
@@ -78,11 +91,20 @@ async function closureTimes(
     .filter((c) => CLOSED_STATUSES.includes(c.status));
   if (withStatus.length === 0) return result;
 
-  const changes = await db.campaignStatusChange.findMany({
-    where: { campaignId: { in: withStatus.map((c) => c.id) }, toStatus: { in: CLOSED_STATUSES } },
-    orderBy: { createdAt: 'desc' },
-    select: { campaignId: true, toStatus: true, createdAt: true },
-  });
+  const changes = await db
+    .select({
+      campaignId: campaignStatusChange.campaignId,
+      toStatus: campaignStatusChange.toStatus,
+      createdAt: campaignStatusChange.createdAt,
+    })
+    .from(campaignStatusChange)
+    .where(
+      and(
+        inArray(campaignStatusChange.campaignId, withStatus.map((c) => c.id)),
+        inArray(campaignStatusChange.toStatus, CLOSED_STATUSES),
+      ),
+    )
+    .orderBy(desc(campaignStatusChange.createdAt));
 
   for (const c of withStatus) {
     const recorded = changes.find((ch) => ch.campaignId === c.id && ch.toStatus === c.status)?.createdAt ?? null;
@@ -135,39 +157,75 @@ export async function lateSettlementWorklistPage(
   // Closed Campaigns first (few), then only the Payments that settled after
   // each one's own closure, in SQL: a closed Campaign's earlier history is
   // never loaded.
-  const campaigns = await db.campaign.findMany({
-    where: {
-      isDemo: false,
-      ...(opts.paymentId ? { donations: { some: { payments: { some: { id: opts.paymentId } } } } } : {}),
-      OR: [
-        { lifecycleStatus: { in: CLOSED_STATUSES } },
-        { lifecycleStatus: CampaignStatus.ACTIVE, deadline: { lt: now } },
-      ],
-    },
-    select: { id: true, slug: true, title: true, lifecycleStatus: true, deadline: true },
-  });
+  const campaigns = await db
+    .select({
+      id: campaignTable.id,
+      slug: campaignTable.slug,
+      title: campaignTable.title,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+    })
+    .from(campaignTable)
+    .where(
+      and(
+        eq(campaignTable.isDemo, false),
+        opts.paymentId
+          ? exists(
+              db
+                .select({ one: sql`1` })
+                .from(donationTable)
+                .innerJoin(paymentTable, eq(paymentTable.donationId, donationTable.id))
+                .where(and(eq(donationTable.campaignId, campaignTable.id), eq(paymentTable.id, opts.paymentId))),
+            )
+          : undefined,
+        or(
+          inArray(campaignTable.lifecycleStatus, CLOSED_STATUSES),
+          and(eq(campaignTable.lifecycleStatus, CampaignStatus.ACTIVE), lt(campaignTable.deadline, now)),
+        ),
+      ),
+    );
   const closures = await closureTimes(db, campaigns, now);
   if (closures.size === 0) return { rows: [], truncated: false };
   const byId = new Map(campaigns.map((c) => [c.id, c]));
 
-  const payments = await db.payment.findMany({
-    where: {
-      ...(opts.paymentId ? { id: opts.paymentId } : {}),
-      status: 'PAID',
-      sandbox: currentSandboxStamp(),
-      refunds: { none: STANDING_REFUND_WHERE },
-      OR: [...closures].map(([campaignId, c]) => ({
-        settledAt: { gt: c.closedAt },
-        donation: { campaignId, anonymisedAt: null },
-      })),
-    },
-    orderBy: { settledAt: 'asc' },
-    take: limit + 1,
-    select: { id: true, amount: true, settledAt: true, donation: { select: { campaignId: true } } },
-  });
+  // `.limit(NaN)` would silently drop the LIMIT.
+  if (!Number.isInteger(limit)) throw new TypeError('the worklist limit must be a whole number');
+  const payments = await db
+    .select({
+      id: paymentTable.id,
+      amount: paymentTable.amount,
+      settledAt: paymentTable.settledAt,
+      campaignId: donationTable.campaignId,
+    })
+    .from(paymentTable)
+    .innerJoin(donationTable, eq(donationTable.id, paymentTable.donationId))
+    .where(
+      and(
+        opts.paymentId ? eq(paymentTable.id, opts.paymentId) : undefined,
+        eq(paymentTable.status, 'PAID'),
+        eq(paymentTable.sandbox, currentSandboxStamp()),
+        notExists(
+          db
+            .select({ one: sql`1` })
+            .from(refundTable)
+            .where(and(eq(refundTable.paymentId, paymentTable.id), standingRefundCondition())),
+        ),
+        or(
+          ...[...closures].map(([campaignId, c]) =>
+            and(
+              gt(paymentTable.settledAt, c.closedAt),
+              eq(donationTable.campaignId, campaignId),
+              isNull(donationTable.anonymisedAt),
+            ),
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(paymentTable.settledAt))
+    .limit(limit + 1);
 
   const rows = payments.slice(0, limit).map((p) => {
-    const campaign = byId.get(p.donation!.campaignId)!;
+    const campaign = byId.get(p.campaignId)!;
     const closure = closures.get(campaign.id)!;
     return {
       paymentId: p.id,
@@ -192,18 +250,19 @@ export async function lateSettlementWorklistPage(
  * standing, or is stopped by the cumulative cap in `createRefund`).
  */
 export async function proposeLateSettlementRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: { paymentId: string; actorAdminId: string; now?: Date },
 ) {
   const { paymentId, actorAdminId, now = new Date() } = params;
-  const payment = await prisma.payment.findUnique({
-    where: { id: paymentId },
-    select: { donation: { select: { campaignId: true } } },
-  });
-  if (!payment?.donation) throw new PaymentNotFoundError(paymentId);
-  const campaignId = payment.donation.campaignId;
+  const [payment] = await db
+    .select({ campaignId: donationTable.campaignId })
+    .from(paymentTable)
+    .innerJoin(donationTable, eq(donationTable.id, paymentTable.donationId))
+    .where(eq(paymentTable.id, paymentId));
+  if (!payment) throw new PaymentNotFoundError(paymentId);
+  const campaignId = payment.campaignId;
 
-  return prisma.$transaction(async (tx) => {
+  return refundTransaction(db, async (tx) => {
     await lockAndLoad(tx, { type: 'campaign', campaignId }, now);
     const [row] = await lateSettlementWorklist(tx, { paymentId, now });
     if (!row) throw new LateSettlementNotProposableError();
@@ -266,36 +325,47 @@ export type ProposeCampaignRefundsResult = {
  * Refund standing is counted, not proposed again.
  */
 export async function proposeCampaignRefunds(
-  prisma: PrismaClient,
+  db: Database,
   params: { campaignId: string; actorAdminId: string; now?: Date },
 ): Promise<ProposeCampaignRefundsResult> {
   const { campaignId, actorAdminId, now = new Date() } = params;
 
-  const campaign = await prisma.campaign.findUnique({
-    where: { id: campaignId },
-    select: { id: true, lifecycleStatus: true, deadline: true, isDemo: true },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+      isDemo: campaignTable.isDemo,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.id, campaignId));
   if (!campaign || !BULK_STATUSES.includes(campaign.lifecycleStatus)) {
     throw new CampaignNotClosedForRefundProposalError();
   }
   if (campaign.isDemo) throw new DemoCampaignError();
 
-  const closure = (await closureTimes(prisma, [campaign], now)).get(campaignId);
+  const closure = (await closureTimes(db, [campaign], now)).get(campaignId);
   const mode = currentSandboxStamp();
 
-  const candidates = await prisma.payment.findMany({
-    where: { status: 'PAID', donation: { campaignId } },
-    select: {
-      id: true,
-      amount: true,
-      sandbox: true,
-      escrowReleasedAt: true,
-      settledAt: true,
-      createdAt: true,
-      donation: { select: { anonymisedAt: true } },
-      refunds: { where: STANDING_REFUND_WHERE, select: { id: true } },
-    },
-  });
+  const candidates = await db
+    .select({
+      id: paymentTable.id,
+      amount: paymentTable.amount,
+      sandbox: paymentTable.sandbox,
+      escrowReleasedAt: paymentTable.escrowReleasedAt,
+      settledAt: paymentTable.settledAt,
+      createdAt: paymentTable.createdAt,
+      anonymisedAt: donationTable.anonymisedAt,
+      refundStanding: sql<boolean>`${exists(
+        db
+          .select({ one: sql`1` })
+          .from(refundTable)
+          .where(and(eq(refundTable.paymentId, paymentTable.id), standingRefundCondition())),
+      )}`,
+    })
+    .from(paymentTable)
+    .innerJoin(donationTable, eq(donationTable.id, paymentTable.donationId))
+    .where(and(eq(paymentTable.status, 'PAID'), eq(donationTable.campaignId, campaignId)));
 
   const result: ProposeCampaignRefundsResult = {
     created: [],
@@ -314,9 +384,9 @@ export async function proposeCampaignRefunds(
 
   const todo: typeof candidates = [];
   for (const p of candidates) {
-    if (p.refunds.length > 0) result.alreadyProposed += 1;
+    if (p.refundStanding) result.alreadyProposed += 1;
     else if (p.sandbox !== mode) skip(p.id, p.amount, 'modeBerbeda');
-    else if (p.donation?.anonymisedAt) skip(p.id, p.amount, 'anonim');
+    else if (p.anonymisedAt) skip(p.id, p.amount, 'anonim');
     else todo.push(p);
   }
 
@@ -332,7 +402,7 @@ export async function proposeCampaignRefunds(
   for (const candidate of todo) {
     let outcome: TxOutcome;
     try {
-      outcome = await prisma.$transaction(async (tx): Promise<TxOutcome> => {
+      outcome = await refundTransaction(db, async (tx): Promise<TxOutcome> => {
         const state = await lockAndLoad(tx, { type: 'campaign', campaignId }, now);
         if (!state || state.kind !== 'campaign' || !BULK_STATUSES.includes(state.effectiveStatus)) {
           throw new CampaignNotClosedForRefundProposalError();
@@ -341,19 +411,19 @@ export async function proposeCampaignRefunds(
         // The Payment lock, taken here (Campaign then Payment, the order
         // createRefund keeps), so escrowReleasedAt below cannot change under the
         // balance check.
-        await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${candidate.id} FOR UPDATE`;
-        const payment = await tx.payment.findUniqueOrThrow({
-          where: { id: candidate.id },
-          select: {
-            status: true,
-            amount: true,
-            providerFee: true,
-            platformFee: true,
-            sandbox: true,
-            escrowReleasedAt: true,
-            settledAt: true,
-          },
-        });
+        await tx.execute(sql`SELECT id FROM "Payment" WHERE id = ${candidate.id} FOR UPDATE`);
+        const [payment] = (await tx
+          .select({
+            status: paymentTable.status,
+            amount: paymentTable.amount,
+            providerFee: paymentTable.providerFee,
+            platformFee: paymentTable.platformFee,
+            sandbox: paymentTable.sandbox,
+            escrowReleasedAt: paymentTable.escrowReleasedAt,
+            settledAt: paymentTable.settledAt,
+          })
+          .from(paymentTable)
+          .where(eq(paymentTable.id, candidate.id))) as [Pick<typeof paymentTable.$inferSelect, 'status' | 'amount' | 'providerFee' | 'platformFee' | 'sandbox' | 'escrowReleasedAt' | 'settledAt'>];
         if (payment.status !== 'PAID') throw new LateSettlementNotProposableError();
 
         let reason = `Usulan penutupan Campaign: Campaign berstatus ${STATUS_LABEL[state.effectiveStatus]}`;
@@ -376,13 +446,16 @@ export async function proposeCampaignRefunds(
             // not "paid out to the Fundraiser": it still exists, elsewhere.
             // Attributed per Payment: only a transfer approved after this
             // Payment's money reached the Campaign Balance can have moved it.
-            const movedOut = await tx.campaignTransfer.count({
-              where: {
-                sourceId: campaignId,
-                status: 'APPROVED',
-                decidedAt: { gte: payment.escrowReleasedAt },
-              },
-            });
+            const [{ total: movedOut } = { total: 0 }] = await tx
+              .select({ total: count() })
+              .from(campaignTransfer)
+              .where(
+                and(
+                  eq(campaignTransfer.sourceId, campaignId),
+                  eq(campaignTransfer.status, 'APPROVED'),
+                  gte(campaignTransfer.decidedAt, payment.escrowReleasedAt),
+                ),
+              );
             return { skip: movedOut > 0 ? ('dipindahkan' as const) : ('sudahKeluar' as const) };
           }
         }
@@ -406,12 +479,12 @@ export async function proposeCampaignRefunds(
       // The Campaign stopped being closed: every later Payment would fail the
       // same way, so the run stops. Anything else is this Payment's alone.
       if (err instanceof CampaignNotClosedForRefundProposalError) throw err;
-      const known = err instanceof Error && 'code' in err;
+      const known = err instanceof DomainError;
       if (!known) console.error('[proposeCampaignRefunds] unexpected failure', candidate.id, err);
       result.gagal.push({
         paymentId: candidate.id,
         amount: candidate.amount,
-        error: known ? (err as Error).message : 'Gagal tidak terduga.',
+        error: known ? err.message : 'Gagal tidak terduga.',
       });
       continue;
     }

@@ -31,8 +31,7 @@ import {
   type ManualContributionSubject,
 } from './ledger';
 import { canonicalPaymentProviderName } from '@/lib/payments/provider-names';
-import { ledgerGroupBy } from '../../../tests/support/ledger-group-by';
-import { ledgerReader } from '../../../tests/support/ledger-drizzle';
+import { ledgerReader, ledgerTx } from '../../../tests/support/ledger-drizzle';
 
 /**
  * These tests are about legs, balances and idempotency, not about which merchant
@@ -78,38 +77,19 @@ type Row = {
 const CLAIM_INDEX = 'LedgerEntry_transactionId_claim_key';
 
 /**
- * The unique violation Postgres raises, shaped the way Prisma reports it.
- *
- * Recorded from a real run against Postgres (Prisma 7 over the pg driver
- * adapter): `code` P2002, and the index named under the driver adapter's own
- * nesting -- there is no `meta.target` or `meta.field_name` in this shape. The
- * fake below is that object, so the unit tests here meet the same error the
- * database produces rather than one invented to suit them; the real one is
+ * The unique violation Postgres raises, shaped the way drizzle reports it: the
+ * driver's error, SQLSTATE and constraint, under `cause`. The real one is
  * checked against a real database in
  * src/__tests__/ledger-transaction-claim-migration.test.ts.
  */
 function uniqueViolation(): Error {
-  return Object.assign(
-    new Error('Unique constraint failed on the constraint: `LedgerEntry_transactionId_claim_key`'),
-    {
-      code: 'P2002',
-      meta: {
-        modelName: 'LedgerEntry',
-        driverAdapterError: {
-          cause: {
-            originalCode: '23505',
-            kind: 'UniqueConstraintViolation',
-            constraint: { index: CLAIM_INDEX },
-            table: 'LedgerEntry',
-          },
-        },
-      },
-    },
-  );
+  return new Error('Failed query: insert into "LedgerEntry"', {
+    cause: { code: '23505', constraint: CLAIM_INDEX },
+  });
 }
 
 /**
- * Minimal in-memory stand-in for the Prisma transaction client.
+ * Minimal in-memory stand-in for a Drizzle transaction.
  *
  * `createMany` models the one thing the database does that no application code
  * can: the partial unique index `LedgerEntry_transactionId_claim_key` (WHERE
@@ -119,22 +99,17 @@ function uniqueViolation(): Error {
  */
 function makeTx(seed: Row[] = []) {
   const rows: Row[] = [...seed];
-  return {
-    rows,
-    ledgerEntry: {
-      createMany: vi.fn(async ({ data }: { data: Row[] }) => {
-        for (const row of data) {
-          if (row.legIndex !== 0) continue;
-          if (rows.some((r) => r.legIndex === 0 && r.transactionId === row.transactionId)) {
-            throw uniqueViolation();
-          }
-        }
-        rows.push(...data);
-        return { count: data.length };
-      }),
-      groupBy: vi.fn(ledgerGroupBy(rows)),
-    },
-  };
+  const createMany = vi.fn(async ({ data }: { data: Row[] }) => {
+    for (const row of data) {
+      if (row.legIndex !== 0) continue;
+      if (rows.some((r) => r.legIndex === 0 && r.transactionId === row.transactionId)) {
+        throw uniqueViolation();
+      }
+    }
+    rows.push(...data);
+    return { count: data.length };
+  });
+  return { rows, ledgerEntry: { createMany }, ...ledgerTx(rows, createMany) };
 }
 
 const BALANCED: LedgerLeg[] = [

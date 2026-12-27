@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { render, cleanup } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
@@ -7,13 +9,6 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
  * the effective `lifecycleStatus`, and no legacy `status` string.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    platformFeeRule: { findFirst: vi.fn() },
-    platformFeeThreshold: { findFirst: vi.fn() },
-    escrowHoldSetting: { findFirst: vi.fn().mockResolvedValue(null) },
-  },
-}));
 
 // Public progress asks for the beta Gross to take back out of the counter
 // (counted-payment.ts); none is seeded unless a test does.
@@ -51,7 +46,7 @@ vi.mock('@/components/shared/SEOHead', () => ({
 }));
 
 import { campaignDetail, campaignHeadline } from '@/db/campaign-detail';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import CampaignDetailPage, { generateMetadata } from './page';
 
 function row(overrides: Record<string, unknown>) {
@@ -97,8 +92,8 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  vi.mocked(prisma.platformFeeRule.findFirst).mockResolvedValue(null as never);
-  vi.mocked(prisma.platformFeeThreshold.findFirst).mockResolvedValue(null as never);
+  vi.mocked(db.query.platformFeeRule.findFirst).mockResolvedValue(null as never);
+  vi.mocked(db.query.platformFeeThreshold.findFirst).mockResolvedValue(null as never);
 });
 
 describe('the Platform Fee rate in force (prd-compliance 17)', () => {
@@ -108,9 +103,9 @@ describe('the Platform Fee rate in force (prd-compliance 17)', () => {
   });
 
   it('carries the resolved Kind default rate', async () => {
-    vi.mocked(prisma.platformFeeRule.findFirst).mockImplementation(
-      (async ({ where }: { where: { scope: string } }) =>
-        where.scope === 'KIND' ? { percentBps: 250 } : null) as never,
+    vi.mocked(db.query.platformFeeRule.findFirst).mockImplementation(
+      (async (query: { where: SQL }) =>
+        new PgDialect().sqlToQuery(query.where).params.includes('KIND') ? { percentBps: 250 } : null) as never,
     );
 
     const campaign = await campaignHandedToView();

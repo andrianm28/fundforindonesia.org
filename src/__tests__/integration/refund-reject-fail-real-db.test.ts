@@ -112,7 +112,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
       },
     });
     if (balance > 0) {
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(tx, [
           { account: 'GATEWAY_CLEARING', direction: 'DEBIT', amount: balance },
           { account: 'CAMPAIGN_BALANCE', direction: 'CREDIT', amount: balance, campaignId: id },
@@ -144,7 +144,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
       },
     });
     const subject = { type: 'campaign' as const, campaignId };
-    await prisma.$transaction(async (tx) => {
+    await reads.db.transaction(async (tx) => {
       await ledger.postTransaction(
         tx,
         ledger.paymentSettledLegs({ subject, grossAmount: GROSS, providerFee: PROVIDER_FEE, platformFee: PLATFORM_FEE }),
@@ -158,7 +158,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
   }
 
   function request(campaignId: string, paymentId: string, by: string, amount = GROSS) {
-    return prisma.$transaction((tx) =>
+    return reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: { type: 'campaign', campaignId },
         paymentId,
@@ -211,13 +211,13 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const refund = await request(campaign.id, payment.id, requester);
     expect(await snapshot(campaign.id)).not.toEqual(before);
 
-    const rejected = await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: rejecter, reason: 'Salah Payment' });
+    const rejected = await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: rejecter, reason: 'Salah Payment' });
 
     expect(rejected).toMatchObject({ status: 'REJECTED', rejectedById: rejecter, rejectionReason: 'Salah Payment' });
     expect(rejected.rejectedAt).toBeInstanceOf(Date);
     expect(await snapshot(campaign.id)).toEqual(before);
     await expect(
-      refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'lagi' }),
+      refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'lagi' }),
     ).rejects.toMatchObject({ code: 'INVALID_REFUND_STATUS' });
     expect(await snapshot(campaign.id)).toEqual(before);
     await expectLedgerBalanced();
@@ -230,7 +230,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const first = await request(campaign.id, payment.id, requester);
     await expect(request(campaign.id, payment.id, requester)).rejects.toMatchObject({ code: 'REFUND_EXCEEDS_REMAINING' });
 
-    await refunds.rejectRefund(prisma, { refundId: first.id, rejectedById: await makeUser(), reason: 'x' });
+    await refunds.rejectRefund(reads.db, { refundId: first.id, rejectedById: await makeUser(), reason: 'x' });
 
     await expect(request(campaign.id, payment.id, requester)).resolves.toMatchObject({ status: 'REQUESTED' });
   }, 60_000);
@@ -243,10 +243,10 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const frozen = await snapshot(campaign.id);
 
     await expect(
-      refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: requester, reason: 'x' }),
+      refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: requester, reason: 'x' }),
     ).rejects.toMatchObject({ code: 'REFUND_RESOLUTION_ACTOR' });
     await expect(
-      refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: campaign.ownerId, reason: 'x' }),
+      refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: campaign.ownerId, reason: 'x' }),
     ).rejects.toMatchObject({ code: 'OWN_CAMPAIGN_CONFLICT' });
 
     expect((await prisma.refund.findUniqueOrThrow({ where: { id: refund.id } })).status).toBe('REQUESTED');
@@ -263,7 +263,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const approver = await makeUser();
     const failer = await makeUser();
     // A Payout already drew the Payment's net share out of the balance.
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'CAMPAIGN_BALANCE', direction: 'DEBIT', amount: GROSS - PROVIDER_FEE - PLATFORM_FEE + 50_000, campaignId: campaign.id },
         { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: GROSS - PROVIDER_FEE - PLATFORM_FEE + 50_000 },
@@ -272,22 +272,22 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const before = await snapshot(campaign.id);
 
     const refund = await request(campaign.id, payment.id, requester);
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: approver, ...destination });
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: approver, ...destination });
     const approved = await snapshot(campaign.id);
     expect(approved.clearing - before.clearing).toBe(GROSS);
     expect(approved.refundCost).not.toBe(before.refundCost);
 
     await expect(
-      refunds.failRefund(prisma, { refundId: refund.id, failedById: approver, reason: 'x' }),
+      refunds.failRefund(reads.db, { refundId: refund.id, failedById: approver, reason: 'x' }),
     ).rejects.toMatchObject({ code: 'REFUND_RESOLUTION_ACTOR' });
 
-    const failed = await refunds.failRefund(prisma, { refundId: refund.id, failedById: failer, reason: 'Rekening Donor ditutup' });
+    const failed = await refunds.failRefund(reads.db, { refundId: refund.id, failedById: failer, reason: 'Rekening Donor ditutup' });
 
     expect(failed).toMatchObject({ status: 'FAILED', failedById: failer, failureReason: 'Rekening Donor ditutup' });
     expect(failed.failedAt).toBeInstanceOf(Date);
     expect(await snapshot(campaign.id)).toEqual(before);
     await expect(
-      refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'lagi' }),
+      refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'lagi' }),
     ).rejects.toMatchObject({ code: 'INVALID_REFUND_STATUS' });
     await expectLedgerBalanced();
   }, 60_000);
@@ -298,7 +298,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const second = await seedPayment(campaign.id, true);
     const net = GROSS - PROVIDER_FEE - PLATFORM_FEE;
     // A Payout spent one Payment's share, so what is left pays one Refund, not two.
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'CAMPAIGN_BALANCE', direction: 'DEBIT', amount: net, campaignId: campaign.id },
         { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: net },
@@ -310,10 +310,10 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const requested = await snapshot(campaign.id);
     expect(requested.balance).toBe(-net);
 
-    await refunds.approveRefund(prisma, { refundId: r1.id, approvedById: await makeUser(), ...destination });
+    await refunds.approveRefund(reads.db, { refundId: r1.id, approvedById: await makeUser(), ...destination });
     expect((await snapshot(campaign.id)).refundCost).toBe(requested.refundCost);
 
-    await refunds.rejectRefund(prisma, { refundId: r2.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+    await refunds.rejectRefund(reads.db, { refundId: r2.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
     // The Campaign paid for its own Refund: nothing is left to withdraw.
     expect((await snapshot(campaign.id)).balance).toBe(0);
     await expectLedgerBalanced();
@@ -324,7 +324,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const first = await seedPayment(campaign.id, true);
     const second = await seedPayment(campaign.id, true);
     const net = GROSS - PROVIDER_FEE - PLATFORM_FEE;
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, [
         { account: 'CAMPAIGN_BALANCE', direction: 'DEBIT', amount: net, campaignId: campaign.id },
         { account: 'GATEWAY_CLEARING', direction: 'CREDIT', amount: net },
@@ -335,8 +335,8 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const r2 = await request(campaign.id, second.id, requester);
     const requested = await snapshot(campaign.id);
 
-    await refunds.approveRefund(prisma, { refundId: r1.id, approvedById: await makeUser(), ...destination });
-    await refunds.approveRefund(prisma, { refundId: r2.id, approvedById: await makeUser(), ...destination });
+    await refunds.approveRefund(reads.db, { refundId: r1.id, approvedById: await makeUser(), ...destination });
+    await refunds.approveRefund(reads.db, { refundId: r2.id, approvedById: await makeUser(), ...destination });
 
     const after = await snapshot(campaign.id);
     expect(after.balance).toBe(0);
@@ -369,7 +369,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
 
     const refund = await request(campaign.id, payment.id, await makeUser());
     expect((await impactFor(location)).lines).not.toEqual(before.lines);
-    await refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
+    await refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'Salah Payment' });
 
     expect(await impactFor(location)).toEqual(before);
   }, 60_000);
@@ -400,7 +400,7 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
         requestedById: campaign.ownerId,
       },
     });
-    await prisma.$transaction((tx) =>
+    await reads.db.transaction((tx) =>
       ledger.postTransaction(tx, ledger.payoutInstructedLegs({ subject: { type: 'campaign', campaignId: campaign.id }, amount: net }), { merchantEntity: 'YAYASAN',
         payoutId: payout.id,
       }),
@@ -408,9 +408,9 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const before = await impactFor(location);
 
     const refund = await request(campaign.id, payment.id, await makeUser());
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: await makeUser(), ...destination });
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: await makeUser(), ...destination });
     expect((await impactFor(location)).platformCost.uncoveredRefunds).toBeGreaterThan(0);
-    await refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening Donor ditutup' });
+    await refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'Rekening Donor ditutup' });
 
     expect(await impactFor(location)).toEqual(before);
   }, 60_000);
@@ -422,8 +422,8 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const approver = await makeUser();
     const completer = await makeUser();
     const refund = await request(campaign.id, payment.id, requester);
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: approver, ...destination });
-    await refunds.completeRefund(prisma, {
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: approver, ...destination });
+    await refunds.completeRefund(reads.db, {
       refundId: refund.id,
       completedById: completer,
       proofReference: 'TRX-12345',
@@ -433,10 +433,10 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const done = await snapshot(campaign.id);
 
     await expect(
-      refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'x' }),
+      refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'x' }),
     ).rejects.toMatchObject({ code: 'INVALID_REFUND_STATUS' });
     await expect(
-      refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'x' }),
+      refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'x' }),
     ).rejects.toMatchObject({ code: 'INVALID_REFUND_STATUS' });
     expect(await snapshot(campaign.id)).toEqual(done);
   }, 60_000);
@@ -447,12 +447,12 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const requester = await makeUser();
     const approver = await makeUser();
     const refund = await request(campaign.id, payment.id, requester);
-    await refunds.approveRefund(prisma, { refundId: refund.id, approvedById: approver, ...destination });
+    await refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: approver, ...destination });
     // The sweep does not defer for an APPROVED Refund: it stamps the Payment
     // and releases net - (this Refund's net share) = 0 here.
     await prisma.payment.update({ where: { id: payment.id }, data: { escrowReleasedAt: new Date() } });
 
-    await refunds.failRefund(prisma, { refundId: refund.id, failedById: await makeUser(), reason: 'x' });
+    await refunds.failRefund(reads.db, { refundId: refund.id, failedById: await makeUser(), reason: 'x' });
 
     expect(await accountNet('ESCROW_HOLD', campaign.id)).toBe(0);
     expect(await accountNet('CAMPAIGN_BALANCE', campaign.id)).toBe(GROSS - PROVIDER_FEE - PLATFORM_FEE);
@@ -468,8 +468,8 @@ describe.skipIf(!DATABASE_URL)('Refund reject and fail -- against real Postgres 
     const refund = await request(campaign.id, payment.id, requester);
 
     const outcomes = await Promise.allSettled([
-      refunds.approveRefund(prisma, { refundId: refund.id, approvedById: await makeUser(), ...destination }),
-      refunds.rejectRefund(prisma, { refundId: refund.id, rejectedById: await makeUser(), reason: 'x' }),
+      refunds.approveRefund(reads.db, { refundId: refund.id, approvedById: await makeUser(), ...destination }),
+      refunds.rejectRefund(reads.db, { refundId: refund.id, rejectedById: await makeUser(), reason: 'x' }),
     ]);
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);

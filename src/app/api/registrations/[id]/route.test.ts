@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NextRequest } from 'next/server';
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }));
+vi.mock('@/db', () => ({ db: {} }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -11,7 +11,7 @@ vi.mock('@/lib/volunteer/trip', () => ({
   cancelRegistration: vi.fn(),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { cancelRegistration } from '@/lib/volunteer/trip';
 import { PaymentSubjectMismatchError } from '@/lib/money/refunds';
@@ -53,7 +53,7 @@ describe('PATCH /api/registrations/[id]', () => {
   it('asks the module to cancel the Registration as the signed-in Volunteer, and answers the Refund it made', async () => {
     const response = await PATCH(patchRequest(), routeContext());
 
-    expect(mockCancelRegistration).toHaveBeenCalledWith(prisma, {
+    expect(mockCancelRegistration).toHaveBeenCalledWith(db, {
       registrationId: 'reg-1',
       actor: { userId: 'volunteer-1' },
     });

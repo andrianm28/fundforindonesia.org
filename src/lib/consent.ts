@@ -24,24 +24,7 @@ export function isConsentPending(rows: ReadonlyArray<{ document: string }>): boo
   return !CONSENT_DOCUMENTS.every((document) => rows.some((r) => r.document === document));
 }
 
-type ConsentClient = {
-  userConsent: {
-    createMany(args: {
-      data: Array<{ userId: string; document: (typeof CONSENT_DOCUMENTS)[number]; version: string; acceptedAt: Date }>;
-      skipDuplicates: boolean;
-    }): Promise<unknown>;
-  };
-};
-
-/**
- * Mencatat persetujuan versi sekarang untuk pengguna yang sudah ada; aman dipanggil ulang.
- * Versi Prisma, hanya untuk tests/e2e/seed-e2e.ts; dihapus oleh drizzle-migration 08.
- */
-export async function recordConsent(client: ConsentClient, userId: string, at: Date = new Date()): Promise<void> {
-  await client.userConsent.createMany({ data: consentRows(userId, at), skipDuplicates: true });
-}
-
-/** recordConsent untuk klien Drizzle. */
+/** Mencatat persetujuan versi sekarang untuk pengguna yang sudah ada; aman dipanggil ulang. */
 export async function recordConsentDrizzle(exec: Pick<Database, 'insert'>, userId: string, at: Date = new Date()): Promise<void> {
   await exec.insert(userConsent).values(consentRows(userId, at)).onConflictDoNothing();
 }

@@ -3,20 +3,21 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    refund: { findMany: vi.fn() },
-    campaign: { findMany: vi.fn() },
-    volunteerTrip: { findMany: vi.fn() },
-  },
+const prisma = vi.hoisted(() => ({
+  refund: { findMany: vi.fn() },
+  campaign: { findMany: vi.fn() },
+  volunteerTrip: { findMany: vi.fn() },
 }));
+vi.mock('@/db', async () => {
+  const { refundPageDb } = await import('../../../../tests/support/refund-page-db-mock');
+  return { db: refundPageDb(prisma) };
+});
 
 vi.mock('@/lib/money/campaign-refund-proposals', () => ({ lateSettlementWorklistPage: vi.fn() }));
 vi.mock('@/components/admin/AdminLateSettlementRefundButton', () => ({
   AdminLateSettlementRefundButton: ({ paymentId }: { paymentId: string }) => <button>Ajukan refund {paymentId}</button>,
 }));
 
-import { prisma } from '@/lib/prisma';
 import { lateSettlementWorklistPage } from '@/lib/money/campaign-refund-proposals';
 import AdminRefundsPage from './page';
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { getServerSession } from '@/lib/auth';
 import { refusalResponse } from '@/lib/refusal-response';
 import { requestDonorRefund } from '@/lib/money/donor-refunds';
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   const { id } = await params;
   try {
-    const refund = await requestDonorRefund(prisma, {
+    const refund = await requestDonorRefund(db, {
       donorId: session.user.id,
       donationId: id,
       amount: parsed.data.amount,

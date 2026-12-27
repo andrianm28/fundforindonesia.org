@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { ledgerReader } from '../../../tests/support/ledger-drizzle';
+import { ledgerReader, ledgerTx } from '../../../tests/support/ledger-drizzle';
 import { describe, expect, it, vi } from 'vitest';
 import { postTransaction, providerBalances, collectionAccountBalance, type LedgerLeg } from './ledger';
 
@@ -14,7 +14,8 @@ const LEGS: LedgerLeg[] = [
 ];
 
 function makeTx() {
-  return { ledgerEntry: { createMany: vi.fn().mockResolvedValue({ count: 2 }), groupBy: vi.fn() } };
+  const createMany = vi.fn().mockResolvedValue({ count: 2 });
+  return { ledgerEntry: { createMany }, ...ledgerTx([], createMany) };
 }
 
 describe('postTransaction stamps the merchant entity', () => {
@@ -58,9 +59,8 @@ describe('balances can be read per merchant entity', () => {
   });
 
   it('collectionAccountBalance filters on the entity when asked', async () => {
-    const tx = makeTx();
-    tx.ledgerEntry.groupBy.mockResolvedValue([{ direction: 'DEBIT', _sum: { amount: 40 } }]);
-    expect(await collectionAccountBalance(tx as never, false, 'YAYASAN')).toBe(40);
-    expect(tx.ledgerEntry.groupBy.mock.calls[0][0].where).toMatchObject({ merchantEntity: 'YAYASAN' });
+    const leg = (merchantEntity: string, amount: number) => ({ account: 'COLLECTION_ACCOUNT', direction: 'DEBIT', amount, merchantEntity });
+    const reader = ledgerReader([leg('YAYASAN', 40), leg('BADAN_USAHA', 7)]);
+    expect(await collectionAccountBalance(reader, false, 'YAYASAN')).toBe(40);
   });
 });

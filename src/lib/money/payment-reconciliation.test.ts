@@ -71,7 +71,9 @@ describe('recordChargeWriteFailure', () => {
     const create = vi.fn().mockResolvedValue({});
     const error = new Error('insert failed for donor@example.com token=s3cr3t-value');
 
-    await recordChargeWriteFailure({ chargeWriteFailure: { create } } as never, { ...params, error });
+    const db = { insert: () => ({ values: (data: unknown) => create({ data }) }) };
+
+    await recordChargeWriteFailure(db as never, { ...params, error });
 
     const stored = create.mock.calls[0][0].data.errorMessage as string;
     expect(stored).toContain('Error:');

@@ -16,9 +16,6 @@ vi.mock('@/db', () => ({
   },
 }));
 
-// Batch cancel still runs on Prisma (drizzle-migration 07).
-vi.mock('@/lib/prisma', () => ({ prisma: { tag: 'prisma' } }));
-
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
@@ -30,7 +27,6 @@ vi.mock('@/lib/volunteer/trip', () => ({
 }));
 
 import { db } from '@/db';
-import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { cancelBatch, completeBatch, editBatch } from '@/lib/volunteer/trip';
 import {
@@ -179,7 +175,7 @@ describe('PATCH /api/volunteer-trips/[slug]/batches/[id]', () => {
       const response = await PATCH(patchRequest({ action: 'cancel' }), routeContext());
 
       expect(response.status).toBe(200);
-      expect(mockCancelBatch).toHaveBeenCalledWith(prisma, OPERATION);
+      expect(mockCancelBatch).toHaveBeenCalledWith(db, OPERATION);
       expect(mockEditBatch).not.toHaveBeenCalled();
       expect(await response.json()).toEqual({
         batch: { id: 'batch-1', status: 'CANCELLED' },

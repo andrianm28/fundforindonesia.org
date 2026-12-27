@@ -1,6 +1,7 @@
-import type { Refund } from '@/generated/prisma/client';
+import { eq, sql } from 'drizzle-orm';
+import { db } from '@/db';
+import { payment as paymentTable, type refund as refundTable } from '@/db/schema';
 import { RefundExceedsRemainingError } from '@/lib/money/errors';
-import { prisma } from '@/lib/prisma';
 import { refundLateSettlement } from './trip';
 
 /** Registrations one round may attempt. Bounded so a backlog drains over rounds, not in one request. */
@@ -23,9 +24,9 @@ export interface RefundSweepOptions {
   limit?: number;
   /** Injected in tests to make one Registration fail; defaults to refundLateSettlement. */
   refund?: (
-    client: typeof prisma,
+    client: typeof db,
     params: { registrationId: string; now?: Date },
-  ) => Promise<{ refund: Refund | null }>;
+  ) => Promise<{ refund: typeof refundTable.$inferSelect | null }>;
 }
 
 /**
@@ -62,7 +63,7 @@ export async function sweepStuckLateSettlementRefunds(
 ): Promise<RefundSweepResult> {
   const { limit = REFUND_SWEEP_LIMIT, refund = refundLateSettlement } = options;
 
-  const candidates = await prisma.$queryRaw<Array<{ registrationId: string; paymentId: string }>>`
+  const { rows: candidates } = await db.execute<{ registrationId: string; paymentId: string }>(sql`
     SELECT r.id AS "registrationId", p.id AS "paymentId"
     FROM "Registration" r
     JOIN "Payment" p ON p."registrationId" = r.id
@@ -80,7 +81,7 @@ export async function sweepStuckLateSettlementRefunds(
       )
     ORDER BY p."refundSweepFailedAt" ASC NULLS FIRST, r."updatedAt" ASC, r.id ASC
     LIMIT ${limit}
-  `;
+  `);
 
   const result: RefundSweepResult = {
     consideredCount: candidates.length,
@@ -93,7 +94,7 @@ export async function sweepStuckLateSettlementRefunds(
   for (const candidate of candidates) {
     result.attemptedCount++;
     try {
-      const { refund: created } = await refund(prisma, { registrationId: candidate.registrationId, now });
+      const { refund: created } = await refund(db, { registrationId: candidate.registrationId, now });
       if (created) result.refundedCount++;
       else result.skippedCount++;
     } catch (err) {
@@ -108,7 +109,7 @@ export async function sweepStuckLateSettlementRefunds(
         err instanceof Error ? err.name : 'unknown error',
       );
       try {
-        await prisma.payment.update({ where: { id: candidate.paymentId }, data: { refundSweepFailedAt: now } });
+        await db.update(paymentTable).set({ refundSweepFailedAt: now }).where(eq(paymentTable.id, candidate.paymentId));
       } catch {
         // Rotation is best effort; the failure itself is already logged.
       }

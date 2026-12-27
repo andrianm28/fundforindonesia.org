@@ -550,7 +550,7 @@ describe.skipIf(!DATABASE_URL)('payment event paid after expiry -- against real 
 
   it('records a charge that has no Payment for an Admin to reconcile', async () => {
     const { recordChargeWriteFailure } = await import('@/lib/money/payment-reconciliation');
-    await recordChargeWriteFailure(prisma, {
+    await recordChargeWriteFailure((await import('@/db')).db, {
       provider: 'mock',
       providerRef: 'reg-orphan-1',
       subjectType: 'registration',

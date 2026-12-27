@@ -12,10 +12,14 @@ import {
 // mocks, one row as `create` and a list as `createMany`, without the createdAt
 // stamp (the columns are proven on a real Postgres in the webhook tests).
 vi.mock('@/db', async () => {
-  const db = {
+  const { payoutDb } = await import('../../tests/support/payout-db-mock');
+  const { prisma } = await import('@/lib/prisma');
+  const db: Record<string, unknown> = {
+    // notifyCampaignUpdate reads its donors, then writes their rows in one transaction.
+    ...(payoutDb(prisma) as object),
+    transaction: async (run: (tx: unknown) => unknown) => run(db),
     insert: () => ({
       values: async (values: Record<string, unknown> | Record<string, unknown>[]) => {
-        const { prisma } = await import('@/lib/prisma');
         const strip = ({ createdAt, ...row }: Record<string, unknown>) => {
           expect(createdAt).toBeInstanceOf(Date);
           return row;
@@ -275,7 +279,7 @@ describe('notifications', () => {
     it('tells a registered donor their refund has been transferred, using the client it is given', async () => {
       const create = vi.fn().mockResolvedValue({});
 
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: 'donor-1',
         campaignId: 'campaign-1',
         amount: 50_000,
@@ -290,7 +294,7 @@ describe('notifications', () => {
 
     it('creates nothing for a guest or anonymised donor', async () => {
       const create = vi.fn();
-      await notifyRefundCompleted({ notification: { create } } as never, {
+      await notifyRefundCompleted({ insert: () => ({ values: (data: unknown) => create({ data }) }) } as never, {
         donorId: null,
         campaignId: 'campaign-1',
         amount: 50_000,

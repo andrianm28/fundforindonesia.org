@@ -13,7 +13,6 @@ import {
 } from '@/db/schema';
 import type { MerchantEntity } from '@/lib/payments/merchant';
 import { readDonationGuestEmail, readUserEmail } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
 import { PaymentStatus } from '@/generated/prisma/client';
 import {
   getPaymentProvider,
@@ -741,7 +740,7 @@ export async function handleProviderWebhook(
             // thrown: the settlement already committed and this webhook
             // must still answer 200 to the provider.
             try {
-              await refundLateSettlement(prisma, { registrationId: registration!.id });
+              await refundLateSettlement(db, { registrationId: registration!.id });
             } catch (err) {
               console.error(
                 `[webhooks/${providerParam}] event ${event.providerEventId}: failed to auto-refund payment ${payment.id} for ${settled.registrationOutcome} registration ${registration!.id}: ${sanitizeError(err)}`,

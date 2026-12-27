@@ -239,7 +239,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const { registration } = await holdRegistration(db, { tripId, batchId, volunteerId: a });
     await expect(holdRegistration(db, { tripId, batchId, volunteerId: b })).rejects.toBeInstanceOf(BatchFullError);
 
-    await cancelRegistration(prisma, { registrationId: registration.id, actor: { userId: a } });
+    await cancelRegistration(db, { registrationId: registration.id, actor: { userId: a } });
 
     await expect(holdRegistration(db, { tripId, batchId, volunteerId: b })).resolves.toBeTruthy();
   });
@@ -269,7 +269,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const { volunteerId, registrationId, paymentId } = await paidRegistration(30);
 
     const results = await Promise.allSettled(
-      Array.from({ length: 4 }, () => cancelRegistration(prisma, { registrationId, actor: { userId: volunteerId } })),
+      Array.from({ length: 4 }, () => cancelRegistration(db, { registrationId, actor: { userId: volunteerId } })),
     );
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
@@ -284,11 +284,11 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
   it('refunds half 5 days out, and writes no Refund inside the no-refund window', async () => {
     const half = await paidRegistration(5);
-    await cancelRegistration(prisma, { registrationId: half.registrationId, actor: { userId: half.volunteerId } });
+    await cancelRegistration(db, { registrationId: half.registrationId, actor: { userId: half.volunteerId } });
     expect((await prisma.refund.findMany({ where: { paymentId: half.paymentId } })).map((r) => r.amount)).toEqual([250_000]);
 
     const none = await paidRegistration(2);
-    await cancelRegistration(prisma, { registrationId: none.registrationId, actor: { userId: none.volunteerId } });
+    await cancelRegistration(db, { registrationId: none.registrationId, actor: { userId: none.volunteerId } });
     expect(await prisma.refund.count({ where: { paymentId: none.paymentId } })).toBe(0);
   });
 
@@ -330,7 +330,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
     const { outcome } = await settle(h.registrationId, h.paymentId);
     expect(outcome).toBe('lapsed');
-    await refundLateSettlement(prisma, { registrationId: h.registrationId });
+    await refundLateSettlement(db, { registrationId: h.registrationId });
 
     expect((await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status).toBe('EXPIRED');
     const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -345,7 +345,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
         completeBatch(db, { tripId: h.tripId, batchId: h.batchId, actor: h.actor as never, attendedRegistrationIds: [] }),
         settle(h.registrationId, h.paymentId),
       ]);
-      if (settled.outcome !== 'confirmed') await refundLateSettlement(prisma, { registrationId: h.registrationId });
+      if (settled.outcome !== 'confirmed') await refundLateSettlement(db, { registrationId: h.registrationId });
 
       const status = (await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status;
       const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -402,7 +402,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
     const settled = await settling;
 
     expect(settled.outcome).toBe('lapsed');
-    await refundLateSettlement(prisma, { registrationId: h.registrationId });
+    await refundLateSettlement(db, { registrationId: h.registrationId });
     expect((await prisma.registration.findUniqueOrThrow({ where: { id: h.registrationId } })).status).toBe('EXPIRED');
     expect(await prisma.registration.count({ where: { batchId: h.batchId, status: 'CONFIRMED' } })).toBe(0);
     const refunds = await prisma.refund.findMany({ where: { paymentId: h.paymentId } });
@@ -581,7 +581,7 @@ describe.skipIf(!DATABASE_URL)('Volunteer Registration concurrency -- against re
 
       const [edit, cancel] = await Promise.allSettled([
         editBatch(db, { tripId, batchId, actor, edits: { maxQuota: 4 } }),
-        cancelBatch(prisma, { tripId, batchId, actor }),
+        cancelBatch(db, { tripId, batchId, actor }),
       ]);
 
       expect(cancel.status).toBe('fulfilled');

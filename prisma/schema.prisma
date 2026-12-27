@@ -1912,8 +1912,8 @@ model Payment {
   /// (chargeDonation and the Trip Fee registration route) and never changed:
   /// the mode has to be on the row and not read from the environment. Beta
   /// rows are excluded PERMANENTLY from real figures (nothing is deleted at
-  /// go-live): read only through countedPaymentWhere
-  /// (src/lib/money/counted-payment.ts), which keeps them out of the public
+  /// go-live): read only through the predicates of
+  /// src/lib/money/counted-payment.ts, which keep them out of the public
   /// totals and the reconciliation report (ticket rilis-1-benda/92).
   sandbox        Boolean        @default(false)
   status         PaymentStatus  @default(PENDING)

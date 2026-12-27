@@ -2,7 +2,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent (bagian A di PR #367, bagian B di PR penerusnya)
+**Status:** done (#367, 7255d9c; #368, 2037f5b)
 
 Dipecah dua supaya tiap PR bisa ditinjau utuh:
 

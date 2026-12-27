@@ -3,14 +3,18 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: { escrowHoldSetting: { findMany: vi.fn() } },
+vi.mock('@/db', () => ({
+  db: {
+    query: {
+      escrowHoldSetting: { findMany: vi.fn() },
+    },
+  },
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import AdminEscrowHoldPage from './page';
 
 afterEach(() => {
@@ -25,14 +29,14 @@ function row(over: Record<string, unknown>) {
     category: null,
     days: 7,
     setById: 'a1',
-    setBy: { name: 'Admin Satu' },
+    user: { name: 'Admin Satu' },
     setAt: new Date('2026-10-01T03:00:00.000Z'),
     ...over,
   };
 }
 
 function givenRows(rows: unknown[]) {
-  vi.mocked(prisma.escrowHoldSetting.findMany).mockResolvedValue(rows as never);
+  vi.mocked(db.query.escrowHoldSetting.findMany).mockResolvedValue(rows as never);
 }
 
 describe('AdminEscrowHoldPage', () => {
@@ -47,7 +51,7 @@ describe('AdminEscrowHoldPage', () => {
 
   it('shows the newest row per key as in force, with its actor, and all rows in the history', async () => {
     givenRows([
-      row({ id: 'n', days: 10, setBy: { name: 'Admin Dua' }, setAt: new Date('2026-10-05T03:00:00.000Z') }),
+      row({ id: 'n', days: 10, user: { name: 'Admin Dua' }, setAt: new Date('2026-10-05T03:00:00.000Z') }),
       row({ id: 'c', scope: 'CATEGORY', category: 'bencana', days: 3 }),
       row({ id: 'o', days: 14, setAt: new Date('2026-10-02T03:00:00.000Z') }),
     ]);

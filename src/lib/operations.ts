@@ -1,6 +1,5 @@
 import { z } from "zod";
-import type { PrismaClient } from "@/generated/prisma/client";
-import { isDrizzle, type DrizzleReader } from "@/db/reader";
+import type { DrizzleReader } from "@/db/reader";
 import { MAX_DONATION_AMOUNT, MIN_DONATION_AMOUNT } from "@/lib/donations";
 import { formatRupiah } from "@/lib/utils/currency";
 
@@ -163,13 +162,9 @@ export class OperationsCorruptError extends Error {
   }
 }
 
-/** Drizzle for the public readers and the panel; Prisma for the money routes and transactions tickets 06-07 still move. */
-export type OperationsDb = PrismaSettingDb | DrizzleReader;
-
-type PrismaSettingDb = Pick<PrismaClient, "siteSetting">;
+export type OperationsDb = DrizzleReader;
 
 async function operationsRow(db: OperationsDb): Promise<{ value: unknown; updatedAt: Date } | null> {
-  if (!isDrizzle(db)) return db.siteSetting.findUnique({ where: { key: OPERATIONS_KEY } });
   return (await db.query.siteSetting.findFirst({ where: (row, { eq }) => eq(row.key, OPERATIONS_KEY) })) ?? null;
 }
 

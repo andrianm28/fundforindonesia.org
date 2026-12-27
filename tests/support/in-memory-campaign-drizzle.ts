@@ -108,6 +108,17 @@ function predicate(where: SQL | undefined): (scope: Scope) => boolean {
       expect('null');
       return (scope) => (left(scope) ?? null) === null !== negated;
     }
+    if (op === 'not') {
+      expect('in');
+      expect('(');
+      const list = [operand()];
+      while (peek() === ',') {
+        take();
+        list.push(operand());
+      }
+      expect(')');
+      return (scope) => !list.some((item) => compare('=', left(scope), item(scope)));
+    }
     if (op === 'in') {
       expect('(');
       const list = [operand()];
@@ -161,8 +172,11 @@ function project(scope: Scope, from: string, fields: Fields | undefined, matched
   return Object.fromEntries(
     Object.entries(fields).map(([key, field]) => {
       if (is(field, Column)) return [key, scope[getTableName(field.table)]?.[field.name] ?? null];
-      // A nested selection, such as `campaign: { id, title }`.
-      if (isSelection(field)) return [key, project(scope, from, field, matched)];
+      // A nested selection, such as `campaign: { id, title }`; a LEFT JOIN that matched nothing is null.
+      if (isSelection(field)) {
+        const nested = project(scope, from, field, matched);
+        return [key, Object.values(nested).every((value) => value === null) ? null : nested];
+      }
       // The only expression a lifecycle statement selects is count().
       return [key, matched];
     }),

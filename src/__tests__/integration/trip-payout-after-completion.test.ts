@@ -224,9 +224,9 @@ describe.skipIf(!DATABASE_URL)('Trip Fee Payout only from COMPLETED Batches -- a
   }
 
   const cancel = (t: { tripId: string; fundraiserId: string }, batchId: string) =>
-    cancelBatch(prisma, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] } });
+    cancelBatch(db, { tripId: t.tripId, batchId, actor: { userId: t.fundraiserId, assignments: [] } });
 
-  const balanceOf = (tripId: string) => prisma.$transaction((tx) => tripBalance(tx, tripId));
+  const balanceOf = (tripId: string) => db.transaction((tx) => tripBalance(tx, tripId));
   const withdrawableOf = (tripId: string) => db.transaction((tx) => tripWithdrawableBalance(tx, tripId));
 
   it('refuses a Payout before the Batch is COMPLETED and allows it after, for the same amount', async () => {

@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@/db";
-import { isDrizzle, type DrizzleReader, type DrizzleTransaction } from "@/db/reader";
+import type { DrizzleReader, DrizzleTransaction } from "@/db/reader";
 import { campaign as campaignTable, volunteerTrip as volunteerTripTable } from "@/db/schema";
 import {
   Assignment,
@@ -8,7 +8,6 @@ import {
   StatusChangeCapacity,
   VolunteerTripStatus,
   type Kind,
-  type Prisma,
 } from "@/generated/prisma/client";
 import {
   CampaignLifecycleError,
@@ -326,45 +325,18 @@ function tripState(
  * exists; what that means is the caller's to decide.
  */
 export async function lockAndLoad(
-  tx: Prisma.TransactionClient | DrizzleTransaction,
+  tx: DrizzleTransaction,
   subject: LedgerSubject,
   now: Date
 ): Promise<SubjectState | null> {
-  if (isDrizzle(tx)) {
-    const writer = tx as DrizzleTransaction;
-    return subject.type === "campaign"
-      ? lockAndLoadCampaignDrizzle(writer, subject.campaignId, now)
-      : lockAndLoadTripDrizzle(writer, subject.tripId);
-  }
-  if (subject.type === "campaign") {
-    const id = subject.campaignId;
-    await tx.$queryRaw`SELECT id FROM "Campaign" WHERE id = ${id} FOR UPDATE`;
-    const campaign = await tx.campaign.findUnique({
-      where: { id },
-      select: {
-        creatorId: true,
-        isDemo: true,
-        lifecycleStatus: true,
-        deadline: true,
-        kind: true,
-        collectingEntityId: true,
-        rejectionFinal: true,
-      },
-    });
-    return campaign && campaignState(id, campaign, now);
-  }
-  const id = subject.tripId;
-  await tx.$queryRaw`SELECT id FROM "VolunteerTrip" WHERE id = ${id} FOR UPDATE`;
-  const trip = await tx.volunteerTrip.findUnique({
-    where: { id },
-    select: { fundraiserId: true, status: true },
-  });
-  return trip ? tripState(id, trip) : null;
+  return subject.type === "campaign"
+    ? lockAndLoadCampaignDrizzle(tx, subject.campaignId, now)
+    : lockAndLoadTripDrizzle(tx, subject.tripId);
 }
 
 /**
- * The Drizzle twin of `lockAndLoad` for a Campaign, for the lifecycle
- * commands and the content edit: the same row lock first, then the same read.
+ * `lockAndLoad` for a Campaign, for the lifecycle commands and the content
+ * edit: the row lock first, then the read.
  */
 export async function lockAndLoadCampaignDrizzle(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
@@ -387,7 +359,7 @@ export async function lockAndLoadCampaignDrizzle(
   return campaign ? campaignState(id, campaign, now) : null;
 }
 
-/** The Drizzle twin of `lockAndLoad` for a Volunteer Trip: the same row lock first, then the same read. */
+/** `lockAndLoad` for a Volunteer Trip: the row lock first, then the read. */
 export async function lockAndLoadTripDrizzle(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
   id: string

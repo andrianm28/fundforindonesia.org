@@ -197,7 +197,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
           escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
         },
       });
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.paymentSettledLegs({
@@ -223,7 +223,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
   }
 
   const balances = (campaignId: string) =>
-    prisma.$transaction(async (tx) => ({
+    reads.db.transaction(async (tx) => ({
       live: await ledger.campaignBalance(tx, campaignId, false),
       test: await ledger.campaignBalance(tx, campaignId, true),
       liveEscrow: await ledger.escrowBalance(tx, campaignId, false),
@@ -352,7 +352,7 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
     const refundApprover = await makeUser();
     const refundCompleter = await makeUser();
     const refundAmount = 100_000;
-    const refund = await prisma.$transaction((tx) =>
+    const refund = await reads.db.transaction((tx) =>
       refunds.createRefund(tx, {
         subject: world.subject,
         paymentId: world.beta,
@@ -362,14 +362,14 @@ describe.skipIf(!DATABASE_URL)('Ledger per mode -- against real Postgres (ticket
       }),
     );
     expect(refund.sandbox).toBe(true);
-    await refunds.approveRefund(prisma, {
+    await refunds.approveRefund(reads.db, {
       refundId: refund.id,
       approvedById: refundApprover,
       donorBankCode: 'BCA',
       donorAccountName: 'Donor Uji',
       donorAccountNumber: '1234567890',
     });
-    await refunds.completeRefund(prisma, {
+    await refunds.completeRefund(reads.db, {
       refundId: refund.id,
       completedById: refundCompleter,
       proofReference: 'SIM-REFUND-1',

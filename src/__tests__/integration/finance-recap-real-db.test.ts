@@ -172,7 +172,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
           escrowReleaseAt: new Date(Date.now() - MS_PER_DAY),
         },
       });
-      await prisma.$transaction((tx) =>
+      await reads.db.transaction((tx) =>
         ledger.postTransaction(
           tx,
           ledger.paymentSettledLegs({
@@ -205,11 +205,11 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
 
     for (const amount of [REFUND_APPROVED, REFUND_PENDING]) {
       const requestedById = await makeUser();
-      const refund = await prisma.$transaction((tx) =>
+      const refund = await reads.db.transaction((tx) =>
         refunds.createRefund(tx, { subject, paymentId: live, amount, reason: refunds.CLOSED_CAMPAIGN_REFUND_REASON, requestedById }),
       );
       if (amount === REFUND_APPROVED) {
-        await refunds.approveRefund(prisma, {
+        await refunds.approveRefund(reads.db, {
           refundId: refund.id,
           approvedById: await makeUser(),
           donorBankCode: 'BCA',
@@ -299,13 +299,13 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     const payment = await prisma.payment.findFirstOrThrow({ where: { donation: { campaignId: a.campaignId }, sandbox: false } });
     const approve = async (amount: number) => {
       const requestedById = await makeUser();
-      const refund = await prisma.$transaction((tx) =>
+      const refund = await reads.db.transaction((tx) =>
         refunds.createRefund(tx, { subject, paymentId: payment.id, amount, reason: refunds.CLOSED_CAMPAIGN_REFUND_REASON, requestedById }),
       );
       return { refund, requestedById };
     };
     const approveIt = async (refundId: string) =>
-      refunds.approveRefund(prisma, {
+      refunds.approveRefund(reads.db, {
         refundId,
         approvedById: await makeUser(),
         donorBankCode: 'BCA',
@@ -316,11 +316,11 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     // Seed already holds one approved (100_000) and one pending (20_000) Refund.
     const failed = await approve(30_000);
     await approveIt(failed.refund.id);
-    await refunds.failRefund(prisma, { refundId: failed.refund.id, failedById: await makeUser(), reason: 'transfer gagal' });
+    await refunds.failRefund(reads.db, { refundId: failed.refund.id, failedById: await makeUser(), reason: 'transfer gagal' });
 
     const paid = await approve(10_000);
     await approveIt(paid.refund.id);
-    await refunds.completeRefund(prisma, {
+    await refunds.completeRefund(reads.db, {
       refundId: paid.refund.id,
       completedById: await makeUser(),
       proofReference: 'REF-1',
@@ -329,7 +329,7 @@ describe.skipIf(!DATABASE_URL)('Finance recap -- against real Postgres (ticket 7
     });
 
     const rejected = await approve(5_000);
-    await refunds.rejectRefund(prisma, { refundId: rejected.refund.id, rejectedById: await makeUser(), reason: 'uji' });
+    await refunds.rejectRefund(reads.db, { refundId: rejected.refund.id, rejectedById: await makeUser(), reason: 'uji' });
 
     const program = await prisma.program.create({
       data: {

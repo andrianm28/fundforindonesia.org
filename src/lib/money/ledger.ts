@@ -1,10 +1,9 @@
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, sum } from 'drizzle-orm';
 import { isUniqueViolation } from '@/db/errors';
-import { isDrizzle, type DrizzleReader, type DrizzleTransaction } from '@/db/reader';
+import type { DrizzleReader, DrizzleTransaction } from '@/db/reader';
 import { ledgerEntry } from '@/db/schema';
-import type { LedgerAccount, LedgerDirection, Prisma } from '@/generated/prisma/client';
-import { isPrismaUniqueConstraintViolation } from '@/lib/prisma-errors';
+import type { LedgerAccount, LedgerDirection } from '@/generated/prisma/client';
 import { MERCHANT_ENTITIES, type MerchantEntity } from '@/lib/payments/merchant';
 
 /**
@@ -194,23 +193,6 @@ export class DuplicateLedgerTransactionError extends Error {
 }
 
 /**
- * Prisma's unique-constraint violation (P2002) is matched on the code alone,
- * deliberately. The only unique constraint a createMany of ledger legs can
- * reach is the claim index (`LedgerEntry_transactionId_claim_key`, WHERE
- * "legIndex" = 0): the primary key is a cuid default this code never supplies,
- * and no other unique index exists on the table. So P2002 here can only mean
- * the transactionId is already claimed.
- *
- * Matching the index name instead would narrow the guarantee to a shape that
- * moves: against a real database (see the migration test, which runs this
- * against Postgres) Prisma 7 over the pg driver adapter reports the constraint
- * at `meta.driverAdapterError.cause.constraint.index` and puts no `target` or
- * `field_name` in `meta` at all. `code` is the one part that is the same
- * whatever a driver adapter decides to include, and the one part Prisma
- * documents.
- */
-
-/**
  * Accounts that only make sense against a specific subject (a campaign or a
  * trip).
  *
@@ -346,7 +328,7 @@ function assertBalanced(legs: LedgerLeg[]): void {
  * no-op the read-then-write used to be.
  */
 export async function postTransaction(
-  tx: Prisma.TransactionClient | DrizzleTransaction,
+  tx: DrizzleTransaction,
   legs: LedgerLeg[],
   options: PostOptions,
 ): Promise<string> {
@@ -390,19 +372,17 @@ export async function postTransaction(
   }));
 
   try {
-    if (isDrizzle(tx)) {
-      // Prisma stamps createdAt in the client, one value for the whole insert.
-      const createdAt = new Date();
-      await (tx as DrizzleTransaction).insert(ledgerEntry).values(rows.map((row) => ({ ...row, createdAt })));
-    } else {
-      await tx.ledgerEntry.createMany({ data: rows });
-    }
+    // One createdAt for the whole journal, stamped here rather than by the database.
+    const createdAt = new Date();
+    await tx.insert(ledgerEntry).values(rows.map((row) => ({ ...row, createdAt })));
   } catch (err) {
     // Postgres has put this transaction into an aborted state by now, so
     // there is nothing to do here but name what happened: the caller has to
     // roll its own transaction back, and it needs to know this was a
     // duplicate rather than a failure worth retrying.
-    if (isPrismaUniqueConstraintViolation(err) || isUniqueViolation(err)) {
+    // The only unique constraint ledger legs can reach is the claim index
+    // (LedgerEntry_transactionId_claim_key, WHERE "legIndex" = 0).
+    if (isUniqueViolation(err)) {
       throw new DuplicateLedgerTransactionError(transactionId);
     }
     throw err;
@@ -432,10 +412,10 @@ export async function postTransaction(
  */
 type AccountNormal = 'credit' | 'debit';
 
-/** The database or a transaction, in either client. */
-type LedgerReader = Prisma.TransactionClient | DrizzleReader;
+/** The database or a transaction. */
+type LedgerReader = DrizzleReader;
 
-/** The equalities a balance is read under; an id left undefined filters nothing, in both clients. */
+/** The equalities a balance is read under; an id left undefined filters nothing. */
 type AccountFilter = {
   account: LedgerAccount;
   campaignId?: string;
@@ -449,10 +429,6 @@ async function directionTotals(
   tx: LedgerReader,
   where: AccountFilter,
 ): Promise<Array<{ direction: LedgerDirection; amount: number }>> {
-  if (!isDrizzle(tx)) {
-    const rows = await tx.ledgerEntry.groupBy({ by: ['direction'], where, _sum: { amount: true } });
-    return rows.map((row) => ({ direction: row.direction, amount: row._sum.amount ?? 0 }));
-  }
   const conditions = Object.entries(where)
     .filter(([, value]) => value !== undefined)
     .map(([column, value]) => eq(ledgerEntry[column as keyof AccountFilter], value as never));

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Assignment } from '@/generated/prisma/client';
 import { getServerSession } from '@/lib/auth';
 import { hasAssignment } from '@/lib/withAssignmentCheck';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { setEscrowHoldSetting, escrowHoldErrorToHttp } from '@/lib/money/escrow-hold-config';
 
 /**
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   const body = parsed as Record<string, unknown>;
 
   try {
-    const setting = await setEscrowHoldSetting(prisma, {
+    const setting = await setEscrowHoldSetting(db, {
       scope: body.scope as never,
       category: typeof body.category === 'string' ? body.category : undefined,
       days: body.days as number,

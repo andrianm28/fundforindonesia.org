@@ -1,6 +1,8 @@
-import type { PrismaClient, Refund } from '@/generated/prisma/client';
+import { and, count, eq, inArray, sql } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { campaign as campaignTable, donation as donationTable, payment as paymentTable, payout as payoutTable, refund as refundTable } from '@/db/schema';
 import { lockAndLoad } from '@/lib/subject-guard';
-import { createRefund } from './refunds';
+import { createRefund, refundTransaction } from './refunds';
 import { PaymentNotPaidError, RefundReasonInvalidError } from './errors';
 import { readDonorRefundConfig } from './donor-refund-config';
 import { DonorRefundDisabledError, DonorRefundNotEligibleError, DonorRefundTooManyOpenError } from './donor-refund-errors';
@@ -52,7 +54,7 @@ const OPEN_REFUND_STATUSES = ['REQUESTED', 'AWAITING_DONOR_DETAILS', 'APPROVED',
 const MAX_REASON_LENGTH = 500;
 
 export async function requestDonorRefund(
-  prisma: PrismaClient,
+  db: Database,
   params: {
     donorId: string;
     donationId: string;
@@ -62,7 +64,7 @@ export async function requestDonorRefund(
     now?: Date;
     env?: Record<string, string | undefined>;
   },
-): Promise<Refund> {
+): Promise<typeof refundTable.$inferSelect> {
   const { donorId, donationId, amount } = params;
   const now = params.now ?? new Date();
 
@@ -76,29 +78,32 @@ export async function requestDonorRefund(
   }
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new DonorRefundNotEligibleError('AMOUNT_INVALID');
 
-  return prisma.$transaction(async (tx) => {
+  return refundTransaction(db, async (tx) => {
     // Serialises one Donor's requests, which sit on different Campaign locks,
     // so the open-request count below cannot be passed by two at once. Nothing
     // else takes this lock, so it cannot join a cycle.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`donor-refund:${donorId}`}))`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`donor-refund:${donorId}`}))`);
 
-    const donation = await tx.donation.findUnique({
-      where: { id: donationId },
-      select: {
-        donorId: true,
-        campaignId: true,
-        campaign: { select: { kind: true } },
-        payments: { where: { status: 'PAID' }, select: { id: true, settledAt: true } },
-      },
-    });
+    const [donation] = await tx
+      .select({
+        donorId: donationTable.donorId,
+        campaignId: donationTable.campaignId,
+        kind: campaignTable.kind,
+      })
+      .from(donationTable)
+      .innerJoin(campaignTable, eq(campaignTable.id, donationTable.campaignId))
+      .where(eq(donationTable.id, donationId));
     // Somebody else's Donation, a guest Donation (donorId null) and a missing
     // one all answer alike, so the id says nothing about who owns it.
     if (!donation || donation.donorId !== donorId) throw new DonorRefundNotEligibleError('NOT_OWNER');
 
-    const payment = donation.payments[0];
+    const [payment] = await tx
+      .select({ id: paymentTable.id, settledAt: paymentTable.settledAt })
+      .from(paymentTable)
+      .where(and(eq(paymentTable.donationId, donationId), eq(paymentTable.status, 'PAID')));
     if (!payment) throw new PaymentNotPaidError(donationId, 'not PAID');
 
-    const cap = config.maxAmountByKind[donation.campaign.kind];
+    const cap = config.maxAmountByKind[donation.kind];
     if (cap === undefined) throw new DonorRefundNotEligibleError('KIND_NOT_ALLOWED');
     if (amount > cap) throw new DonorRefundNotEligibleError('AMOUNT_OVER_LIMIT');
 
@@ -113,14 +118,16 @@ export async function requestDonorRefund(
     // Payout approval running at the same time.
     await lockAndLoad(tx, subject, now);
 
-    const payoutsThatDrew = await tx.payout.count({
-      where: { campaignId: donation.campaignId, status: { in: [...PAYOUTS_THAT_DREW] } },
-    });
+    const [{ total: payoutsThatDrew } = { total: 0 }] = await tx
+      .select({ total: count() })
+      .from(payoutTable)
+      .where(and(eq(payoutTable.campaignId, donation.campaignId), inArray(payoutTable.status, [...PAYOUTS_THAT_DREW])));
     if (payoutsThatDrew > 0) throw new DonorRefundNotEligibleError('PAYOUT_ALREADY_DREW');
 
-    const open = await tx.refund.count({
-      where: { requestedById: donorId, status: { in: [...OPEN_REFUND_STATUSES] } },
-    });
+    const [{ total: open } = { total: 0 }] = await tx
+      .select({ total: count() })
+      .from(refundTable)
+      .where(and(eq(refundTable.requestedById, donorId), inArray(refundTable.status, [...OPEN_REFUND_STATUSES])));
     if (open >= config.maxOpenPerDonor) throw new DonorRefundTooManyOpenError();
 
     return createRefund(tx, { subject, paymentId: payment.id, amount, reason, requestedById: donorId });

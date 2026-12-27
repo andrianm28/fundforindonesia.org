@@ -259,7 +259,7 @@ describe.skipIf(!TEST_DATABASE_URL)('Payout rules -- against real Postgres', () 
       const holder = await world.pool.connect();
       await holder.query('BEGIN');
       await holder.query('SELECT id FROM "Campaign" FOR UPDATE');
-      const refund = prisma.$transaction((tx) =>
+      const refund = world.db.transaction((tx) =>
         refunds.createRefund(tx, {
           subject: { type: 'campaign', campaignId: 'camp' }, paymentId: 'pay', amount: 500_000, reason: 'salah transfer',
           requestedById: 'admin1',

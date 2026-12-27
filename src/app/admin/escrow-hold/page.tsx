@@ -1,4 +1,6 @@
-import { prisma } from '@/lib/prisma';
+import { desc } from 'drizzle-orm';
+import { db } from '@/db';
+import { escrowHoldSetting } from '@/db/schema';
 import { AdminEscrowHoldForm } from '@/components/admin/AdminEscrowHoldForm';
 import { ESCROW_HOLD_DAYS } from '@/lib/money/escrow';
 import { MAX_ESCROW_HOLD_DAYS, MIN_ESCROW_HOLD_DAYS } from '@/lib/money/escrow-hold-config';
@@ -26,9 +28,9 @@ function formatWhen(at: Date): string {
 
 export default async function AdminEscrowHoldPage() {
   await requireAssignmentPage(Assignment.ADMIN);
-  const rows = await prisma.escrowHoldSetting.findMany({
-    orderBy: { setAt: 'desc' },
-    include: { setBy: { select: { name: true } } },
+  const rows = await db.query.escrowHoldSetting.findMany({
+    orderBy: desc(escrowHoldSetting.setAt),
+    with: { user: { columns: { name: true } } },
   });
 
   // First row met per key, in newest-first order, is the one in force.
@@ -41,8 +43,8 @@ export default async function AdminEscrowHoldPage() {
   const th = 'px-3 py-2 text-left text-xs font-semibold text-gray-500';
   const td = 'px-3 py-2 text-sm text-gray-800';
 
-  function changedBy(row: { setBy?: { name: string } | null; setAt: Date }) {
-    return `${row.setBy?.name ?? 'Admin'}, ${formatWhen(row.setAt)}`;
+  function changedBy(row: { user?: { name: string } | null; setAt: Date }) {
+    return `${row.user?.name ?? 'Admin'}, ${formatWhen(row.setAt)}`;
   }
 
   return (
@@ -125,7 +127,7 @@ export default async function AdminEscrowHoldPage() {
                     <td className={td}>{formatWhen(row.setAt)}</td>
                     <td className={td}>{row.scope === 'DEFAULT' ? 'Default' : `Category ${row.category}`}</td>
                     <td className={td}>{row.days} hari</td>
-                    <td className={td}>{row.setBy?.name ?? 'Admin'}</td>
+                    <td className={td}>{row.user?.name ?? 'Admin'}</td>
                   </tr>
                 ))}
               </tbody>

@@ -21,7 +21,7 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 // The handler reaches the database through Drizzle; hand each statement to the
-// mocks above. Only the late-settlement refund still takes the Prisma client.
+// mocks above.
 const webhookDbs = vi.hoisted(() => ({ current: undefined as undefined | { on: (tx: object) => unknown } }));
 vi.mock('@/db', async () => {
   const { prisma } = await import('@/lib/prisma');
@@ -1639,7 +1639,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockNotificationCreate).not.toHaveBeenCalled();
     expect(emailRegistrationConfirmed).not.toHaveBeenCalled();
     expect(mockRefundLateSettlement).toHaveBeenCalledTimes(1);
-    expect(mockRefundLateSettlement).toHaveBeenCalledWith(prisma, { registrationId: 'registration-1' });
+    expect(mockRefundLateSettlement).toHaveBeenCalledWith(db, { registrationId: 'registration-1' });
     expect(order).toEqual(['settlement committed', 'late-settlement refund']);
     expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('auto-refunding'));
 
@@ -1683,7 +1683,7 @@ describe('POST /api/webhooks/[provider] -- registration-linked (Trip Fee) paymen
     expect(mockNotificationCreate).not.toHaveBeenCalled();
     // In its own transaction, after the settlement's, never nested in it.
     expect(mockRefundLateSettlement).toHaveBeenCalledTimes(1);
-    expect(mockRefundLateSettlement).toHaveBeenCalledWith(prisma, { registrationId: 'registration-1' });
+    expect(mockRefundLateSettlement).toHaveBeenCalledWith(db, { registrationId: 'registration-1' });
     expect(order).toEqual(['settlement committed', 'late-settlement refund']);
     consoleErrorSpy.mockRestore();
   });
