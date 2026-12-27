@@ -1,4 +1,5 @@
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { receiptByToken } from '@/db/receipt-read';
 import { notFound } from 'next/navigation';
 import { ReceiptView } from '@/components/receipt/ReceiptView';
 import { receiptNeedsBetaNotice } from '@/lib/money/counted-payment';
@@ -19,20 +20,7 @@ interface ReceiptPageProps {
 export default async function ReceiptPage({ params }: ReceiptPageProps) {
   const { token } = await params;
 
-  const receipt = await prisma.receipt.findUnique({
-    where: { token },
-    include: {
-      donation: {
-        include: {
-          campaign: { include: { collectingEntity: true } },
-          donor: { select: { id: true, name: true } },
-          // Only the beta stamp is read: a Receipt for a beta Payment says so
-          // whatever the marker is now (receiptNeedsBetaNotice).
-          payments: { select: { sandbox: true } },
-        },
-      },
-    },
-  });
+  const receipt = await receiptByToken(db, token);
 
   if (!receipt) {
     notFound();

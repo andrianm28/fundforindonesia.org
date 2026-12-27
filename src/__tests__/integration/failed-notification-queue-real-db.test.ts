@@ -66,6 +66,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
   const databaseName = `failed_notification_queue_${process.pid}`;
   let prisma: PrismaClient;
   let pool: Pool;
+  let appDb: import('@/db').Database;
   let mail: typeof import('@/lib/mail');
   let queue: typeof import('@/lib/failed-notifications');
   let adminId: string;
@@ -95,6 +96,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
     vi.doMock('@/lib/prisma', () => ({ prisma }));
     pool = new Pool({ connectionString: url });
     const db = drizzle({ client: pool, schema: { ...schema, ...relations } });
+    appDb = db as import('@/db').Database;
     vi.doMock('@/db', () => ({ db }));
     mail = await import('@/lib/mail');
     queue = await import('@/lib/failed-notifications');
@@ -692,8 +694,8 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
   });
 
   describe('the webhook review condition', () => {
-    it('selects the same events in Drizzle as in Prisma', async () => {
-      const { webhookEventNeedsReviewCondition, webhookEventNeedsReviewWhere, WEBHOOK_OUTCOME } = await import(
+    it('selects the outcomes that need review and the stale unfinished events, never a resolved one', async () => {
+      const { webhookEventNeedsReviewCondition, WEBHOOK_OUTCOME, WEBHOOK_OUTCOMES_NEEDING_REVIEW } = await import(
         '@/lib/money/payment-reconciliation'
       );
       const stale = new Date(T0.getTime() - HOUR);
@@ -713,15 +715,60 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
         });
       }
 
-      const viaPrisma = await prisma.webhookEvent.findMany({ where: webhookEventNeedsReviewWhere(T0) });
-      const viaDrizzle = await drizzle({ client: pool })
-        .select()
-        .from(schema.webhookEvent)
-        .where(webhookEventNeedsReviewCondition(T0));
+      await prisma.webhookEvent.create({
+        data: {
+          provider: 'sumopod', merchantEntity: 'YAYASAN', providerEventId: 'resolved-mismatch', payload: {},
+          outcome: 'AMOUNT_MISMATCH', receivedAt: T0, processedAt: T0, resolvedAt: T0,
+        },
+      });
 
-      expect(viaDrizzle.map((r) => r.providerEventId).sort()).toEqual(viaPrisma.map((r) => r.providerEventId).sort());
-      expect(viaPrisma.map((r) => r.providerEventId)).toContain('stale-unfinished');
-      expect(viaPrisma.length).toBeLessThan(rows.length);
+      const selected = await appDb.select().from(schema.webhookEvent).where(webhookEventNeedsReviewCondition(T0));
+
+      expect(selected.map((r) => r.providerEventId).sort()).toEqual(
+        [...WEBHOOK_OUTCOMES_NEEDING_REVIEW, 'stale-unfinished'].sort(),
+      );
+    });
+  });
+
+  describe('the reconciliation queue read', () => {
+    it('lists the events and unresolved charge failures oldest first, with these columns only', async () => {
+      const { listReconciliationQueue } = await import('@/lib/money/payment-reconciliation');
+      await prisma.webhookEvent.deleteMany({});
+      await prisma.chargeWriteFailure.deleteMany({});
+      const at = (hours: number) => new Date(T0.getTime() - hours * HOUR);
+      const event = (providerEventId: string, hours: number, outcome: string) =>
+        prisma.webhookEvent.create({
+          data: {
+            provider: 'sumopod', merchantEntity: 'YAYASAN', providerEventId, payload: { secretly: 'kept out' },
+            outcome, receivedAt: at(hours), processedAt: at(hours),
+          },
+        });
+      const newer = await event('newer', 1, 'AMOUNT_MISMATCH');
+      const older = await event('older', 2, 'UNKNOWN_PAYMENT');
+      await event('fine', 3, 'SETTLED');
+      const failure = (providerRef: string, hours: number, resolvedAt: Date | null = null) =>
+        prisma.chargeWriteFailure.create({
+          data: {
+            provider: 'sumopod', providerRef, subjectType: 'donation', subjectId: 'd', amount: 50_000,
+            errorMessage: 'e', createdAt: at(hours), resolvedAt,
+          },
+        });
+      const late = await failure('late', 1);
+      const early = await failure('early', 2);
+      await failure('closed', 3, T0);
+
+      const listed = await listReconciliationQueue(appDb, T0);
+
+      const eventRow = (row: typeof newer) => ({
+        id: row.id, provider: 'sumopod', providerEventId: row.providerEventId, outcome: row.outcome,
+        receivedAt: row.receivedAt, processedAt: row.processedAt,
+      });
+      const failureRow = (row: typeof late) => ({
+        id: row.id, provider: 'sumopod', providerRef: row.providerRef, subjectType: 'donation', amount: 50_000,
+        createdAt: row.createdAt,
+      });
+      expect(listed.webhookEvents).toStrictEqual([eventRow(older), eventRow(newer)]);
+      expect(listed.chargeWriteFailures).toStrictEqual([failureRow(early), failureRow(late)]);
     });
   });
 
@@ -760,21 +807,22 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
       const soon = new Date(T0.getTime() + 5 * MINUTE);
       const later = new Date(T0.getTime() + 16 * MINUTE);
       const close = (now: Date) =>
-        reconciliation.resolveWebhookEvent(prisma, { eventId: event.id, actorId: adminId, note: 'dikirim ulang', now });
+        reconciliation.resolveWebhookEvent(appDb, { eventId: event.id, actorId: adminId, note: 'dikirim ulang', now });
 
-      expect((await reconciliation.listReconciliationQueue(prisma, soon)).webhookEvents).toEqual([]);
+      expect((await reconciliation.listReconciliationQueue(appDb, soon)).webhookEvents).toEqual([]);
       await expect(close(soon)).rejects.toThrow();
 
-      const listed = (await reconciliation.listReconciliationQueue(prisma, later)).webhookEvents;
+      const listed = (await reconciliation.listReconciliationQueue(appDb, later)).webhookEvents;
       expect(listed.map((e) => [e.id, e.outcome])).toEqual([[event.id, null]]);
       await close(later);
-      expect((await reconciliation.listReconciliationQueue(prisma, later)).webhookEvents).toEqual([]);
+      expect((await reconciliation.listReconciliationQueue(appDb, later)).webhookEvents).toEqual([]);
     });
 
     it('records who closed it, when, and the note, and takes it off the queue', async () => {
       const event = await reviewEvent();
+      const other = await reviewEvent();
 
-      await reconciliation.resolveWebhookEvent(prisma, {
+      await reconciliation.resolveWebhookEvent(appDb, {
         eventId: event.id,
         actorId: adminId,
         note: '  Refund penuh di dashboard Sumopod  ',
@@ -787,14 +835,16 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
         resolutionNote: 'Refund penuh di dashboard Sumopod',
         outcome: 'AMOUNT_MISMATCH',
       });
-      expect((await reconciliation.listReconciliationQueue(prisma)).webhookEvents).toEqual([]);
+      const stillOpen = (await reconciliation.listReconciliationQueue(appDb)).webhookEvents.map((e) => e.id);
+      expect(stillOpen).toContain(other.id);
+      expect(stillOpen).not.toContain(event.id);
     });
 
     it('refuses an empty note, an event that needs no review, one already closed, and one that does not exist', async () => {
       const event = await reviewEvent();
       const settled = await reviewEvent('SETTLED');
       const close = (eventId: string, note = 'sudah') =>
-        reconciliation.resolveWebhookEvent(prisma, { eventId, actorId: adminId, note, now: T0 });
+        reconciliation.resolveWebhookEvent(appDb, { eventId, actorId: adminId, note, now: T0 });
 
       await expect(close(event.id, '   ')).rejects.toMatchObject({ code: 'WEBHOOK_RESOLUTION_INVALID' });
       await expect(close(settled.id)).rejects.toMatchObject({ code: 'WEBHOOK_EVENT_NOT_OPEN' });
@@ -807,8 +857,8 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
       const event = await reviewEvent();
 
       const results = await Promise.allSettled([
-        reconciliation.resolveWebhookEvent(prisma, { eventId: event.id, actorId: adminId, note: 'pertama', now: T0 }),
-        reconciliation.resolveWebhookEvent(prisma, { eventId: event.id, actorId: adminId, note: 'kedua', now: T0 }),
+        reconciliation.resolveWebhookEvent(appDb, { eventId: event.id, actorId: adminId, note: 'pertama', now: T0 }),
+        reconciliation.resolveWebhookEvent(appDb, { eventId: event.id, actorId: adminId, note: 'kedua', now: T0 }),
       ]);
 
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);

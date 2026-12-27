@@ -27,7 +27,13 @@ function whereOf(condition: SQL): Args {
   const { sql, params } = dialect.sqlToQuery(condition);
   const value = (n: string) => params[Number(n) - 1];
   const listed = (list: string) => Array.from(list.matchAll(/\$(\d+)/g), (match) => value(match[1]!));
-  const where: Args = {};
+  // Two conditions on one column would silently become the last of them.
+  const where: Args = new Proxy({} as Args, {
+    set: (target, name, asked) => {
+      if (name in target) throw new Error(`two conditions on ${String(name)}: ${sql}`);
+      return Reflect.set(target, name, asked);
+    },
+  });
   const column = '"\\w+"\\."(\\w+)"';
   const read = (pattern: string, take: (...groups: string[]) => void) => {
     rest = rest.replace(new RegExp(pattern, 'g'), (_match, ...groups: string[]) => (take(...groups), ''));
@@ -48,7 +54,7 @@ function whereOf(condition: SQL): Args {
   read(`${column} is null`, (name) => (where[name!] = null));
   read(`${column} is not null`, (name) => (where[name!] = { not: null }));
   if (rest.replace(/\band\b|[()\s]/g, '')) throw new Error(`condition not understood: ${sql}`);
-  return where;
+  return { ...where };
 }
 
 const modelOf = (table: Table) => {

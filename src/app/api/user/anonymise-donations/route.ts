@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
 import { anonymiseRegisteredDonor } from '@/lib/donor-anonymisation';
 import { refusalResponse } from '@/lib/refusal-response';
 
@@ -20,7 +20,7 @@ export async function POST() {
   }
 
   try {
-    const result = await anonymiseRegisteredDonor(prisma, { userId: session.user.id });
+    const result = await anonymiseRegisteredDonor(db, { userId: session.user.id });
     return NextResponse.json({ status: result.status, anonymisedCount: result.anonymisedCount }, { status: 200 });
   } catch (error) {
     const refusal = refusalResponse(error);

@@ -5,7 +5,7 @@ import { campaign } from "./schema";
 
 /**
  * What a money route reads of a Campaign before it charges: the fields the
- * donation gates judge (RETRY_CAMPAIGN_SELECT's set), Collecting Entity included.
+ * donation gates judge, Collecting Entity included.
  */
 export const CHECKOUT_CAMPAIGN = {
   columns: { id: true, lifecycleStatus: true, deadline: true, title: true, isDemo: true, kind: true, category: true },

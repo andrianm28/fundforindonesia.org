@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
-vi.mock('@/lib/prisma', () => ({ prisma: { receipt: { findUnique: vi.fn() } } }));
+vi.mock('@/db', () => ({ db: {} }));
+// What the read takes from the database is proven on a real Postgres (donor-reads.real-db.test.ts).
+vi.mock('@/db/receipt-read', () => ({ receiptByToken: vi.fn() }));
 
 vi.mock('@/lib/rate-limit-guard', () => ({ guardRoute: vi.fn() }));
 
-import { prisma } from '@/lib/prisma';
+import { receiptByToken } from '@/db/receipt-read';
 import { NextResponse } from 'next/server';
 import { guardRoute } from '@/lib/rate-limit-guard';
 import { GET } from './route';
 
-const findUnique = prisma.receipt.findUnique as unknown as ReturnType<typeof vi.fn>;
+const findUnique = receiptByToken as unknown as ReturnType<typeof vi.fn>;
 
 function receipt(donation: Record<string, unknown> = {}) {
   return {
@@ -41,7 +43,7 @@ describe('GET /api/receipts/[token]/pdf', () => {
   it('serves the PDF as a private attachment for a valid token', async () => {
     findUnique.mockResolvedValue(receipt());
     const res = await call('tok-1');
-    expect(findUnique.mock.calls[0][0].where).toEqual({ token: 'tok-1' });
+    expect(findUnique.mock.calls[0][1]).toBe('tok-1');
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('application/pdf');
     expect(res.headers.get('Content-Disposition')).toBe('attachment; filename="bukti-donasi-tok-1.pdf"');

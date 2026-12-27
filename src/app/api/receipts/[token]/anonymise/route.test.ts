@@ -11,20 +11,24 @@ import { NextRequest } from 'next/server';
 
 const limiter = vi.hoisted(() => ({ buckets: new Map<string, number>(), failure: null as Error | null, seen: [] as unknown[][] }));
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    // consumeRateLimit's one atomic statement: bump the bucket, answer the count.
-    $queryRaw: async (_strings: TemplateStringsArray, ...values: unknown[]) => {
-      limiter.seen.push(values);
-      if (limiter.failure) throw limiter.failure;
-      const key = `${values[0]}:${values[1]}`;
-      const count = (limiter.buckets.get(key) ?? 0) + 1;
-      limiter.buckets.set(key, count);
-      return [{ count }];
+vi.mock('@/db', async () => {
+  const { rendered } = await import('../../../../../../tests/support/db-double');
+  return {
+    db: {
+      // consumeRateLimit's statements: bump the bucket and answer the count, or drop old windows.
+      execute: async (query: unknown) => {
+        const { sql, params } = rendered(query);
+        if (!sql.includes('INSERT')) return { rows: [] };
+        limiter.seen.push(params);
+        if (limiter.failure) throw limiter.failure;
+        const key = `${params[0]}:${params[1]}`;
+        const count = (limiter.buckets.get(key) ?? 0) + 1;
+        limiter.buckets.set(key, count);
+        return { rows: [{ count }] };
+      },
     },
-    $executeRaw: async () => 0,
-  },
-}));
+  };
+});
 vi.mock('@/lib/donor-anonymisation', () => ({ anonymiseGuestDonor: vi.fn() }));
 
 import { anonymiseGuestDonor } from '@/lib/donor-anonymisation';

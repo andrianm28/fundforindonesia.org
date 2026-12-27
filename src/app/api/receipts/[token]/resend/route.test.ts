@@ -9,22 +9,21 @@ import { POST } from './route';
  * enforces its own cooldown rather than trusting a caller not to hammer it.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    receipt: { findUnique: vi.fn(), update: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../../tests/support/db-double')).dbDouble }));
+// What the read takes from the database is proven on a real Postgres (donor-reads.real-db.test.ts).
+vi.mock('@/db/receipt-read', () => ({ receiptByToken: vi.fn() }));
 
 vi.mock('@/lib/mail', () => ({
   sendReportingFailure: vi.fn().mockResolvedValue(true),
 }));
 
 import { sealDonationGuestEmail, sealUserEmail } from '@/lib/contact-fields';
-import { prisma } from '@/lib/prisma';
+import { receiptByToken } from '@/db/receipt-read';
+import { rendered, statements } from '../../../../../../tests/support/db-double';
 import { sendReportingFailure } from '@/lib/mail';
 
-const mockFindUnique = prisma.receipt.findUnique as unknown as Mock;
-const mockUpdate = prisma.receipt.update as unknown as Mock;
+const mockFindUnique = receiptByToken as unknown as Mock;
+const mockUpdate = statements.update as unknown as Mock;
 const mockSendReportingFailure = sendReportingFailure as unknown as Mock;
 
 function createRequest(): NextRequest {
@@ -68,7 +67,7 @@ describe('POST /api/receipts/[token]/resend', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSendReportingFailure.mockResolvedValue(true);
-    mockUpdate.mockResolvedValue({});
+    mockUpdate.mockResolvedValue([{ id: 'receipt-1' }]);
   });
 
   it('answers 404 for a token that names no Receipt', async () => {
@@ -113,10 +112,9 @@ describe('POST /api/receipts/[token]/resend', () => {
     expect(mockSendReportingFailure).toHaveBeenCalledTimes(1);
     const [message] = mockSendReportingFailure.mock.calls[0];
     expect(message.to).toBe('donor@example.test');
-    expect(mockUpdate).toHaveBeenCalledWith({
-      where: { id: 'receipt-1' },
-      data: { lastSentAt: expect.any(Date), resendCount: 2 },
-    });
+    const [statement] = mockUpdate.mock.calls[0];
+    expect(statement.values).toEqual({ lastSentAt: expect.any(Date), resendCount: 2 });
+    expect(rendered(statement.where).params).toEqual(['receipt-1']);
   });
 
   it('opens the resent email with the beta notice while the marker is on, or when the Donation was paid in the beta (ticket 92)', async () => {

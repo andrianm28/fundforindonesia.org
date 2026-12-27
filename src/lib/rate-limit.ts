@@ -1,8 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { Database } from '@/db';
-import { isDrizzle } from '@/db/reader';
-import type { PrismaClient } from '@/generated/prisma/client';
 
 /**
  * A fixed-window counter in Postgres, shared by every replica (csr-06b). One
@@ -33,14 +31,7 @@ export type RateLimitResult = { allowed: boolean; count: number; retryAfterSecon
 
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 
-/**
- * A Drizzle client, or the Prisma one that the receipt anonymise route
- * (drizzle-migration 06) still passes; the Prisma branches go when it moves,
- * at the latest with ticket 09.
- */
-export type RateLimitClient = PrismaClient | DrizzleClient;
-type DrizzleClient = Pick<Database, 'execute' | 'select'>;
-const usesDrizzle = (client: RateLimitClient): client is DrizzleClient => isDrizzle(client);
+export type RateLimitClient = Pick<Database, 'execute'>;
 
 export async function consumeRateLimit(client: RateLimitClient, input: RateLimitInput): Promise<RateLimitResult> {
   const now = input.now ?? new Date();
@@ -68,38 +59,23 @@ export async function consumeRateLimit(client: RateLimitClient, input: RateLimit
   return { allowed: count <= input.limit, count, retryAfterSeconds };
 }
 
-// The two statements, once per client, word for word the same. A Drizzle
-// `sql` template hands a Date to the driver, which would write it in the
-// process's local time into a column with no time zone, so it gets the UTC
-// string instead, as Prisma does on its own.
+// A Drizzle `sql` template hands a Date to the driver, which would write it in
+// the process's local time into a column with no time zone, so it gets the UTC
+// string instead.
 async function countAttempt(client: RateLimitClient, scope: string, subjectHash: string, windowStart: Date) {
-  if (usesDrizzle(client)) {
-    const result = await client.execute<{ count: number }>(sql`
+  const result = await client.execute<{ count: number }>(sql`
     INSERT INTO "RateLimitBucket" ("scope", "subjectHash", "windowStart", "count")
     VALUES (${scope}, ${subjectHash}, ${windowStart.toISOString()}, 1)
     ON CONFLICT ("scope", "subjectHash", "windowStart")
     DO UPDATE SET "count" = "RateLimitBucket"."count" + 1
     RETURNING "count"`);
-    return result.rows;
-  }
-  return client.$queryRaw<{ count: number }[]>`
-    INSERT INTO "RateLimitBucket" ("scope", "subjectHash", "windowStart", "count")
-    VALUES (${scope}, ${subjectHash}, ${windowStart}, 1)
-    ON CONFLICT ("scope", "subjectHash", "windowStart")
-    DO UPDATE SET "count" = "RateLimitBucket"."count" + 1
-    RETURNING "count"`;
+  return result.rows;
 }
 
 async function dropOldWindows(client: RateLimitClient, scope: string, before: Date): Promise<void> {
-  if (usesDrizzle(client)) {
-    await client.execute(sql`
-        DELETE FROM "RateLimitBucket"
-        WHERE "scope" = ${scope} AND "windowStart" < ${before.toISOString()}`);
-    return;
-  }
-  await client.$executeRaw`
-        DELETE FROM "RateLimitBucket"
-        WHERE "scope" = ${scope} AND "windowStart" < ${before}`;
+  await client.execute(sql`
+    DELETE FROM "RateLimitBucket"
+    WHERE "scope" = ${scope} AND "windowStart" < ${before.toISOString()}`);
 }
 
 // Outside production with no secret configured, a per-process random one: the

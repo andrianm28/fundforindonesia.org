@@ -8,11 +8,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
  * Donor's other fields.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    receipt: { findUnique: vi.fn() },
-  },
-}));
+vi.mock('@/db', () => ({ db: {} }));
+// What the read takes from the database is proven on a real Postgres (donor-reads.real-db.test.ts).
+vi.mock('@/db/receipt-read', () => ({ receiptByToken: vi.fn() }));
 
 vi.mock('next/navigation', () => ({
   notFound: vi.fn(() => {
@@ -28,10 +26,10 @@ vi.mock('@/components/receipt/ReceiptView', () => ({
   },
 }));
 
-import { prisma } from '@/lib/prisma';
+import { receiptByToken } from '@/db/receipt-read';
 import ReceiptPage from './page';
 
-const mockFindUnique = prisma.receipt.findUnique as unknown as ReturnType<typeof vi.fn>;
+const mockFindUnique = receiptByToken as unknown as ReturnType<typeof vi.fn>;
 
 function makeReceipt(overrides: Record<string, unknown> = {}) {
   return {

@@ -22,7 +22,7 @@ vi.mock('@/db', () => ({
 
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
-// PKS 3.9: the aggregation has its own tests in src/lib/donation-summaries.test.ts.
+// PKS 3.9: the aggregation is proven on a real Postgres (donation-summaries.real-db.test.ts).
 vi.mock('@/lib/donation-summaries', () => ({
   incomeSummaryForFundraiser: vi.fn().mockResolvedValue({ total: 0, perCampaign: [] }),
 }));

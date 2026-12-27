@@ -385,9 +385,9 @@ describe.skipIf(!TEST_DATABASE_URL)('Campaign reads -- against real Postgres', (
     });
   });
 
-  it('counts a Donation the same way for the Donor (Prisma) and the Fundraiser (Drizzle)', async () => {
+  it('counts a Donation the same way for the Donor as for the Fundraiser', async () => {
     // Andi's own view leaves out the sandbox and the pending Donation, as the income does.
-    expect(await supportedCampaignsForDonor(prisma, 'donor')).toEqual([
+    expect(await supportedCampaignsForDonor((holder.world as { db: never }).db, 'donor')).toEqual([
       { slug: 'c1', title: 'Judul c1', coverImage: '/uploads/a.jpg', totalAmount: 300_000, donationCount: 1 },
     ]);
   });

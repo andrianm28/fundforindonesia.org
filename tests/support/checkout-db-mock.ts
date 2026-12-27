@@ -25,7 +25,11 @@ function equalities(condition?: SQL): Record<string, unknown> {
   if (sql.replace(equality, '').replace(/\band\b|[()\s]/g, '') !== '') {
     throw new Error(`checkout-db-mock cannot read this condition: ${sql}`);
   }
-  return Object.fromEntries(Array.from(sql.matchAll(equality), (match) => [match[1]!, params[Number(match[2]) - 1]]));
+  const asked = Array.from(sql.matchAll(equality), (match) => [match[1]!, params[Number(match[2]) - 1]] as const);
+  if (new Set(asked.map(([name]) => name)).size < asked.length) {
+    throw new Error(`checkout-db-mock got two conditions on one column: ${sql}`);
+  }
+  return Object.fromEntries(asked);
 }
 
 const modelOf = (table: Table) => {

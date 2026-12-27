@@ -8,11 +8,7 @@ import { NextRequest } from 'next/server';
  * Settled and so has no Receipt at all.
  */
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    donation: { findMany: vi.fn(), count: vi.fn() },
-  },
-}));
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
@@ -24,12 +20,12 @@ vi.mock('@/lib/guest-donation-claim', () => ({
   claimGuestDonations: vi.fn().mockResolvedValue({ verified: true, claimed: 0 }),
 }));
 
-// PKS 3.8: the aggregation has its own tests in src/lib/donation-summaries.test.ts.
+// PKS 3.8: the aggregation is proven on a real Postgres (donor-reads.real-db.test.ts).
 vi.mock('@/lib/donation-summaries', () => ({
   supportedCampaignsForDonor: vi.fn().mockResolvedValue([]),
 }));
 
-import { prisma } from '@/lib/prisma';
+import { statements } from '../../../../../tests/support/db-double';
 import { supportedCampaignsForDonor } from '@/lib/donation-summaries';
 import { getServerSession } from '@/lib/auth';
 import { claimGuestDonations } from '@/lib/guest-donation-claim';
@@ -37,8 +33,8 @@ import { GET } from './route';
 
 const mockClaim = claimGuestDonations as unknown as Mock;
 
-const mockFindMany = prisma.donation.findMany as unknown as Mock;
-const mockCount = prisma.donation.count as unknown as Mock;
+const mockFindMany = statements.findMany as unknown as Mock;
+const mockCount = statements.select as unknown as Mock;
 const mockGetServerSession = getServerSession as unknown as Mock;
 
 function mineRequest(): NextRequest {
@@ -55,8 +51,8 @@ function makeRow(overrides: Record<string, unknown> = {}) {
     message: null,
     createdAt: new Date('2026-09-26T00:00:00.000Z'),
     campaign: { title: 'Test Campaign', slug: 'test-campaign', coverImage: '' },
-    receipt: { token: 'tok-1' },
-    akadWakaf: null,
+    receipts: [{ token: 'tok-1' }],
+    akadWakafs: [],
     ...overrides,
   };
 }
@@ -73,7 +69,7 @@ describe('GET /api/donations/mine', () => {
   it("sends the Donor's supported Campaigns, asked for this Donor only (PKS 3.8)", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
     mockFindMany.mockResolvedValue([]);
-    mockCount.mockResolvedValue(0);
+    mockCount.mockResolvedValue([{ total: 0 }]);
     const supported = [{ slug: 's', title: 'S', coverImage: '', totalAmount: 5, donationCount: 1 }];
     (supportedCampaignsForDonor as unknown as Mock).mockResolvedValueOnce(supported);
 
@@ -86,7 +82,7 @@ describe('GET /api/donations/mine', () => {
   it("carries the Receipt's token for a settled Donation", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
     mockFindMany.mockResolvedValue([makeRow()]);
-    mockCount.mockResolvedValue(1);
+    mockCount.mockResolvedValue([{ total: 1 }]);
 
     const response = await GET(mineRequest());
     const data = await response.json();
@@ -96,8 +92,8 @@ describe('GET /api/donations/mine', () => {
 
   it('carries no token for a Donation with no Receipt (not yet settled)', async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
-    mockFindMany.mockResolvedValue([makeRow({ paymentStatus: 'pending', receipt: null })]);
-    mockCount.mockResolvedValue(1);
+    mockFindMany.mockResolvedValue([makeRow({ paymentStatus: 'pending', receipts: [] })]);
+    mockCount.mockResolvedValue([{ total: 1 }]);
 
     const response = await GET(mineRequest());
     const data = await response.json();
@@ -107,8 +103,8 @@ describe('GET /api/donations/mine', () => {
 
   it("carries the Akad Wakaf's token for a settled Donation on a `wakaf` Campaign (CONTEXT.md, Akad Wakaf)", async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
-    mockFindMany.mockResolvedValue([makeRow({ akadWakaf: { token: 'akad-tok-1' } })]);
-    mockCount.mockResolvedValue(1);
+    mockFindMany.mockResolvedValue([makeRow({ akadWakafs: [{ token: 'akad-tok-1' }] })]);
+    mockCount.mockResolvedValue([{ total: 1 }]);
 
     const response = await GET(mineRequest());
     const data = await response.json();
@@ -120,7 +116,7 @@ describe('GET /api/donations/mine', () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
     mockClaim.mockResolvedValue({ verified: true, claimed: 2 });
     mockFindMany.mockResolvedValue([]);
-    mockCount.mockResolvedValue(0);
+    mockCount.mockResolvedValue([{ total: 0 }]);
 
     const response = await GET(mineRequest());
     const data = await response.json();
@@ -134,7 +130,7 @@ describe('GET /api/donations/mine', () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
     mockClaim.mockResolvedValue({ verified: false, claimed: 0 });
     mockFindMany.mockResolvedValue([]);
-    mockCount.mockResolvedValue(0);
+    mockCount.mockResolvedValue([{ total: 0 }]);
 
     const response = await GET(mineRequest());
 
@@ -144,7 +140,7 @@ describe('GET /api/donations/mine', () => {
   it('carries no Akad Wakaf token for a Donation on a non-`wakaf` Campaign', async () => {
     mockGetServerSession.mockResolvedValue({ user: { id: 'donor-1' } });
     mockFindMany.mockResolvedValue([makeRow()]);
-    mockCount.mockResolvedValue(1);
+    mockCount.mockResolvedValue([{ total: 1 }]);
 
     const response = await GET(mineRequest());
     const data = await response.json();

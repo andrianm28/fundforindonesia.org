@@ -1,3 +1,4 @@
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { AdminProviderWithdrawalForm } from '@/components/admin/AdminProviderWithdrawalForm';
 import { AdminResolveWebhookForm } from '@/components/admin/AdminResolveWebhookForm';
@@ -87,7 +88,7 @@ export default async function AdminReconciliationPage() {
   await requireAssignmentPage(Assignment.ADMIN);
   const [report, queue, collectingEntities] = await Promise.all([
     prisma.$transaction((tx) => buildReconciliationReport(tx)),
-    listReconciliationQueue(prisma),
+    listReconciliationQueue(db),
     prisma.partnerOrganisation.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
   ]);
   const providerReport = report.providerReconciliation;

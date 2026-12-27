@@ -1,4 +1,5 @@
-import { prisma } from '@/lib/prisma';
+import { db } from '@/db';
+import { receiptByToken } from '@/db/receipt-read';
 import { clientAddress } from '@/lib/client-ip';
 import { guardRoute } from '@/lib/rate-limit-guard';
 import { receiptNeedsBetaNotice } from '@/lib/money/counted-payment';
@@ -31,18 +32,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
 
   const { token } = await params;
 
-  const receipt = await prisma.receipt.findUnique({
-    where: { token },
-    include: {
-      donation: {
-        include: {
-          campaign: { include: { collectingEntity: true } },
-          donor: { select: { id: true, name: true } },
-          payments: { select: { sandbox: true } },
-        },
-      },
-    },
-  });
+  const receipt = await receiptByToken(db, token);
 
   if (!receipt) {
     return Response.json({ error: 'Bukti donasi tidak ditemukan' }, { status: 404, headers: { 'Cache-Control': 'private, no-store' } });
