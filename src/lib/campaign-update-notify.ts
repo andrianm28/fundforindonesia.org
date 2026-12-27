@@ -1,12 +1,10 @@
-import type { PrismaClient } from '@/generated/prisma/client';
-import {
-  readDonationGuestEmail,
-  readUserEmail,
-  SELECT_DONATION_GUEST_EMAIL,
-  SELECT_USER_EMAIL,
-} from './contact-fields';
+import { and, asc, count, eq, exists, gt, gte, isNotNull, isNull, lt, ne } from 'drizzle-orm';
+import type { DrizzleReader } from '@/db/reader';
+import { campaign, campaignUpdate, donation as donationTable, payment, user } from '@/db/schema';
+import { readDonationGuestEmail, readUserEmail } from './contact-fields';
 import { errorText, sendReportingFailure, type Mailer } from './mail';
 import { campaignUpdateEmail } from './mail/campaign-update';
+import { countedPaymentCondition } from './money/counted-payment';
 import { publicUrl } from './public-url';
 
 /**
@@ -75,23 +73,24 @@ type RecipientRow = {
 export type CampaignUpdateNotifyResult = { recipients: number; sent: number };
 
 export async function notifyDonorsOfCampaignUpdate(
-  prisma: PrismaClient,
+  db: DrizzleReader,
   params: { updateId: string },
   mailer?: Mailer,
 ): Promise<CampaignUpdateNotifyResult> {
   const result: CampaignUpdateNotifyResult = { recipients: 0, sent: 0 };
   try {
-    const update = await prisma.campaignUpdate.findUnique({
-      where: { id: params.updateId },
-      select: {
-        id: true,
-        title: true,
-        content: true,
-        campaignId: true,
-        createdAt: true,
-        campaign: { select: { title: true, slug: true, lifecycleStatus: true } },
-      },
-    });
+    const [update] = await db
+      .select({
+        id: campaignUpdate.id,
+        title: campaignUpdate.title,
+        content: campaignUpdate.content,
+        campaignId: campaignUpdate.campaignId,
+        createdAt: campaignUpdate.createdAt,
+        campaign: { title: campaign.title, slug: campaign.slug, lifecycleStatus: campaign.lifecycleStatus },
+      })
+      .from(campaignUpdate)
+      .innerJoin(campaign, eq(campaign.id, campaignUpdate.campaignId))
+      .where(eq(campaignUpdate.id, params.updateId));
     if (!update) {
       console.error(
         JSON.stringify({ event: 'campaign_update_notify_failed', updateId: params.updateId, error: 'update not found' }),
@@ -100,13 +99,17 @@ export async function notifyDonorsOfCampaignUpdate(
     }
     if (!MAY_EMAIL_STATUSES.has(update.campaign.lifecycleStatus)) return result;
 
-    const earlier = await prisma.campaignUpdate.count({
-      where: {
-        campaignId: update.campaignId,
-        id: { not: update.id },
-        createdAt: { gte: startOfWibDay(update.createdAt), lt: update.createdAt },
-      },
-    });
+    const [{ earlier }] = await db
+      .select({ earlier: count() })
+      .from(campaignUpdate)
+      .where(
+        and(
+          eq(campaignUpdate.campaignId, update.campaignId),
+          ne(campaignUpdate.id, update.id),
+          gte(campaignUpdate.createdAt, startOfWibDay(update.createdAt)),
+          lt(campaignUpdate.createdAt, update.createdAt),
+        ),
+      );
     if (earlier > 0) return result;
 
     const campaignUrl = publicUrl(`/campaign/${update.campaign.slug}`);
@@ -117,26 +120,42 @@ export async function notifyDonorsOfCampaignUpdate(
     const byAddress = new Map<string, { donation: RecipientRow; anonymous: boolean }>();
     let cursor: string | undefined;
     for (;;) {
-      const donations = await prisma.donation.findMany({
-        where: {
-          campaignId: update.campaignId,
-          paymentStatus: 'confirmed',
-          anonymisedAt: null,
-          ...(NOTIFY_GUEST_DONORS ? {} : { donorId: { not: null } }),
-          payments: { some: { status: 'PAID', sandbox: false } },
-        },
-        select: {
-          id: true,
-          isAnonymous: true,
-          guestName: true,
-          guestEmailHmac: true,
-          ...SELECT_DONATION_GUEST_EMAIL,
-          donor: { select: { name: true, emailHmac: true, ...SELECT_USER_EMAIL } },
-        },
-        orderBy: { id: 'asc' },
-        take: PAGE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
+      const donations: RecipientRow[] = await db
+        .select({
+          id: donationTable.id,
+          isAnonymous: donationTable.isAnonymous,
+          guestName: donationTable.guestName,
+          guestEmailHmac: donationTable.guestEmailHmac,
+          guestEmailCiphertext: donationTable.guestEmailCiphertext,
+          guestEmailKeyId: donationTable.guestEmailKeyId,
+          donor: {
+            name: user.name,
+            emailHmac: user.emailHmac,
+            emailCiphertext: user.emailCiphertext,
+            emailKeyId: user.emailKeyId,
+          },
+        })
+        .from(donationTable)
+        .leftJoin(user, eq(user.id, donationTable.donorId))
+        .where(
+          and(
+            eq(donationTable.campaignId, update.campaignId),
+            eq(donationTable.paymentStatus, 'confirmed'),
+            isNull(donationTable.anonymisedAt),
+            NOTIFY_GUEST_DONORS ? undefined : isNotNull(donationTable.donorId),
+            exists(
+              db
+                .select({ id: payment.id })
+                .from(payment)
+                .where(
+                  and(eq(payment.donationId, donationTable.id), eq(payment.status, 'PAID'), countedPaymentCondition()),
+                ),
+            ),
+            cursor ? gt(donationTable.id, cursor) : undefined,
+          ),
+        )
+        .orderBy(asc(donationTable.id))
+        .limit(PAGE);
       if (donations.length === 0) break;
       cursor = donations[donations.length - 1].id;
 
@@ -156,10 +175,10 @@ export async function notifyDonorsOfCampaignUpdate(
     let attempted = 0;
     for (const { donation, anonymous } of byAddress.values()) {
       if (attempted > 0 && attempted % RECHECK_EVERY === 0) {
-        const current = await prisma.campaign.findUnique({
-          where: { id: update.campaignId },
-          select: { lifecycleStatus: true },
-        });
+        const [current] = await db
+          .select({ lifecycleStatus: campaign.lifecycleStatus })
+          .from(campaign)
+          .where(eq(campaign.id, update.campaignId));
         if (!current || !MAY_EMAIL_STATUSES.has(current.lifecycleStatus)) {
           console.error(
             JSON.stringify({

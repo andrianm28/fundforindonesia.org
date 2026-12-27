@@ -55,7 +55,7 @@ describe('a new SUBMISSION snapshots the items for its Fundraiser', () => {
       checklistItems: SEEDED,
     });
 
-    await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: individual, now: NOW });
+    await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: individual, now: NOW });
 
     expect(ids(db.verificationRequests[0].checklist)).toEqual([
       'rencana-anggaran',
@@ -72,7 +72,7 @@ describe('a new SUBMISSION snapshots the items for its Fundraiser', () => {
       checklistItems: SEEDED,
     });
 
-    await submitCampaign(db.prisma as never, { campaignId: 'campaign-1', truthStatement: true, actor: organisation, now: NOW });
+    await submitCampaign(db.db as never, { campaignId: 'campaign-1', truthStatement: true, actor: organisation, now: NOW });
 
     expect(ids(db.verificationRequests[0].checklist)).toEqual([
       'rencana-anggaran',
@@ -91,7 +91,7 @@ describe('a live Campaign after the migration', () => {
       checklistItems: SEEDED,
     });
 
-    const { verificationRequest } = await requestCampaignChange(db.prisma as never, {
+    const { verificationRequest } = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: individual,
       changes: { targetAmount: 100_000_000 },
@@ -99,7 +99,7 @@ describe('a live Campaign after the migration', () => {
     });
     expect(ids(db.verificationRequests[0].checklist)).toEqual(['rencana-anggaran']);
 
-    await decideVerificationRequest(db.prisma as never, {
+    await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: verificationRequest.id,
       actor: verifier,

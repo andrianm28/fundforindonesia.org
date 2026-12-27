@@ -29,7 +29,7 @@ function seeded() {
 }
 
 function approve(db: ReturnType<typeof seeded>, mailer: Mailer, ticked: string[] = ['item-1']) {
-  return decideVerificationRequest(db.prisma as never, {
+  return decideVerificationRequest(db.db as never, {
     campaignId: 'campaign-1',
     requestId: 'verification-open',
     actor: verifier,
@@ -41,7 +41,7 @@ function approve(db: ReturnType<typeof seeded>, mailer: Mailer, ticked: string[]
 }
 
 function reject(db: ReturnType<typeof seeded>, mailer: Mailer) {
-  return decideVerificationRequest(db.prisma as never, {
+  return decideVerificationRequest(db.db as never, {
     campaignId: 'campaign-1',
     requestId: 'verification-open',
     actor: verifier,
@@ -176,7 +176,7 @@ describe('decideVerificationRequest with the configured Mailer', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const db = seeded();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,
@@ -206,7 +206,7 @@ describe('decideVerificationRequest with the configured Mailer', () => {
   it('uses the mock Mailer by default outside production', async () => {
     const db = seeded();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-open',
       actor: verifier,

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as relations from '@/db/relations';
 import * as schema from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Which Prayers a visitor sees and can answer with an Aamiin, read through the
@@ -144,7 +145,7 @@ describe.skipIf(!DATABASE_URL)('the public Prayer rule -- against real Postgres'
     if (!DATABASE_URL) return;
     vi.unstubAllEnvs();
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

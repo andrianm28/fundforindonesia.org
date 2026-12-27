@@ -33,7 +33,7 @@ function legacyActive(overrides: Parameters<typeof campaignRow>[0] = {}) {
 }
 
 const assign = (db: ReturnType<typeof makeCampaignDb>, params: Record<string, unknown> = {}) =>
-  assignCollectingEntity(db.prisma as never, {
+  assignCollectingEntity(db.db as never, {
     campaignId: 'campaign-1',
     actor: verifier,
     collectingEntityId: 'partner-1',

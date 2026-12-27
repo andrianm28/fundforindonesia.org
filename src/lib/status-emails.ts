@@ -1,3 +1,6 @@
+import { eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { campaign as campaignTable, user } from '@/db/schema';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { readDonationGuestEmail, readUserEmail, SELECT_DONATION_GUEST_EMAIL, SELECT_USER_EMAIL } from './contact-fields';
 import { sendReportingFailure, type Mailer, type MailMessage } from './mail';
@@ -221,7 +224,7 @@ export async function emailRefundOutcome(
 
 /** Tells a Campaign's Fundraiser that a Suspension was imposed on it or lifted, and why. */
 export async function emailSuspension(
-  prisma: PrismaClient,
+  db: Pick<Database, 'select'>,
   params: { campaignId: string; reason: string } & ({ event: 'suspended' } | { event: 'lifted'; statusLabel: string }),
   mailer?: Mailer,
 ): Promise<void> {
@@ -232,15 +235,15 @@ export async function emailSuspension(
   await composeAndSend(
     report,
     async () => {
-      const campaign = await prisma.campaign.findUnique({
-        where: { id: params.campaignId },
-        select: { title: true, creatorId: true },
-      });
+      const [campaign] = await db
+        .select({ title: campaignTable.title, creatorId: campaignTable.creatorId })
+        .from(campaignTable)
+        .where(eq(campaignTable.id, params.campaignId));
       if (!campaign) return 'campaign not found';
-      const fundraiser = await prisma.user.findUnique({
-        where: { id: campaign.creatorId },
-        select: { name: true, ...SELECT_USER_EMAIL },
-      });
+      const [fundraiser] = await db
+        .select({ name: user.name, emailCiphertext: user.emailCiphertext, emailKeyId: user.emailKeyId })
+        .from(user)
+        .where(eq(user.id, campaign.creatorId));
       const to = fundraiser ? readUserEmail(fundraiser) : null;
       if (!fundraiser || !to) return 'the Fundraiser has no readable email address';
       return suspensionEmail({

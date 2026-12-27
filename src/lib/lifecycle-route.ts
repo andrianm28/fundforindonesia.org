@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import type { PrismaClient } from "@/generated/prisma/client";
+import { eq } from "drizzle-orm";
+import { db, type Database } from "@/db";
+import { campaign as campaignTable } from "@/db/schema";
 import {
   CampaignNotFoundError,
   domainErrorToHttp,
@@ -28,10 +29,10 @@ async function readBody(req: NextRequest): Promise<JsonBody> {
 
 async function resolveCampaignId(by: CampaignKey, params: RouteParams): Promise<string> {
   if (by === "id") return params.id;
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug: params.slug },
-    select: { id: true },
-  });
+  const [campaign] = await db
+    .select({ id: campaignTable.id })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, params.slug));
   if (!campaign) throw new CampaignNotFoundError(params.slug, "slug");
   return campaign.id;
 }
@@ -56,7 +57,7 @@ export function lifecycleRoute<
   Result,
 >(route: {
   campaign: CampaignKey;
-  command: (db: PrismaClient, input: Input) => Promise<Result>;
+  command: (db: Database, input: Input) => Promise<Result>;
   input: (request: { body: JsonBody; params: RouteParams }) => Omit<Input, keyof CommandTarget | "now">;
   status?: 200 | 201;
 }) {
@@ -75,7 +76,7 @@ export function lifecycleRoute<
       const campaignId = await resolveCampaignId(route.campaign, params);
       // Omit<Input, CommandTarget keys> plus those keys is Input; TypeScript
       // cannot prove that for a generic Input.
-      const result = await route.command(prisma, { ...input, campaignId, actor } as unknown as Input);
+      const result = await route.command(db, { ...input, campaignId, actor } as unknown as Input);
       return NextResponse.json(result, { status: route.status ?? 200 });
     } catch (error) {
       return errorResponse(req, error);

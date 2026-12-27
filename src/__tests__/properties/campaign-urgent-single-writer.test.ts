@@ -73,7 +73,7 @@ describe("Campaign.isUrgent has exactly one writer", () => {
   // writes, the test above would pass vacuously.
   it("the extraction sees the lifecycle module's Urgent writes and other files' Campaign writes", () => {
     const lifecycle = campaignWriteCalls(readFileSync("src/lib/campaign-lifecycle.ts", "utf8"));
-    expect(lifecycle.filter((call) => /data:\s*\{\s*isUrgent:/.test(call)).length).toBeGreaterThanOrEqual(2);
+    expect(lifecycle.filter((call) => /\.set\(\{\s*isUrgent:/.test(call)).length).toBeGreaterThanOrEqual(2);
 
     expect(campaignWriteCalls("await tx.update(campaignTable).set({ isUrgent: true }).where(x);")[0]).toContain("isUrgent");
     expect(campaignWriteCalls(readFileSync("src/lib/reminders.ts", "utf8")).length).toBeGreaterThan(0);

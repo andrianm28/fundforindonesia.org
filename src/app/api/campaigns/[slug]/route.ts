@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { coverImageSchema } from '@/lib/cover-image';
+import { eq } from 'drizzle-orm';
 import { db } from '@/db';
+import { campaign as campaignTable, user } from '@/db/schema';
 import { campaignDetail, latestSuspensionReason, pendingVerificationRequestId } from '@/db/campaign-detail';
 import { prisma } from '@/lib/prisma';
 import { withCountedCollectedAmount } from '@/lib/money/counted-payment';
@@ -10,13 +12,13 @@ import { refusalResponse, refuseUnlessFundraiserOrAdmin } from '@/lib/refusal-re
 import { CampaignStatus } from '@/generated/prisma/client';
 import { donationBlock, effectiveStatus } from '@/lib/campaign-lifecycle';
 import {
-  lockAndLoad,
+  lockAndLoadCampaignDrizzle,
   requireActiveContentFieldsEditable,
   requireCollectingEntityEditable,
   requireContentEditable,
   requireKindAndDeadlineEditable,
 } from '@/lib/subject-guard';
-import { organisationOf, requireDonationOnlyForIndividual, resolveCollectingEntity } from '@/lib/collecting-entity-guard';
+import { organisationOfDrizzle, requireDonationOnlyForIndividual, resolveCollectingEntity } from '@/lib/collecting-entity-guard';
 import { KINDS } from '@/lib/campaign-kind';
 import { zakatCampaignHidden } from '@/lib/zakat';
 import { campaignLocationSchema } from '@/lib/campaign-location';
@@ -228,10 +230,10 @@ export async function PATCH(
 
     const { slug } = await params;
 
-    const campaign = await prisma.campaign.findUnique({
-      where: { slug },
-      select: { id: true, creatorId: true },
-    });
+    const [campaign] = await db
+      .select({ id: campaignTable.id, creatorId: campaignTable.creatorId })
+      .from(campaignTable)
+      .where(eq(campaignTable.slug, slug));
 
     if (!campaign) {
       return NextResponse.json(
@@ -257,8 +259,8 @@ export async function PATCH(
     // Whether the content may change is judged under the Campaign's row
     // lock, never on the read above: a submit committed in the meantime is
     // seen here, and one that comes after waits for this edit to commit.
-    const updatedCampaign = await prisma.$transaction(async (tx) => {
-      const state = await lockAndLoad(tx, { type: 'campaign', campaignId: campaign.id }, new Date());
+    const updatedCampaign = await db.transaction(async (tx) => {
+      const state = await lockAndLoadCampaignDrizzle(tx, campaign.id, new Date());
       if (!state) return null;
       requireContentEditable(state);
       requireActiveContentFieldsEditable(state, result.data);
@@ -272,7 +274,7 @@ export async function PATCH(
       // Kind Authorisation; ADR 0013): refused here too, not only at
       // submission, so a Draft can never even be edited into one.
       if (data.kind !== undefined && state.kind === 'campaign') {
-        requireDonationOnlyForIndividual(await organisationOf(tx, state.ownerId), data.kind);
+        requireDonationOnlyForIndividual(await organisationOfDrizzle(tx, state.ownerId), data.kind);
       }
       if (collectingEntityId !== undefined && state.kind === 'campaign') {
         requireCollectingEntityEditable(state, { collectingEntityId });
@@ -283,19 +285,16 @@ export async function PATCH(
         }
       }
 
-      return tx.campaign.update({
-        where: { id: campaign.id },
-        data,
-        include: {
-          creator: {
-            select: {
-              id: true,
-              name: true,
-              avatar: true,
-            },
-          },
-        },
-      });
+      // An edit naming nothing writes nothing: `updatedAt` stays as it was.
+      const [row] = Object.values(data).some((value) => value !== undefined)
+        ? await tx.update(campaignTable).set(data).where(eq(campaignTable.id, campaign.id)).returning()
+        : await tx.select().from(campaignTable).where(eq(campaignTable.id, campaign.id));
+      const [creator] = await tx
+        .select({ id: user.id, name: user.name, avatar: user.avatar })
+        .from(user)
+        .where(eq(user.id, row!.creatorId));
+      // A list column may be NULL in Postgres; it reads as empty.
+      return { ...row!, galleryImages: row!.galleryImages ?? [], creator };
     });
 
     if (!updatedCampaign) {

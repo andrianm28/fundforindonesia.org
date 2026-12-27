@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { sealDonationGuestEmail, sealDonationGuestPhone } from '@/lib/contact-fields';
+import { db } from '@/db';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from '@/lib/auth';
 import { clientAddress } from '@/lib/client-ip';
@@ -161,7 +162,7 @@ export async function POST(request: NextRequest) {
       // must not change the answer: the Donation is refused either way, and
       // the next actor or the scheduled expiry job records it.
       try {
-        await expireIfPastDeadline(prisma, campaign.id, now);
+        await expireIfPastDeadline(db, campaign.id, now);
       } catch (err) {
         console.error(`[donations] lazy expiry failed for campaign ${campaign.id}:`, err);
       }

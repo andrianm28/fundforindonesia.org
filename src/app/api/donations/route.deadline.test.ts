@@ -44,6 +44,10 @@ vi.mock('@/lib/prisma', () => ({
   ),
 }));
 
+vi.mock('@/db', () => ({
+  db: new Proxy({}, { get: (_target, key) => (holder.db.db as unknown as Record<string | symbol, unknown>)[key] }),
+}));
+
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn(async () => null) }));
 
 vi.mock('@/lib/payments', async () => {

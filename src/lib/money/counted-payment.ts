@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, notExists } from 'drizzle-orm';
 import { isDrizzle, type DrizzleReader } from '@/db/reader';
 import { donation, payment } from '@/db/schema';
 import type { Prisma } from '@/generated/prisma/client';
@@ -19,7 +19,8 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
  * "Donasi uji" line (`testDonationAmountForCampaign`).
  *
  * This is the ONE definition. A caller that needs "the Payments that count"
- * spreads `countedPaymentWhere()` into its Payment query, or filters rows with
+ * spreads `countedPaymentWhere()` into its Payment query (or puts
+ * `countedPaymentCondition()` in a Drizzle one), or filters rows with
  * `isCountedPayment`; nobody writes `sandbox: false` themselves.
  *
  * Deliberately not applied to the Ledger paths that read money by account
@@ -30,6 +31,24 @@ import { isBetaSandbox } from '@/lib/deploy-environment';
 /** A Prisma `where` fragment for Payment rows that count. */
 export function countedPaymentWhere(): Prisma.PaymentWhereInput {
   return { sandbox: false };
+}
+
+/** The same rule as a Drizzle condition on `payment`. */
+export function countedPaymentCondition() {
+  return eq(payment.sandbox, false);
+}
+
+/**
+ * As a Drizzle condition on `donation`: none of its Payments is a beta
+ * (sandbox) one, so a Donation without any Payment passes too.
+ */
+export function hasNoSandboxPayment(db: DrizzleReader) {
+  return notExists(
+    db
+      .select({ id: payment.id })
+      .from(payment)
+      .where(and(eq(payment.donationId, donation.id), eq(payment.sandbox, true))),
+  );
 }
 
 /** The same rule for a row already in hand. */

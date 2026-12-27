@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { dbDouble, statements } from '../../tests/support/db-double';
 import { TOP_DONORS_LIMIT, topDonorsForCampaign } from './top-donors';
 
 /**
@@ -19,8 +20,8 @@ type Row = {
 };
 
 function dbReturning(rows: Row[]) {
-  const findMany = vi.fn(async () => rows);
-  return { db: { donation: { findMany } } as never, findMany };
+  statements.select.mockReset().mockResolvedValue(rows);
+  return { db: dbDouble as never };
 }
 
 describe('topDonorsForCampaign', () => {
@@ -65,22 +66,17 @@ describe('topDonorsForCampaign', () => {
     expect((await topDonorsForCampaign(db, 'c'))[0].donorName).toBe('Anonim');
   });
 
-  it('asks only for confirmed Donations with a PAID, counted (non-sandbox) Payment, largest first, and selects no contact or message field', async () => {
-    const { db, findMany } = dbReturning([]);
+  // Which Donations count (confirmed, a PAID non-sandbox Payment) and their order
+  // are proven on a real Postgres: src/app/api/campaigns/campaign-reads.real-db.test.ts.
+  it('takes at most TOP_DONORS_LIMIT and selects no contact or message field', async () => {
+    const { db } = dbReturning([]);
 
     await topDonorsForCampaign(db, 'camp-1');
 
-    const args = findMany.mock.calls[0] as unknown as [
-      { where: Record<string, unknown>; orderBy: unknown; take: number; select: Record<string, unknown> },
-    ];
-    const { where, orderBy, take, select } = args[0];
-    expect(where).toEqual({
-      campaignId: 'camp-1',
-      paymentStatus: 'confirmed',
-      payments: { some: { status: 'PAID', sandbox: false } },
-    });
-    expect(orderBy).toEqual([{ amount: 'desc' }, { createdAt: 'asc' }]);
-    expect(take).toBe(TOP_DONORS_LIMIT);
-    expect(Object.keys(select).sort()).toEqual(['amount', 'donor', 'guestName', 'isAnonymous']);
+    const [statement] = statements.select.mock.lastCall!;
+    expect(statement.table).toBe('Donation');
+    expect(statement.limit).toBe(TOP_DONORS_LIMIT);
+    expect(Object.keys(statement.fields!).sort()).toEqual(['amount', 'donor', 'guestName', 'isAnonymous']);
+    expect(Object.keys(statement.fields!.donor as object)).toEqual(['name']);
   });
 });

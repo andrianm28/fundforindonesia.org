@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '@/db/schema';
 import * as relations from '@/db/relations';
 import type { Database } from '@/db';
+import { endPool } from './end-pool';
 
 /**
  * A throwaway Postgres database, migrated by prisma/migrations exactly as CI
@@ -62,12 +63,7 @@ export async function createRealDrizzleDb(prefix: string): Promise<RealDrizzleDb
     db,
     pool,
     async drop() {
-      // `end` resolves before the idle sockets have closed, and FORCE then ends
-      // those sessions (57P01), which would surface as an uncaught error.
-      pool.on('error', (error: Error & { code?: string }) => {
-        if (error.code !== '57P01') throw error;
-      });
-      await pool.end();
+      await endPool(pool);
       const cleanup = new Client({ connectionString: TEST_DATABASE_URL });
       await cleanup.connect();
       await cleanup.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);

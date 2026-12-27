@@ -16,6 +16,10 @@ vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy({}, { get: (_target, key: string) => (holder.db.prisma as Record<string, unknown>)[key] }),
 }));
 
+vi.mock('@/db', () => ({
+  db: new Proxy({}, { get: (_target, key: string) => (holder.db.db as unknown as Record<string, unknown>)[key] }),
+}));
+
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 // PKS 3.9: the aggregation has its own tests in src/lib/donation-summaries.test.ts.

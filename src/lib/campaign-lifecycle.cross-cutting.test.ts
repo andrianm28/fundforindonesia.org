@@ -89,7 +89,7 @@ const COMMANDS: Record<string, CommandCase> = {
       verificationRequests: [verificationRequestRow()],
     }),
     run: (db, p) =>
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         requestId: 'verification-1',
         actor: p.actor ?? verifier,
@@ -115,7 +115,7 @@ const COMMANDS: Record<string, CommandCase> = {
       verificationRequests: [verificationRequestRow()],
     }),
     run: (db, p) =>
-      decideVerificationRequest(db.prisma as never, {
+      decideVerificationRequest(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         requestId: 'verification-1',
         actor: p.actor ?? verifier,
@@ -142,7 +142,7 @@ const COMMANDS: Record<string, CommandCase> = {
       campaignUpdates: [{ id: 'update-1', campaignId: 'campaign-1' }],
     }),
     run: (db, p) =>
-      completeCampaign(db.prisma as never, {
+      completeCampaign(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? admin,
         reason: reasonOf(p),
@@ -165,7 +165,7 @@ const COMMANDS: Record<string, CommandCase> = {
       campaignUpdates: [{ id: 'update-1', campaignId: 'campaign-1' }],
     }),
     run: (db, p) =>
-      completeCampaign(db.prisma as never, {
+      completeCampaign(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? owner,
         now: NOW,
@@ -185,7 +185,7 @@ const COMMANDS: Record<string, CommandCase> = {
   requestCancellation: {
     seed: (campaign) => ({ campaigns: [active(campaign)] }),
     run: (db, p) =>
-      requestCancellation(db.prisma as never, {
+      requestCancellation(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? owner,
         reason: reasonOf(p),
@@ -205,7 +205,7 @@ const COMMANDS: Record<string, CommandCase> = {
   'decideCancellation approving': {
     seed: (campaign) => ({ campaigns: [active(campaign)], cancellationRequests: [cancellationRequestRow()] }),
     run: (db, p) =>
-      decideCancellation(db.prisma as never, {
+      decideCancellation(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         requestId: 'request-1',
         actor: p.actor ?? admin,
@@ -229,7 +229,7 @@ const COMMANDS: Record<string, CommandCase> = {
   'decideCancellation rejecting': {
     seed: (campaign) => ({ campaigns: [active(campaign)], cancellationRequests: [cancellationRequestRow()] }),
     run: (db, p) =>
-      decideCancellation(db.prisma as never, {
+      decideCancellation(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         requestId: 'request-1',
         actor: p.actor ?? admin,
@@ -253,7 +253,7 @@ const COMMANDS: Record<string, CommandCase> = {
   suspendCampaign: {
     seed: (campaign) => ({ campaigns: [active(campaign)] }),
     run: (db, p) =>
-      suspendCampaign(db.prisma as never, {
+      suspendCampaign(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? admin,
         reason: reasonOf(p),
@@ -284,7 +284,7 @@ const COMMANDS: Record<string, CommandCase> = {
       ],
     }),
     run: (db, p) =>
-      liftSuspension(db.prisma as never, {
+      liftSuspension(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? admin,
         reason: reasonOf(p),
@@ -305,7 +305,7 @@ const COMMANDS: Record<string, CommandCase> = {
   'setUrgent setting': {
     seed: (campaign) => ({ campaigns: [active(campaign)] }),
     run: (db, p) =>
-      setUrgent(db.prisma as never, {
+      setUrgent(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? admin,
         urgent: true,
@@ -327,7 +327,7 @@ const COMMANDS: Record<string, CommandCase> = {
   'setUrgent clearing': {
     seed: (campaign) => ({ campaigns: [active({ isUrgent: true, ...campaign })] }),
     run: (db, p) =>
-      setUrgent(db.prisma as never, {
+      setUrgent(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? admin,
         urgent: false,
@@ -345,7 +345,7 @@ const COMMANDS: Record<string, CommandCase> = {
   flagCampaign: {
     seed: (campaign) => ({ campaigns: [active(campaign)] }),
     run: (db, p) =>
-      flagCampaign(db.prisma as never, {
+      flagCampaign(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         actor: p.actor ?? verifier,
         reason: reasonOf(p),
@@ -367,7 +367,7 @@ const COMMANDS: Record<string, CommandCase> = {
   dismissFlag: {
     seed: (campaign) => ({ campaigns: [active(campaign)], campaignFlags: [campaignFlagRow()] }),
     run: (db, p) =>
-      dismissFlag(db.prisma as never, {
+      dismissFlag(db.db as never, {
         campaignId: p.campaignId ?? 'campaign-1',
         flagId: 'flag-1',
         actor: p.actor ?? admin,

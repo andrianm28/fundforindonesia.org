@@ -64,7 +64,7 @@ describe('deciding a change request: the 12 month limit is judged again at appro
     const late = new Date('2026-12-01T10:00:00Z');
     db.verificationRequests[0].proposedChanges = { deadline: '2027-12-31T00:00:00Z' };
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -82,7 +82,7 @@ describe('deciding a change request: the 12 month limit is judged again at appro
     const db = changeDb();
     db.verificationRequests[0].proposedChanges = { deadline: '2027-12-31T00:00:00Z' };
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -101,7 +101,7 @@ describe('deciding a change request', () => {
     const db = changeDb();
     const { sent, mailer } = sentMails();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -136,7 +136,7 @@ describe('deciding a change request', () => {
   it('refuses to approve with a required item unticked, applying nothing (422)', async () => {
     const db = changeDb();
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -154,7 +154,7 @@ describe('deciding a change request', () => {
     const db = changeDb();
     const { sent, mailer } = sentMails();
 
-    const result = await decideVerificationRequest(db.prisma as never, {
+    const result = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -182,7 +182,7 @@ describe('deciding a change request', () => {
   it('rejecting without a reason is refused with a 400, discarding nothing yet', async () => {
     const db = changeDb();
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -201,7 +201,7 @@ describe('deciding a change request', () => {
       campaigns: [campaignRow({ lifecycleStatus: 'SUSPENDED', deadline: DEADLINE, targetAmount: 50_000_000 })],
     });
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: verifier,
@@ -220,7 +220,7 @@ describe('withdrawing a change request', () => {
   it('marks the request withdrawn and keeps the Campaign Active on its old values, logging no status change', async () => {
     const db = changeDb();
 
-    const result = await withdrawVerificationRequest(db.prisma as never, {
+    const result = await withdrawVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-change',
       actor: fundraiser,

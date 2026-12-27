@@ -1,17 +1,35 @@
 import { render, screen, cleanup, within } from '@testing-library/react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // The page checks the assignment itself (operator-pages-check-assignment.test.ts).
 vi.mock('@/lib/auth', () => ({ getServerSession: async () => ({ user: { id: 'operator-1', assignments: ['ADMIN'] } }) }));
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    campaign: { findMany: vi.fn() },
-    cancellationRequest: { findMany: vi.fn() },
-  },
-}));
+// Which Campaigns each queue takes is proven on a real Postgres
+// (lifecycle-pages.real-db.test.tsx); here the two Campaign queues are told
+// apart by their condition.
+vi.mock('@/db', async () => ({ db: (await import('../../../../../tests/support/db-double')).dbDouble }));
 
-import { prisma } from '@/lib/prisma';
+import { rendered, statements } from '../../../../../tests/support/db-double';
 import AdminCampaignLifecycleQueuePage from './page';
+
+const reads = {
+  campaign: { findMany: vi.fn() },
+  cancellationRequest: { findMany: vi.fn() },
+};
+
+beforeEach(() => {
+  statements.select.mockImplementation(async ({ table, where }) => {
+    if (table === 'CancellationRequest') return reads.cancellationRequest.findMany();
+    // The flagged queue's condition is an EXISTS over the Flags; the double
+    // cannot render its subquery, so it is told apart by failing to.
+    let lifecycleStatus: unknown;
+    try {
+      lifecycleStatus = rendered(where).params[0];
+    } catch {
+      lifecycleStatus = undefined;
+    }
+    return reads.campaign.findMany({ where: lifecycleStatus === 'SUSPENDED' ? { lifecycleStatus } : { flags: true } });
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -27,7 +45,7 @@ afterEach(() => {
  */
 describe('AdminCampaignLifecycleQueuePage', () => {
   it('lists a flagged Campaign under "menunggu keputusan suspension", linking to its detail page', async () => {
-    vi.mocked(prisma.campaign.findMany).mockImplementation(((args: {
+    vi.mocked(reads.campaign.findMany).mockImplementation(((args: {
       where: { flags?: unknown; lifecycleStatus?: unknown };
     }) => {
       if (args.where.flags) {
@@ -37,7 +55,7 @@ describe('AdminCampaignLifecycleQueuePage', () => {
       }
       return Promise.resolve([]);
     }) as never);
-    vi.mocked(prisma.cancellationRequest.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findMany).mockResolvedValue([] as never);
 
     render(await AdminCampaignLifecycleQueuePage());
 
@@ -48,7 +66,7 @@ describe('AdminCampaignLifecycleQueuePage', () => {
   });
 
   it('lists a SUSPENDED Campaign under "bisa dicabut"', async () => {
-    vi.mocked(prisma.campaign.findMany).mockImplementation(((args: {
+    vi.mocked(reads.campaign.findMany).mockImplementation(((args: {
       where: { flags?: unknown; lifecycleStatus?: unknown };
     }) => {
       if (args.where.lifecycleStatus) {
@@ -58,7 +76,7 @@ describe('AdminCampaignLifecycleQueuePage', () => {
       }
       return Promise.resolve([]);
     }) as never);
-    vi.mocked(prisma.cancellationRequest.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findMany).mockResolvedValue([] as never);
 
     render(await AdminCampaignLifecycleQueuePage());
 
@@ -67,8 +85,8 @@ describe('AdminCampaignLifecycleQueuePage', () => {
   });
 
   it('lists a pending Cancellation request under its own section', async () => {
-    vi.mocked(prisma.campaign.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findMany).mockResolvedValue([
+    vi.mocked(reads.campaign.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findMany).mockResolvedValue([
       {
         id: 'req-1',
         reason: 'Sudah tidak butuh dana lagi.',
@@ -85,8 +103,8 @@ describe('AdminCampaignLifecycleQueuePage', () => {
   });
 
   it('says so when every queue is empty rather than showing empty tables', async () => {
-    vi.mocked(prisma.campaign.findMany).mockResolvedValue([] as never);
-    vi.mocked(prisma.cancellationRequest.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.campaign.findMany).mockResolvedValue([] as never);
+    vi.mocked(reads.cancellationRequest.findMany).mockResolvedValue([] as never);
 
     render(await AdminCampaignLifecycleQueuePage());
 

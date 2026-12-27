@@ -1,4 +1,7 @@
-import type { CampaignStatusChangeAction, PrismaClient, StatusChangeCapacity } from '@/generated/prisma/client';
+import { asc, eq } from 'drizzle-orm';
+import type { Database } from '@/db';
+import { campaignStatusChange, user } from '@/db/schema';
+import type { CampaignStatusChangeAction, StatusChangeCapacity } from '@/generated/prisma/client';
 
 /**
  * The Campaign's status history as the moderation and admin screens show it
@@ -47,27 +50,28 @@ export type StatusHistoryEntry = {
 
 /** The Campaign's changes, oldest first, ready to show to a Verifier or Admin. */
 export async function loadCampaignStatusHistory(
-  prisma: Pick<PrismaClient, 'campaignStatusChange'>,
+  db: Pick<Database, 'select'>,
   campaignId: string
 ): Promise<StatusHistoryEntry[]> {
-  const changes = await prisma.campaignStatusChange.findMany({
-    where: { campaignId },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: {
-      id: true,
-      action: true,
-      final: true,
-      capacity: true,
-      reason: true,
-      createdAt: true,
-      actor: { select: { name: true } },
-    },
-  });
+  const changes = await db
+    .select({
+      id: campaignStatusChange.id,
+      action: campaignStatusChange.action,
+      final: campaignStatusChange.final,
+      capacity: campaignStatusChange.capacity,
+      reason: campaignStatusChange.reason,
+      createdAt: campaignStatusChange.createdAt,
+      actorName: user.name,
+    })
+    .from(campaignStatusChange)
+    .leftJoin(user, eq(user.id, campaignStatusChange.actorId))
+    .where(eq(campaignStatusChange.campaignId, campaignId))
+    .orderBy(asc(campaignStatusChange.createdAt), asc(campaignStatusChange.id));
   return changes.map((change) => ({
     id: change.id,
     label: statusChangeLabel(change),
     capacity: CAPACITY_LABEL[change.capacity],
-    actorName: change.actor?.name ?? null,
+    actorName: change.actorName ?? null,
     reason: change.reason,
     at: change.createdAt,
   }));

@@ -1,7 +1,9 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { getTableName, type Column } from 'drizzle-orm';
 import { CampaignStatusChangeAction } from '@/generated/prisma/client';
 import { loadCampaignStatusHistory, statusChangeLabel } from './campaign-status-history';
+import { dbDouble, rendered, statements } from '../../tests/support/db-double';
 
 describe('statusChangeLabel (PKS pasal 3.4)', () => {
   const expected: Record<string, string> = {
@@ -36,17 +38,20 @@ describe('statusChangeLabel (PKS pasal 3.4)', () => {
 
 describe('loadCampaignStatusHistory', () => {
   it("reads one Campaign's changes oldest first and names who acted, in what capacity, and why", async () => {
-    const findMany = vi.fn().mockResolvedValue([
-      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-11-01T01:00:00Z'), actor: { name: 'Siti' } },
-      { id: 'c2', action: 'SUBMISSION_REJECTED', final: true, capacity: 'VERIFIER', reason: 'Terindikasi penipuan.', createdAt: new Date('2026-11-02T01:00:00Z'), actor: { name: 'Budi' } },
-      { id: 'c3', action: 'EXPIRED', final: false, capacity: 'SYSTEM', reason: null, createdAt: new Date('2026-11-03T01:00:00Z'), actor: null },
+    statements.select.mockResolvedValue([
+      { id: 'c1', action: 'SUBMITTED', final: false, capacity: 'FUNDRAISER', reason: null, createdAt: new Date('2026-11-01T01:00:00Z'), actorName: 'Siti' },
+      { id: 'c2', action: 'SUBMISSION_REJECTED', final: true, capacity: 'VERIFIER', reason: 'Terindikasi penipuan.', createdAt: new Date('2026-11-02T01:00:00Z'), actorName: 'Budi' },
+      { id: 'c3', action: 'EXPIRED', final: false, capacity: 'SYSTEM', reason: null, createdAt: new Date('2026-11-03T01:00:00Z'), actorName: null },
     ]);
 
-    const history = await loadCampaignStatusHistory({ campaignStatusChange: { findMany } } as never, 'campaign-1');
+    const history = await loadCampaignStatusHistory(dbDouble, 'campaign-1');
 
-    expect(findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { campaignId: 'campaign-1' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    );
+    const statement = statements.select.mock.lastCall![0];
+    expect(rendered(statement.where)).toEqual({ sql: '"CampaignStatusChange"."campaignId" = $1', params: ['campaign-1'] });
+    expect(statement.orderBy!.map((order) => rendered(order).sql)).toEqual([
+      '"CampaignStatusChange"."createdAt" asc',
+      '"CampaignStatusChange"."id" asc',
+    ]);
     expect(history).toEqual([
       { id: 'c1', label: 'Diajukan', capacity: 'Penggalang', actorName: 'Siti', reason: null, at: new Date('2026-11-01T01:00:00Z') },
       { id: 'c2', label: 'Ditolak', capacity: 'Verifier', actorName: 'Budi', reason: 'Terindikasi penipuan.', at: new Date('2026-11-02T01:00:00Z') },
@@ -55,10 +60,11 @@ describe('loadCampaignStatusHistory', () => {
   });
 
   it('selects only the actor name, never the account row', async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
+    statements.select.mockResolvedValue([]);
 
-    await loadCampaignStatusHistory({ campaignStatusChange: { findMany } } as never, 'campaign-1');
+    await loadCampaignStatusHistory(dbDouble, 'campaign-1');
 
-    expect(findMany.mock.calls[0][0].select.actor).toEqual({ select: { name: true } });
+    const fields = Object.values(statements.select.mock.lastCall![0].fields!) as Column[];
+    expect(fields.filter((column) => getTableName(column.table) === 'User').map((column) => column.name)).toEqual(['name']);
   });
 });

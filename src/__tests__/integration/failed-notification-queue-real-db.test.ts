@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { PrismaClient } from '@/generated/prisma/client';
 import type { Mailer, MailMessage } from '@/lib/mail';
 import { blockedStatements } from '../../../tests/support/lock-wait';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * PKS pemenuhan 05 (Pasal 8(2)): the failed notification queue, against a REAL
@@ -114,7 +115,7 @@ describe.skipIf(!DATABASE_URL)('failed notification queue -- against real Postgr
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

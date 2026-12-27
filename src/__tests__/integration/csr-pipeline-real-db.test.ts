@@ -13,6 +13,7 @@ import * as schema from '@/db/schema';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@/generated/prisma/client';
 import { sealUserEmail } from '@/lib/contact-fields';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * pks-pemenuhan/17 against real Postgres: the CSR pipeline as the routes run it.
@@ -100,7 +101,7 @@ describe.skipIf(!DATABASE_URL)('CSR pipeline -- against real Postgres (pks-pemen
     if (!DATABASE_URL) return;
     vi.unstubAllEnvs();
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     await rm(documentRoot, { recursive: true, force: true });
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();

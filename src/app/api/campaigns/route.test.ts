@@ -21,6 +21,11 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 // Mock auth
+vi.mock('@/db', async () => {
+  const { drizzleOverPrismaMocks } = await import('../../../../tests/support/drizzle-over-prisma-mocks');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: drizzleOverPrismaMocks(() => prisma as never) };
+});
 vi.mock('@/lib/auth', () => ({
   getServerSession: vi.fn(),
 }));
@@ -357,7 +362,7 @@ describe('POST /api/campaigns', () => {
     mockCreate.mockResolvedValue({ id: 'c1' } as never);
 
     const request = createPostRequest(validBody);
-    await POST(request);
+    const response = await POST(request);
 
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -372,15 +377,10 @@ describe('POST /api/campaigns', () => {
           creatorId: 'user-1',
           deadline: new Date('2026-12-31T23:59:59.000Z'),
         }),
-        include: {
-          creator: {
-            select: {
-              name: true,
-            },
-          },
-        },
       })
     );
+    // The created Campaign is answered with its Fundraiser's name and nothing else of theirs.
+    expect((await response.json()).creator).toEqual({ name: 'Fundraiser' });
   });
 
   it('generates a slug from the title', async () => {

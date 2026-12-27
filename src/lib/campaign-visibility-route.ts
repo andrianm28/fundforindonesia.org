@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { eq } from 'drizzle-orm';
+import { db } from '@/db';
+import { campaign as campaignTable } from '@/db/schema';
 import { getServerSession } from '@/lib/auth';
 // From subject-guard, where it is defined, rather than the campaign-lifecycle
 // re-export: this read path needs none of the lifecycle commands.
@@ -50,10 +52,15 @@ export type ViewableCampaign = {
  * answer stays the same for everyone.
  */
 export async function findViewableCampaign(slug: string): Promise<ViewableCampaign | null> {
-  const campaign = await prisma.campaign.findUnique({
-    where: { slug },
-    select: { id: true, creatorId: true, lifecycleStatus: true, deadline: true },
-  });
+  const [campaign] = await db
+    .select({
+      id: campaignTable.id,
+      creatorId: campaignTable.creatorId,
+      lifecycleStatus: campaignTable.lifecycleStatus,
+      deadline: campaignTable.deadline,
+    })
+    .from(campaignTable)
+    .where(eq(campaignTable.slug, slug));
   if (!campaign) return null;
 
   const status = effectiveStatus(campaign, new Date());

@@ -8,6 +8,7 @@ import {
 } from './status-emails';
 import { sealDonationGuestEmail, sealUserEmail } from './contact-fields';
 import { MockMailer, type Mailer } from './mail';
+import { dbDouble, rendered, statements } from '../../tests/support/db-double';
 
 /**
  * Who each ticket-68 email reaches, read after the change has committed, and
@@ -55,6 +56,14 @@ function prismaWith(rows: {
     campaign: { findUnique: vi.fn().mockResolvedValue(rows.campaign ?? null) },
     user: { findUnique: vi.fn().mockResolvedValue(rows.user ?? null) },
   };
+}
+
+/** The two reads emailSuspension makes, answered by table. */
+function dbWith(rows: { campaign?: unknown; user?: unknown }) {
+  statements.select.mockImplementation(async ({ table }) => {
+    const row = table === 'Campaign' ? rows.campaign : rows.user;
+    return row ? [row] : [];
+  });
 }
 
 function logged(spy: ReturnType<typeof vi.spyOn>): Array<Record<string, unknown>> {
@@ -207,25 +216,26 @@ describe('emailRefundOutcome', () => {
 describe('emailSuspension', () => {
   it("emails the Campaign's Fundraiser with the reason", async () => {
     const mailer = new MockMailer();
-    const prisma = prismaWith({
+    dbWith({
       campaign: { title: 'Sumur Desa', creatorId: 'fundraiser-1' },
       user: { name: 'Siti', ...sealUserEmail('siti@example.test') },
     });
-    await emailSuspension(prisma as never, { campaignId: 'c-1', event: 'suspended', reason: 'Dokumen palsu' }, mailer);
+    await emailSuspension(dbDouble, { campaignId: 'c-1', event: 'suspended', reason: 'Dokumen palsu' }, mailer);
 
-    expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'fundraiser-1' } }));
+    const userRead = statements.select.mock.calls.map(([statement]) => statement).find((s) => s.table === 'User')!;
+    expect(rendered(userRead.where).params).toEqual(['fundraiser-1']);
     expect(mailer.sent[0].to).toBe('siti@example.test');
     expect(mailer.sent[0].text).toContain('Alasan: Dokumen palsu');
   });
 
   it('never throws when the send fails', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const prisma = prismaWith({
+    dbWith({
       campaign: { title: 'Sumur Desa', creatorId: 'fundraiser-1' },
       user: { name: 'Siti', ...sealUserEmail('siti@example.test') },
     });
     await expect(
-      emailSuspension(prisma as never, { campaignId: 'c-1', event: 'lifted', reason: 'OK', statusLabel: 'Active' }, failing),
+      emailSuspension(dbDouble, { campaignId: 'c-1', event: 'lifted', reason: 'OK', statusLabel: 'Active' }, failing),
     ).resolves.toBeUndefined();
     expect(logged(errors)[0]).toMatchObject({ event: 'mail_send_failed', mail: 'suspension_lifted', campaignId: 'c-1' });
   });

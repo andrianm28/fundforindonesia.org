@@ -21,6 +21,11 @@ vi.mock('@/lib/prisma', () => ({
     },
   },
 }));
+vi.mock('@/db', async () => {
+  const { drizzleOverPrismaMocks } = await import('../../../../tests/support/drizzle-over-prisma-mocks');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: drizzleOverPrismaMocks(() => prisma as never) };
+});
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { POST } from './route';

@@ -44,7 +44,7 @@ describe('requestCampaignChange', () => {
   it('opens a PENDING change request with the checklist snapshot and the proposed values, leaving the Campaign Active on its old values', async () => {
     const db = activeDb();
 
-    const result = await requestCampaignChange(db.prisma as never, {
+    const result = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { targetAmount: 100_000_000, deadline: NEW_DEADLINE.toISOString() },
@@ -85,7 +85,7 @@ describe('requestCampaignChange', () => {
   it('accepts a target-only change', async () => {
     const db = activeDb();
 
-    await requestCampaignChange(db.prisma as never, {
+    await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { targetAmount: 75_000_000 },
@@ -105,7 +105,7 @@ describe('requestCampaignChange', () => {
       verificationRequests: [verificationRequestRow({ kind: 'CHANGE', proposedChanges: { targetAmount: 60_000_000 } })],
     });
 
-    const error = await requestCampaignChange(seeded.prisma as never, {
+    const error = await requestCampaignChange(seeded.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { targetAmount: 100_000_000 },
@@ -126,7 +126,7 @@ describe('requestCampaignChange', () => {
         checklistItems: CHECKLIST,
       });
 
-      const error = await requestCampaignChange(db.prisma as never, {
+      const error = await requestCampaignChange(db.db as never, {
         campaignId: 'campaign-1',
         actor: fundraiser,
         changes: { targetAmount: 100_000_000 },
@@ -144,7 +144,7 @@ describe('requestCampaignChange', () => {
   ])('refuses %s with 403 NOT_AUTHORIZED, writing nothing', async (_who, actor) => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor,
       changes: { targetAmount: 100_000_000 },
@@ -163,7 +163,7 @@ describe('requestCampaignChange', () => {
   ])('refuses a target of %s with a 400, writing nothing', async (_name, targetAmount) => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { targetAmount },
@@ -178,7 +178,7 @@ describe('requestCampaignChange', () => {
   it('refuses an unreadable deadline with a 400, writing nothing', async () => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { deadline: 'kapan-kapan' },
@@ -192,7 +192,7 @@ describe('requestCampaignChange', () => {
   it('refuses clearing the deadline of a donation Campaign with a 422, writing nothing', async () => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { deadline: null },
@@ -206,7 +206,7 @@ describe('requestCampaignChange', () => {
   it('refuses a new deadline beyond 12 months with a 422, writing nothing (C12)', async () => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { deadline: '2027-10-01T00:00:00Z' },
@@ -220,7 +220,7 @@ describe('requestCampaignChange', () => {
   it('lets a wakaf Campaign ask for a deadline beyond 12 months (C12)', async () => {
     const db = activeDb({ kind: 'WAKAF' });
 
-    await requestCampaignChange(db.prisma as never, {
+    await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { deadline: '2030-01-01T00:00:00Z' },
@@ -233,7 +233,7 @@ describe('requestCampaignChange', () => {
   it('refuses a change that changes nothing with a 400, writing nothing', async () => {
     const db = activeDb();
 
-    const error = await requestCampaignChange(db.prisma as never, {
+    const error = await requestCampaignChange(db.db as never, {
       campaignId: 'campaign-1',
       actor: fundraiser,
       changes: { targetAmount: 50_000_000, deadline: DEADLINE.toISOString() },

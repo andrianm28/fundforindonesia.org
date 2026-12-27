@@ -97,7 +97,7 @@ describe('lazy expiry', () => {
   it('tells the Fundraiser their Campaign has ended', async () => {
     const db = makeCampaignDb({ campaigns: [activePastDeadline()] });
 
-    await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(db.notifications).toEqual([
       expect.objectContaining({ userId: 'creator-1', link: '/campaign/bantu-korban-banjir' }),
@@ -108,7 +108,7 @@ describe('lazy expiry', () => {
   it('leaving Active clears Urgent in the same change and logs it with capacity SYSTEM', async () => {
     const db = makeCampaignDb({ campaigns: [activePastDeadline({ isUrgent: true })] });
 
-    const expired = await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    const expired = await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(expired).toBe(true);
     expect(db.campaign()).toMatchObject({ lifecycleStatus: 'EXPIRED', isUrgent: false });
@@ -128,7 +128,7 @@ describe('lazy expiry', () => {
   it('logs no Urgent change when the Campaign was not Urgent', async () => {
     const db = makeCampaignDb({ campaigns: [activePastDeadline({ isUrgent: false })] });
 
-    await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(db.statusChanges.map((s) => s.action)).toEqual(['EXPIRED']);
   });
@@ -141,7 +141,7 @@ describe('lazy expiry', () => {
   ])('leaves %s alone', async (_label, row) => {
     const db = makeCampaignDb({ campaigns: [row] });
 
-    const expired = await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    const expired = await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(expired).toBe(false);
     expect(db.campaigns).toEqual([row]);
@@ -158,7 +158,7 @@ describe('lazy expiry', () => {
       Object.assign(data.campaigns[0], { lifecycleStatus: 'SUSPENDED' });
     });
 
-    const error = await decideVerificationRequest(db.prisma as never, {
+    const error = await decideVerificationRequest(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'verification-1',
       actor: verifier,

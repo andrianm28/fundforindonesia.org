@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '@/db';
 import type { PrismaClient } from '@/generated/prisma/client';
+import { endPool } from '../../../tests/support/end-pool';
 
 /**
  * Ticket csr-06b: the public-endpoint rate limit against a REAL Postgres. The
@@ -60,7 +61,7 @@ describe.skipIf(!DATABASE_URL)('rate limit -- against real Postgres (csr-06b)', 
   afterAll(async () => {
     if (!DATABASE_URL) return;
     await prisma?.$disconnect();
-    await pool?.end();
+    await endPool(pool);
     const admin = new Client({ connectionString: DATABASE_URL });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);

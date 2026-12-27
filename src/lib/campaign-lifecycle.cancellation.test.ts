@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { getTableName, type Table } from 'drizzle-orm';
 import {
   completeCampaign,
   requestCancellation,
@@ -31,7 +32,7 @@ describe('requestCancellation', () => {
   it('records a PENDING request from the owner and leaves the Campaign Active', async () => {
     const db = makeCampaignDb({ campaigns: [activeCampaign()] });
 
-    const result = await requestCancellation(db.prisma as never, {
+    const result = await requestCancellation(db.db as never, {
       campaignId: 'campaign-1',
       actor: owner,
       reason: '  Pasien sudah sembuh.  ',
@@ -61,7 +62,7 @@ describe('requestCancellation', () => {
   it('accepts an owner who also holds the ADMIN assignment: on their own Campaign they are its Fundraiser', async () => {
     const db = makeCampaignDb({ campaigns: [activeCampaign()] });
 
-    const result = await requestCancellation(db.prisma as never, {
+    const result = await requestCancellation(db.db as never, {
       campaignId: 'campaign-1',
       actor: { userId: 'creator-1', assignments: ['ADMIN'] },
       reason: 'Alasan.',
@@ -74,7 +75,7 @@ describe('requestCancellation', () => {
   it('accepts a reason of exactly 1000 characters', async () => {
     const db = makeCampaignDb({ campaigns: [activeCampaign()] });
 
-    const result = await requestCancellation(db.prisma as never, {
+    const result = await requestCancellation(db.db as never, {
       campaignId: 'campaign-1',
       actor: owner,
       reason: 'a'.repeat(1000),
@@ -95,7 +96,7 @@ describe('requestCancellation', () => {
   ] as const)('refuses a Campaign stored %s with InvalidTransitionError', async (lifecycleStatus) => {
     const db = makeCampaignDb({ campaigns: [campaignRow({ lifecycleStatus })] });
 
-    const error = await requestCancellation(db.prisma as never, {
+    const error = await requestCancellation(db.db as never, {
       campaignId: 'campaign-1',
       actor: owner,
       reason: 'Alasan.',
@@ -114,7 +115,7 @@ describe('requestCancellation', () => {
     });
 
     await expect(
-      requestCancellation(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: 'Lagi.', now: NOW }),
+      requestCancellation(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: 'Lagi.', now: NOW }),
     ).rejects.toBeInstanceOf(CancellationAlreadyPendingError);
 
     expect(db.cancellationRequests).toHaveLength(1);
@@ -126,7 +127,7 @@ describe('requestCancellation', () => {
       cancellationRequests: [cancellationRequestRow({ status })],
     });
 
-    await requestCancellation(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: 'Lagi.', now: NOW });
+    await requestCancellation(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: 'Lagi.', now: NOW });
 
     expect(db.cancellationRequests.map((r) => r.status)).toEqual([status, 'PENDING']);
   });
@@ -137,7 +138,7 @@ describe('requestCancellation', () => {
       cancellationRequests: [cancellationRequestRow({ campaignId: 'campaign-2' })],
     });
 
-    await requestCancellation(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: 'Alasan.', now: NOW });
+    await requestCancellation(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: 'Alasan.', now: NOW });
 
     expect(db.cancellationRequests).toHaveLength(2);
   });
@@ -153,7 +154,7 @@ describe('a PENDING request lapses when the Campaign leaves Active', () => {
       ],
     });
 
-    await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(db.cancellationRequest()).toMatchObject({ status: 'SUPERSEDED', decidedById: null });
     expect(db.cancellationRequest().decidedAt).toEqual(NOW);
@@ -166,7 +167,7 @@ describe('a PENDING request lapses when the Campaign leaves Active', () => {
       cancellationRequests: [cancellationRequestRow({ campaignId: 'campaign-2' })],
     });
 
-    await expireIfPastDeadline(db.prisma as never, 'campaign-1', NOW);
+    await expireIfPastDeadline(db.db as never, 'campaign-1', NOW);
 
     expect(db.cancellationRequest().status).toBe('PENDING');
   });
@@ -186,11 +187,11 @@ describe('a PENDING request lapses on the Completed and Suspended exits too', ()
   }
 
   function complete(db: Db, actor: typeof owner | typeof admin = owner, reason?: string) {
-    return completeCampaign(db.prisma as never, { campaignId: 'campaign-1', actor, reason, now: NOW });
+    return completeCampaign(db.db as never, { campaignId: 'campaign-1', actor, reason, now: NOW });
   }
 
   function suspend(db: Db) {
-    return suspendCampaign(db.prisma as never, {
+    return suspendCampaign(db.db as never, {
       campaignId: 'campaign-1',
       actor: admin,
       reason: 'Laporan penipuan terverifikasi.',
@@ -199,7 +200,7 @@ describe('a PENDING request lapses on the Completed and Suspended exits too', ()
   }
 
   function lift(db: Db) {
-    return liftSuspension(db.prisma as never, {
+    return liftSuspension(db.db as never, {
       campaignId: 'campaign-1',
       actor: otherAdmin,
       reason: 'Klarifikasi diterima.',
@@ -208,7 +209,7 @@ describe('a PENDING request lapses on the Completed and Suspended exits too', ()
   }
 
   function decide(db: Db, decision: 'approve' | 'reject') {
-    return decideCancellation(db.prisma as never, {
+    return decideCancellation(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'request-1',
       actor: otherAdmin,
@@ -224,18 +225,18 @@ describe('a PENDING request lapses on the Completed and Suspended exits too', ()
    * side effects: whatever the hook did must roll back with it.
    */
   function failNotificationWrites(db: Db) {
-    const original = db.prisma.$transaction;
-    db.prisma.$transaction = (async (callback: (tx: unknown) => Promise<unknown>) =>
-      original((tx) =>
-        callback({
-          ...(tx as object),
-          notification: {
-            create: async () => {
-              throw new Error('notification write failed');
-            },
+    const original = db.db.transaction;
+    db.db.transaction = ((callback: (tx: unknown) => Promise<unknown>) =>
+      original((value) => {
+        const tx = value as { insert: (table: Table) => unknown };
+        return callback({
+          ...tx,
+          insert: (table: Table) => {
+            if (getTableName(table) === 'Notification') throw new Error('notification write failed');
+            return tx.insert(table);
           },
-        }),
-      )) as typeof original;
+        });
+      })) as typeof original;
   }
 
   const exits = {
@@ -341,7 +342,7 @@ describe('a PENDING request lapses on the Completed and Suspended exits too', ()
       await suspend(db);
       await lift(db);
 
-      await requestCancellation(db.prisma as never, { campaignId: 'campaign-1', actor: owner, reason: 'Ajukan ulang.', now: NOW });
+      await requestCancellation(db.db as never, { campaignId: 'campaign-1', actor: owner, reason: 'Ajukan ulang.', now: NOW });
 
       expect(db.cancellationRequests.map((r) => r.status)).toEqual(['SUPERSEDED', 'PENDING']);
     });
@@ -383,7 +384,7 @@ describe('decideCancellation', () => {
     db: ReturnType<typeof makeCampaignDb>,
     params: Partial<Parameters<typeof decideCancellation>[1]> = {},
   ) {
-    return decideCancellation(db.prisma as never, {
+    return decideCancellation(db.db as never, {
       campaignId: 'campaign-1',
       requestId: 'request-1',
       actor: admin,

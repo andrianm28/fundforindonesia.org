@@ -16,6 +16,12 @@ vi.mock('@/lib/prisma', () => ({
   },
 }));
 
+vi.mock('@/db', async () => {
+  const { drizzleOverPrismaMocks } = await import('../../../../../../tests/support/drizzle-over-prisma-mocks');
+  const { prisma } = await import('@/lib/prisma');
+  return { db: drizzleOverPrismaMocks(() => prisma as never) };
+});
+
 vi.mock('@/lib/auth', () => ({ getServerSession: vi.fn() }));
 
 import { GET } from './route';
@@ -39,8 +45,8 @@ beforeEach(() => {
     deadline: null,
   });
   mockDonationGroupBy.mockResolvedValue([
-    { trafficSource: 'whatsapp', _count: { _all: 3 } },
-    { trafficSource: null, _count: { _all: 5 } },
+    { source: 'whatsapp', count: 3 },
+    { source: null, count: 5 },
   ]);
 });
 
@@ -112,16 +118,7 @@ describe('GET /api/campaigns/[slug]/traffic-sources', () => {
       ]),
     );
   });
-
-  it('counts only confirmed donations, never one paid with a beta (sandbox) Payment (PAY-06)', async () => {
-    mockGetServerSession.mockResolvedValue({ user: { id: 'fundraiser-1' } });
-
-    await GET(createRequest(), { params: Promise.resolve({ slug: 'test-slug' }) });
-
-    expect(mockDonationGroupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { campaignId: 'campaign-1', paymentStatus: 'confirmed', payments: { none: { sandbox: true } } },
-      }),
-    );
-  });
 });
+
+// Which Donations the counts take (confirmed, never sandbox) is proven on a real
+// Postgres: src/app/api/campaigns/campaign-reads.real-db.test.ts.

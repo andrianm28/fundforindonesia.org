@@ -54,6 +54,9 @@ function codeOf(file: string): string {
     .join("\n");
 }
 
+/** A Drizzle UPDATE of a Campaign that sets the figure, whatever the arithmetic; the call is its whole statement. */
+const DRIZZLE_WRITE = /\.update\(\s*(schema\.)?(campaign|campaignTable)\s*\)\s*\.set\([^;]*?\bcollectedAmount:/;
+
 describe("Campaign.collectedAmount has exactly one writer", () => {
   it("no file outside the allowlist writes collectedAmount", () => {
     // Walked over all of src, not just the API routes: the Manual Contribution
@@ -65,8 +68,9 @@ describe("Campaign.collectedAmount has exactly one writer", () => {
       .filter((file) => {
         const source = codeOf(file);
         return (
-          source.includes("collectedAmount:") &&
-          (source.includes("increment") || source.includes("decrement"))
+          DRIZZLE_WRITE.test(source) ||
+          (source.includes("collectedAmount:") &&
+            (source.includes("increment") || source.includes("decrement")))
         );
       })
       .filter((file) => !ALLOWED_WRITERS.includes(file));
@@ -80,6 +84,15 @@ describe("Campaign.collectedAmount has exactly one writer", () => {
 
     expect(withRealWrite.includes("collectedAmount:") && withRealWrite.includes("increment")).toBe(true);
     expect(withOnlyAComment.includes("collectedAmount:") && withOnlyAComment.includes("increment")).toBe(false);
+  });
+
+  it("recognises a write through Drizzle and ignores a read", () => {
+    expect(
+      DRIZZLE_WRITE.test("await tx.update(campaignTable).set({ collectedAmount: sql`${campaignTable.collectedAmount} + ${n}` }).where(x);")
+    ).toBe(true);
+    expect(DRIZZLE_WRITE.test("await tx\n  .update(schema.campaign)\n  .set({ title, collectedAmount: total });")).toBe(true);
+    expect(DRIZZLE_WRITE.test("db.select({ collectedAmount: campaignTable.collectedAmount }).from(campaignTable);")).toBe(false);
+    expect(DRIZZLE_WRITE.test("tx.update(campaignTable).set({ title }); const row = { collectedAmount: 0 };")).toBe(false);
   });
 
   it("the wallet's spend and mint endpoints no longer exist", () => {

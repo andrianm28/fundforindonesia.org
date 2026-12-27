@@ -29,7 +29,7 @@ function seeded() {
 }
 
 function suspend(db: ReturnType<typeof seeded>, mailer: Mailer) {
-  return suspendCampaign(db.prisma as never, {
+  return suspendCampaign(db.db as never, {
     campaignId: 'campaign-1',
     actor: adminA,
     reason: 'Laporan penipuan terverifikasi',
@@ -60,7 +60,7 @@ describe('Suspension emails', () => {
     await suspend(db, new MockMailer());
     const mailer = new MockMailer();
 
-    await liftSuspension(db.prisma as never, {
+    await liftSuspension(db.db as never, {
       campaignId: 'campaign-1',
       actor: adminB,
       reason: 'Klarifikasi diterima',

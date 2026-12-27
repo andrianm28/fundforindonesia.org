@@ -33,7 +33,7 @@ function active(overrides: Partial<CampaignRow> = {}): CampaignRow {
 }
 
 function flag(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string, unknown> = {}) {
-  return flagCampaign(db.prisma as never, {
+  return flagCampaign(db.db as never, {
     campaignId: 'campaign-1',
     actor: verifier,
     reason: 'Foto pasien diambil dari berita lama',
@@ -157,7 +157,7 @@ describe('suspendCampaign resolving Flags', () => {
   const EARLIER = new Date('2026-09-10T00:00:00Z');
 
   function suspend(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string, unknown> = {}) {
-    return suspendCampaign(db.prisma as never, {
+    return suspendCampaign(db.db as never, {
       campaignId: 'campaign-1',
       actor: adminA,
       reason: 'Penipuan terverifikasi',
@@ -236,7 +236,7 @@ describe('suspendCampaign resolving Flags', () => {
 
 describe('dismissFlag', () => {
   function dismiss(db: ReturnType<typeof makeCampaignDb>, overrides: Record<string, unknown> = {}) {
-    return dismissFlag(db.prisma as never, {
+    return dismissFlag(db.db as never, {
       campaignId: 'campaign-1',
       flagId: 'flag-1',
       actor: adminA,
